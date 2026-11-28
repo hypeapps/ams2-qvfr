@@ -32,6 +32,7 @@
 #include "mvr_ps.h"
 #include "mvr_vs.h"
 #include "nr.h"
+#include "samplers.h"
 #include "shots.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
@@ -528,6 +529,7 @@ struct ProfTask {
     int order = 0;  // build order (its add-task call)
     bool begin = false;  // the group's CBeginEye: its calls are the group's frames
     bool fwdBuild = false;  // the group's CForwardBuildCommandThread (O2 steps 2 and 3)
+    bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -848,10 +850,14 @@ void __fastcall RunTask(uint8_t* task) {
     if (map) mvrpass::TaskMapBegin(kGroupNames[prof->group], prof->name, g_mapFrame);
     LARGE_INTEGER t0{}, t1{};
     if (profOn) QueryPerformanceCounter(&t0);
+    const ProfTask* lt = prof ? prof : ProfFind(task);
+    const bool liveTrack = lt && lt->liveTrack;
+    if (liveTrack) clones::LiveTrackTask(true);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
     if (mvr) mvrpass::AfterTask(task);
     if (spans.end >= 0) gpu::SpanEnd((gpu::Span)spans.end);
@@ -1067,6 +1073,7 @@ void BuildProfileLocked() {
         if (!TaskClassName(items[i].task, e.name, sizeof(e.name)))
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
         e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
+        e.liveTrack = e.group >= FocusL && !strcmp(e.name, "CLiveTrackRender");
         ++count[e.group];
     }
     // MVR forward (B9d): the focus groups' CPhase3BuildCommandThread is skipped with their CPhase3Render (the pair
@@ -2329,6 +2336,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         g_began |= 1u << g;
         gpu::Begin((gpu::Phase)g);  // the groups and the GPU phases have the same order
         dlaa::BeginGroup(g);        // its own DLSS history per eye group
+        samplers::BeginGroup(g, gpu::Context());
         // The eye of this group's focus work (outer R's group runs focus R's early tasks and forward pass): focus R's
         // clones are its twins (B9d).
         clones::SetFocusEye(g == OuterR || g == FocusR ? 1 : 0);
@@ -2376,6 +2384,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     sunfx::EndGroup();  // before CEndEye's copies and the desktop mirror
     windscreen::EndGroup();
     dlaa::EndGroup();
+    samplers::EndGroup();
     t_inEndEye = true;
     t_endRes = nullptr;
     void* r = o_endExec(task, b, c, d);
@@ -3516,6 +3525,8 @@ const Switch kSwitches[] = {
     {"task_profile", false, 0, 1, [] { return (int)g_profOn.load(); }, [](int v) { g_profOn = v != 0; }},
     {"clones_map_cache", false, 0, 1, [] { return (int)clones::GetMapCache(); },
      [](int v) { clones::SetMapCache(v != 0); }},
+    {"clones_lt_full", false, 0, 1, [] { return (int)clones::GetLiveTrackFull(); },
+     [](int v) { clones::SetLiveTrackFull(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},
@@ -3571,12 +3582,16 @@ const Switch kSwitches[] = {
     {"dlss_preset", false, -1, 15, [] { return dlaa::GetPresetSwitch(0); }, [](int v) { dlaa::SetPresetSwitch(0, v); }},
     {"dlss_game_taa", false, 0, 1, [] { return dlaa::GetGameTaaSwitch(); }, [](int v) { dlaa::SetGameTaaSwitch(v); }},
     {"dlss_upscaler", false, 0, 1, [] { return dlaa::GetUpscalerSwitch(); }, [](int v) { dlaa::SetUpscalerSwitch(v); }},
+    {"dlss_exposure", false, 0, dlaa::kExposureSteps - 1, [] { return dlaa::GetExposureSwitch(); },
+     [](int v) { dlaa::SetExposureSwitch(v); }},
     {"dlss_preset_outer", false, -1, 15, [] { return dlaa::GetPresetSwitch(1); },
      [](int v) { dlaa::SetPresetSwitch(1, v); }},
     {"dlss_preset_focus", false, -1, 15, [] { return dlaa::GetPresetSwitch(2); },
      [](int v) { dlaa::SetPresetSwitch(2, v); }},
     {"dlss_scale_outer", false, -1, 100, [] { return g_srScaleSwitch[0]; }, [](int v) { g_srScaleSwitch[0] = v; }},
     {"dlss_scale_focus", false, -1, 100, [] { return g_srScaleSwitch[1]; }, [](int v) { g_srScaleSwitch[1] = v; }},
+    // Texture mip bias under DLSS (samplers.h): -1 the ini's ([dlaa] mip_bias), 0 off, 1 on.
+    {"dlss_mip_bias", false, -1, 1, [] { return samplers::GetSwitch(); }, [](int v) { samplers::SetSwitch(v); }},
 };
 
 const Switch* FindSwitch(const std::string& name, std::string* why) {
@@ -3624,7 +3639,9 @@ void TestSwitchesLocked() {
         pos = end + 1;
         const size_t eq = item.find('=');
         if (eq == std::string::npos) continue;
-        const std::string name = item.substr(0, eq);
+        std::string name = item.substr(0, eq);
+        name.erase(0, name.find_first_not_of(' '));
+        name.erase(name.find_last_not_of(' ') + 1);
         const int value = atoi(item.c_str() + eq + 1);
         std::string why;
         const Switch* s = FindSwitch(name, &why);
