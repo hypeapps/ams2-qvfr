@@ -28,6 +28,7 @@ add_custom_command(
 set(QVFR_DLAA_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/dlaa.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/dlaa_mask_cs.h ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
+         ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSMask /Vn kDlaaMaskCS
           /Fh ${QVFR_SHADER_OUT}/dlaa_mask_cs.h ${QVFR_DLAA_HLSL}
@@ -35,6 +36,8 @@ add_custom_command(
           /Fh ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_DLAA_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSDisplays /Vn kDlaaDisplaysCS
           /Fh ${QVFR_SHADER_OUT}/dlaa_displays_cs.h ${QVFR_DLAA_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFsrDepth /Vn kDlaaFsrDepthCS
+          /Fh ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h ${QVFR_DLAA_HLSL}
   DEPENDS ${QVFR_DLAA_HLSL}
   COMMENT "fxc dlaa.hlsl"
   VERBATIM)
@@ -128,7 +131,7 @@ add_custom_command(
 # Linking this target gives the include directory and builds the headers first (proxy and smoke test).
 add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER_OUT}/compose_ps.h
             ${QVFR_SHADER_OUT}/sun_fx_vs.h ${QVFR_SHADER_OUT}/sun_fx_ps.h ${QVFR_SHADER_OUT}/dlaa_mask_cs.h
-            ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
+            ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h
             ${QVFR_SHADER_OUT}/mvr_pass_vs.h ${QVFR_SHADER_OUT}/mvr_pass_depth_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_mask_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_blit_ps.h ${QVFR_SHADER_OUT}/mvr_pass_color_in_ms_ps.h
@@ -173,6 +176,8 @@ add_library(qvfr_proxy SHARED
   runtime.cpp
   diag.cpp
   dlaa.cpp
+  d3d12_bridge.cpp
+  fsr.cpp
   sr.cpp
   sr_probe.cpp
   sr_cb.cpp
@@ -223,6 +228,23 @@ if(EXISTS ${QVFR_DLSS_SDK}/include/nvsdk_ngx.h AND EXISTS ${QVFR_DLSS_SDK}/lib/n
     VERBATIM)
 else()
   message(STATUS "DLSS SDK not found in ${QVFR_DLSS_SDK}: the proxy builds without DLAA")
+endif()
+# AMD FSR as DLAA's second upscaler ([dlaa] upscaler): the SDK's headers and AMD's signed runtime stay out of git
+# (tools/fetch_fsr_sdk.ps1). Only fsr.cpp includes AMD's headers; the DLLs are loaded at run time from x64\qvfr.
+set(QVFR_FSR_SDK ${PROJECT_SOURCE_DIR}/third_party/fsr-2.4.0)
+if(EXISTS ${QVFR_FSR_SDK}/upscalers/include/ffx_upscale.h AND EXISTS ${QVFR_FSR_SDK}/bin/amd_fidelityfx_upscaler_dx12.dll)
+  message(STATUS "AMD FSR SDK found (${QVFR_FSR_SDK}): FSR built into the proxy")
+  set_property(SOURCE fsr.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${QVFR_FSR_SDK}/api/include
+               ${QVFR_FSR_SDK}/upscalers/include)
+  set_property(SOURCE fsr.cpp APPEND PROPERTY COMPILE_DEFINITIONS QVFR_HAVE_FSR)
+  add_custom_command(TARGET qvfr_proxy POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_FSR_SDK}/bin/amd_fidelityfx_loader_dx12.dll
+            $<TARGET_FILE_DIR:qvfr_proxy>/qvfr/amd_fidelityfx_loader_dx12.dll
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_FSR_SDK}/bin/amd_fidelityfx_upscaler_dx12.dll
+            $<TARGET_FILE_DIR:qvfr_proxy>/qvfr/amd_fidelityfx_upscaler_dx12.dll
+    VERBATIM)
+else()
+  message(STATUS "AMD FSR SDK not found in ${QVFR_FSR_SDK}: the proxy builds without FSR")
 endif()
 set_target_properties(qvfr_proxy PROPERTIES
   OUTPUT_NAME openvr_api

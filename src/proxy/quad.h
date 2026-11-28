@@ -47,6 +47,9 @@ void LastWindowCpu(double groupMs[4]);
 // mvr_gbuffer_ps, mvr_direct_extract, mvr_native_targets). False: no such switch, or it is unavailable (`why`).
 bool GetSwitch(const std::string& name, int& value, std::string* why = nullptr);
 bool SetSwitch(const std::string& name, int value, std::string* why = nullptr);
+// Any thread: the vertical field of view in radians of eye group `group` (0 outer L, 1 outer R, 2 focus L, 3 focus R) in
+// the latest frame. False outside quad views.
+bool ViewFovY(int group, float& radians);
 std::string Describe();   // one line for summary.txt
 const char* RunSuffix();  // "_quad" while the focus groups run, else ""
 void Shutdown();          // VR_Shutdown: hooks off, builder patch removed

@@ -113,3 +113,20 @@ void CSDisplays(uint3 id : SV_DispatchThreadID) {
         lerp(lerp(CurAt(b), CurAt(b + int2(1, 0)), f.x), lerp(CurAt(b + int2(0, 1)), CurAt(b + int2(1, 1)), f.x), f.y);
     dispOut[id.xy] = lerp(dlss, cur, k);
 }
+
+// FSR's depth (fsr.h): the game's linear depth (view z / far, 0 at the camera to 1 at the far plane) as reversed depth
+// with an infinite far plane, near / view z = depthK / linear with depthK = near / far.
+cbuffer FsrDepthParams : register(b3) {
+    float depthK;
+    float3 pad3;
+};
+Texture2D<float> linearDepth : register(t5);
+RWTexture2D<float> fsrDepth : register(u2);
+
+[numthreads(8, 8, 1)]
+void CSFsrDepth(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    fsrDepth.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    fsrDepth[id.xy] = saturate(depthK / max(linearDepth.Load(int3(id.xy, 0)), 1e-12));
+}

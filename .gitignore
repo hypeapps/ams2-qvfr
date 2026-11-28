@@ -7,6 +7,8 @@ CLAUDE.local.md
 
 # NVIDIA DLSS SDK: its license allows distribution only as object code inside an application, so it stays local
 /third_party/dlss-*/
+# AMD FSR SDK: its license allows redistribution of the signed runtime in binary form only, and it is large
+/third_party/fsr-*/
 
 # Build output
 /build/

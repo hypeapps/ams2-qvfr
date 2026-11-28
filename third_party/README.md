@@ -23,5 +23,14 @@ DLAA (`[dlaa]`), without it the proxy builds without DLAA. `tools/fetch_dlss_sdk
 NVIDIA repository and checks their pinned SHA256 (CI runs it before the build; `tools/package.ps1` needs the DLL and puts it
 into the release zip with the license).
 
+Optional and not in git: `fsr-2.4.0/` (https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK, tag v2.4.0, commit
+`7539ae8b6568ad29ed78a753404351daf3b5cca7`, AMD's license in its `LICENSE.md`): the API headers in `api/include/` and
+`upscalers/include/` (AMD's layout, `ffx_upscale.h` includes `../../api/include`), AMD's signed
+`bin/amd_fidelityfx_loader_dx12.dll` (2.3.0.4555) and `bin/amd_fidelityfx_upscaler_dx12.dll` (FSR 4.1.2 and 3.1.x
+providers). The license allows redistribution of the runtime in binary form only, and the upscaler is 57 MB, so the SDK
+stays out of git (`.gitignore`); with it the proxy builds the AMD FSR upscaler of DLAA (`[dlaa] upscaler`) and the
+`qvfr_fsr_check` test, and the build copies both DLLs into `qvfr\`. `tools/fetch_fsr_sdk.ps1` downloads exactly these
+files and checks their pinned SHA256.
+
 `openvr-0.9.12/bin/win64/openvr_api.dll` has the same MD5 (`864be5a92276ce2b902b6f3a0f850703`)
 as the game's original `x64\openvr_api.dll`, so the game ships the unmodified Valve DLL.

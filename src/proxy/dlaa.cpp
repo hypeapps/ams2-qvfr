@@ -15,12 +15,14 @@
 #include "clones.h"
 #include "common.h"
 #include "diag.h"
+#include "fsr.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
 #include "nr.h"
+#include "quad.h"
 #include "sr.h"
 #include "sun_fx.h"
 #include "sysinfo.h"
@@ -30,6 +32,7 @@
 
 #include "dlaa_cockpit_cs.h"  // kDlaaCockpitCS (fxc from shaders/dlaa.hlsl)
 #include "dlaa_displays_cs.h"  // kDlaaDisplaysCS
+#include "dlaa_fsr_depth_cs.h"  // kDlaaFsrDepthCS
 #include "dlaa_mask_cs.h"     // kDlaaMaskCS
 #include "sr_color_ps.h"       // kSrColorPS (fxc from shaders/sr.hlsl)
 #include "sr_depth_ps.h"       // kSrDepthPS
@@ -74,6 +77,13 @@ bool g_viewLogged[kViews] = {};  // first DLSS evaluation of the view logged
 bool g_keyDown = false;
 bool g_expKeyDown = false;
 bool g_sr = false;  // DLSS SR: [dlaa] mode=dlss (sr.h in stereo, S2 in quad views)
+// The upscaler is AMD FSR instead of DLSS ([dlaa] upscaler, chosen when the first TAA resolve starts the backend).
+// Both may be ready at once: the [dlaa] key hotkey and the dlss_upscaler switch change it while the game runs.
+bool g_fsr = false;
+bool g_fsrReady = false;               // fsr::Start succeeded on this device
+bool g_ngxTried = false;               // InitNgx ran on this device (it is not tried again)
+std::atomic<int> g_upscalerReq{-1};    // 0 DLSS, 1 FSR at the next TAA resolve (-1 = none)
+const char* Upscaler() { return g_fsr ? "FSR" : "DLSS"; }
 // Displays/cockpit from the game's TAA (ini, read live); not with DLSS SR (the game's TAA would run at the render size)
 // and not with [dlaa] display_pass (the displays pass takes these pixels).
 int CockpitTaaNow() { return g_sr || Cfg().dlaaDisplayPass ? 0 : Cfg().dlaaCockpitTaa; }
@@ -200,13 +210,14 @@ void SetRunningState(bool quad) {
     const Config& cfg = Cfg();
     const float focus = g_scaleNow[0] >= 0 ? g_scaleNow[0] : quad ? cfg.dlaaFocusRenderScale : cfg.dlaaRenderScale;
     const float outer = g_scaleNow[1] >= 0 ? g_scaleNow[1] : cfg.dlaaOuterRenderScale;
+    const char* sr = g_fsr ? "FSR upscaling" : "DLSS Super Resolution";
     if (!g_sr)
-        snprintf(state, sizeof(state), "%s (DLSS replaces the game's TAA)", quad ? "on in quad views" : "on");
+        snprintf(state, sizeof(state), "%s (%s replaces the game's TAA)", quad ? "on in quad views" : "on", Upscaler());
     else if (quad)
-        snprintf(state, sizeof(state), "on in quad views (DLSS Super Resolution: focus %.0f%%, peripheral %.0f%%)",
-                 focus * 100, outer * 100);
+        snprintf(state, sizeof(state), "on in quad views (%s: focus %.0f%%, peripheral %.0f%%)", sr, focus * 100,
+                 outer * 100);
     else
-        snprintf(state, sizeof(state), "on (DLSS Super Resolution: %.0f%%)", focus * 100);
+        snprintf(state, sizeof(state), "on (%s: %.0f%%)", sr, focus * 100);
     SetState(state);
 }
 
@@ -271,6 +282,12 @@ constexpr const char* kProjectId = "6f1d3a8e-2c4b-4e7a-9b15-a2e5c9f40001";  // N
 
 struct Feature {
     NVSDK_NGX_Handle* handle = nullptr;
+    // FSR instead (g_fsr): its view of shared textures, our UAV on its depth, and the exposure it holds.
+    bool fsrBackend = false;  // made for FSR (g_fsr at its creation)
+    fsr::View* fsr = nullptr;
+    ID3D11UnorderedAccessView* fsrDepthUav = nullptr;
+    float fsrExposure = -1;
+    int64_t fsrLastQpc = 0;  // the last evaluation's time (FSR's frame time)
     int view = 0;       // index in kViewName (quad eye group + 1)
     uintptr_t key = 0;  // the motion vector texture
     UINT w = 0, h = 0;    // render size (DLSS input)
@@ -335,6 +352,26 @@ ID3D11Texture2D* g_expTex = nullptr;
 float g_expValue = -1;
 uint64_t g_maskEvals = 0, g_expEvals = 0;
 
+// FSR's depth conversion (shaders/dlaa.hlsl CSFsrDepth) and its constant (depthK); FSR evaluations, failures logged.
+ID3D11ComputeShader* g_fsrDepthCs = nullptr;
+ID3D11Buffer* g_fsrDepthCb = nullptr;
+float g_fsrDepthK = -1;
+uint64_t g_fsrEvals = 0;
+int g_fsrFailLogs = 0;
+
+// A view's upscaler released: NGX's feature now, FSR's view once both devices are through it (fsr.h Release).
+void ReleaseFeature(Feature& f) {
+    if (f.handle) NVSDK_NGX_D3D11_ReleaseFeature(f.handle);
+    f.handle = nullptr;
+    if (f.fsr) {
+        IUnknown* keep[] = {f.fsrDepthUav};
+        fsr::Release(g_ctx1, f.fsr, keep, f.fsrDepthUav ? 1 : 0);
+    }
+    f.fsr = nullptr;
+    SafeRelease(f.fsrDepthUav);
+    f.fsrExposure = -1;
+}
+
 void NVSDK_CONV NgxLog(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
     if (!message || g_ngxLogLines.fetch_add(1) >= 300) return;
     std::string s(message);
@@ -352,9 +389,12 @@ std::string ResultText(NVSDK_NGX_Result r) {
 }
 
 void DropNgxLocked() {
-    for (Feature& f : g_feat)
-        if (f.handle) NVSDK_NGX_D3D11_ReleaseFeature(f.handle);
+    for (Feature& f : g_feat) ReleaseFeature(f);
     g_feat.clear();
+    if (g_fsrReady) fsr::Shutdown(g_ctx1);
+    SafeRelease(g_fsrDepthCs);
+    SafeRelease(g_fsrDepthCb);
+    g_fsrDepthK = -1;
     g_featCount = 0;
     for (Scratch& s : g_scratch) {
         SafeRelease(s.srv);
@@ -382,12 +422,15 @@ void DropNgxLocked() {
     g_params = nullptr;
     if (g_ngxInit && g_dev) NVSDK_NGX_D3D11_Shutdown1(g_dev);
     g_ngxInit = false;
+    g_ngxTried = false;
+    g_fsr = g_fsrReady = false;
     SafeRelease(g_ctxState);
     SafeRelease(g_ctx1);
     SafeRelease(g_dev);
 }
 
-bool InitNgx(ID3D11DeviceContext* c) {
+// The game's device and our own context state for the upscaler's work (either backend).
+bool InitDevice(ID3D11DeviceContext* c) {
     ID3D11Device* dev = nullptr;
     c->GetDevice(&dev);
     if (!dev) return false;
@@ -413,6 +456,12 @@ bool InitNgx(ID3D11DeviceContext* c) {
         SetState("off: CreateDeviceContextState failed");
         return false;
     }
+    return true;
+}
+
+bool InitNgx() {
+    ID3D11Device* dev = g_dev;
+    g_ngxTried = true;
     const std::wstring dllDir = (ModuleDir() / L"qvfr").wstring();
     const wchar_t* paths[] = {dllDir.c_str()};
     NVSDK_NGX_FeatureCommonInfo fi{};
@@ -452,6 +501,80 @@ bool InitNgx(ID3D11DeviceContext* c) {
         return false;
     }
     SetState("on (DLSS ready)");
+    return true;
+}
+
+bool InitFsr() {
+    std::string why;
+    const fsr::Provider p = Cfg().dlaaFsrVersion == 3 ? fsr::Provider::Fsr3 : fsr::Provider::Newest;
+    if (!fsr::Start(g_dev, (ModuleDir() / L"qvfr").wstring(), p, why)) {
+        Log("DLAA: AMD FSR could not start: %s", why.c_str());
+        SetState("off: AMD FSR could not start (" + why + ")");
+        return false;
+    }
+    g_fsrReady = true;
+    SetState("on (FSR ready: " + fsr::Providers() + ")");
+    return true;
+}
+
+// NGX's objects of a failed start let go of (DLSS is not tried again on this device).
+void DropNgxOnly() {
+    if (g_params) NVSDK_NGX_D3D11_DestroyParameters(g_params);
+    g_params = nullptr;
+    if (g_ngxInit) NVSDK_NGX_D3D11_Shutdown1(g_dev);
+    g_ngxInit = false;
+}
+
+// The device, then the upscaler [dlaa] upscaler asks for; auto takes DLSS on NVIDIA and FSR on other GPUs or where
+// NGX refuses DLSS (a GTX card, an old driver).
+bool InitBackend(ID3D11DeviceContext* c) {
+    if (!InitDevice(c)) return false;
+    const int want = Cfg().dlaaUpscaler;
+    const unsigned vendor = fsr::AdapterVendor(g_dev);
+    Log("DLAA: upscaler %s, GPU vendor 0x%04X", want == 0 ? "dlss" : want == 1 ? "fsr" : "auto", vendor);
+    if (want == 1 || (want == 2 && vendor != fsr::kVendorNvidia)) return g_fsr = InitFsr();
+    if (InitNgx()) return true;
+    DropNgxOnly();
+    if (want != 2) return false;
+    Log("DLAA: DLSS is not available; AMD FSR instead ([dlaa] upscaler=auto)");
+    return g_fsr = InitFsr();
+}
+
+void ResetAllLocked();
+
+// The hotkey's or the sequence switch's upscaler (render thread, at a TAA resolve): started on first use, the
+// histories begin again. False: it is not available here, the current one stays.
+bool SwitchUpscaler(bool toFsr) {
+    bool ok = toFsr ? g_fsrReady || InitFsr() : g_params != nullptr;
+    if (!toFsr && !ok && !g_ngxTried) {
+        ok = InitNgx();
+        if (!ok) DropNgxOnly();
+    }
+    if (!ok) {
+        Log("DLAA: %s is not available; the upscaler stays %s", toFsr ? "FSR" : "DLSS", Upscaler());
+        if (g_ran) SetRunningState(g_ranQuad);
+        return false;
+    }
+    g_fsr = toFsr;
+    ResetAllLocked();
+    for (bool& logged : g_viewLogged) logged = false;  // the next evaluations log the upscaler and set the state
+    Log("DLAA: the upscaler is now %s%s%s", Upscaler(), toFsr ? " " : "", toFsr ? fsr::ProviderInUse().c_str() : "");
+    return true;
+}
+
+bool EnsureFsrDepthShader() {
+    if (g_fsrDepthCs && g_fsrDepthCb) return true;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = 16;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(g_dev->CreateComputeShader(kDlaaFsrDepthCS, sizeof(kDlaaFsrDepthCS), nullptr, &g_fsrDepthCs)) ||
+        FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fsrDepthCb))) {
+        SafeRelease(g_fsrDepthCs);
+        SafeRelease(g_fsrDepthCb);
+        return false;
+    }
+    g_fsrDepthK = -1;
     return true;
 }
 
@@ -1246,16 +1369,19 @@ const char* QualityName(NVSDK_NGX_PerfQuality_Value q) {
     }
 }
 
-Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UINT h, UINT ow, UINT oh) {
+// FSR (g_fsr): `colour` and `output` are the shared textures' typed formats.
+Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UINT h, UINT ow, UINT oh, DXGI_FORMAT colour,
+                    DXGI_FORMAT output) {
     const Config& cfg = Cfg();
     int flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
     if (cfg.dlaaMvJittered) flags |= NVSDK_NGX_DLSS_Feature_Flags_MVJittered;
     if (AutoExposureNow()) flags |= NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
-    const int preset = PresetFor(view);
+    const int preset = g_fsr ? 0 : PresetFor(view);
     // Features of this view that another one replaced and that have not run for a while go (VRAM).
     const uint64_t frame = g_frame.load();
     for (auto it = g_feat.begin(); it != g_feat.end();) {
-        const bool same = it->key == key && it->w == w && it->h == h && it->ow == ow && it->oh == oh;
+        const bool same = it->key == key && it->w == w && it->h == h && it->ow == ow && it->oh == oh &&
+                          it->fsrBackend == g_fsr;
         if (it->view != view || same || it->lastFrame + kFeatureIdleFrames >= frame) {
             ++it;
             continue;
@@ -1264,21 +1390,22 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
             "now runs %ux%u -> %ux%u",
             kViewName[view], (void*)it->key, it->w, it->h, it->ow, it->oh,
             (unsigned long long)(frame - it->lastFrame), w, h, ow, oh);
-        if (it->handle) NVSDK_NGX_D3D11_ReleaseFeature(it->handle);
+        ReleaseFeature(*it);
         it = g_feat.erase(it);
         g_featCount = g_feat.size();
     }
     Feature* f = nullptr;
     for (Feature& x : g_feat)
-        if (x.view == view && x.key == key && x.w == w && x.h == h && x.ow == ow && x.oh == oh) f = &x;
-    if (f && f->handle && f->flags == flags && f->preset == preset) return f;
+        if (x.view == view && x.key == key && x.w == w && x.h == h && x.ow == ow && x.oh == oh && x.fsrBackend == g_fsr)
+            f = &x;
+    if (f && (f->handle || f->fsr) && f->flags == flags && f->preset == preset) return f;
     if (!f) {
         if (g_feat.size() >= 8) {  // the one that ran longest ago goes, not one another view still runs
             auto lru = std::min_element(g_feat.begin(), g_feat.end(),
                                         [](const Feature& a, const Feature& b) { return a.lastFrame < b.lastFrame; });
             Log("DLAA: DLSS feature for %s, motion vectors %p (%ux%u -> %ux%u) released: %zu features in use",
                 kViewName[lru->view], (void*)lru->key, lru->w, lru->h, lru->ow, lru->oh, g_feat.size());
-            if (lru->handle) NVSDK_NGX_D3D11_ReleaseFeature(lru->handle);
+            ReleaseFeature(*lru);
             g_feat.erase(lru);
         }
         g_feat.push_back(Feature{});
@@ -1289,9 +1416,36 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
         f->h = h;
         f->ow = ow;
         f->oh = oh;
+        f->fsrBackend = g_fsr;
     }
-    if (f->handle) NVSDK_NGX_D3D11_ReleaseFeature(f->handle);
-    f->handle = nullptr;
+    ReleaseFeature(*f);
+    if (g_fsr) {
+        fsr::CreateInfo ci;
+        ci.width = w, ci.height = h, ci.outWidth = ow, ci.outHeight = oh;
+        ci.colour = colour;
+        ci.output = output;
+        ci.autoExposure = AutoExposureNow();
+        ci.mvJittered = cfg.dlaaMvJittered;
+        unsigned result = 0;
+        f->fsr = fsr::Create(ci, result);
+        ID3D11Texture2D* depth = f->fsr ? fsr::TexturesOf(f->fsr).depth : nullptr;
+        if (depth && FAILED(g_dev->CreateUnorderedAccessView(depth, nullptr, &f->fsrDepthUav))) f->fsrDepthUav = nullptr;
+        if (!f->fsr || !f->fsrDepthUav) {
+            Log("DLAA: FSR view for %s, motion vectors %p (%ux%u -> %ux%u, colour format %d, output format %d, %s) "
+                "failed: 0x%08X",
+                kViewName[view], (void*)key, w, h, ow, oh, (int)colour, (int)output,
+                ci.autoExposure ? "auto exposure" : "fixed exposure", result);
+            ReleaseFeature(*f);
+            return nullptr;
+        }
+        f->flags = flags;
+        f->preset = preset;
+        f->fresh = true;
+        Log("DLAA: FSR view for %s, motion vectors %p created (%ux%u -> %ux%u, %s, %s)", kViewName[view], (void*)key, w,
+            h, ow, oh, fsr::ProviderInUse().c_str(), ci.autoExposure ? "auto exposure" : "fixed exposure");
+        g_featCount = g_feat.size();
+        return f;
+    }
     for (const char* hint : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
                              NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
                              NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
@@ -1323,6 +1477,96 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
 
 void ResetAllLocked() {
     for (Feature& f : g_feat) f.fresh = true;
+}
+
+// FSR's GPU time per view (kViewName), summed on the render thread (CollectFsr), read by LogStats under g_sm.
+double g_fsrMsSum[kViews] = {};
+unsigned g_fsrMsCount[kViews] = {};
+
+// Once a frame on the render thread: released FSR views destroyed, the views' GPU times taken.
+void CollectFsr() {
+    if (!g_fsrReady) return;
+    fsr::Collect();
+    std::lock_guard lock(g_sm);
+    for (Feature& f : g_feat) {
+        if (!f.fsr) continue;
+        const double ms = fsr::TakeGpuMs(f.fsr);
+        if (ms <= 0) continue;
+        g_fsrMsSum[f.view] += ms;
+        ++g_fsrMsCount[f.view];
+    }
+}
+
+// FSR in place of DLSS's evaluation, in DLAA's context state: the colour and the motion vectors copied into FSR's
+// shared textures, the linear depth converted into them (CSFsrDepth), the exposure set, FSR run on our D3D12 device and
+// its output copied into `out`. The rest (cockpit, displays pass, NR, the copy into the target) is the same as with DLSS.
+bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* colour, ID3D11ShaderResourceView* depthSrv,
+                 ID3D11Resource* mv, ID3D11Texture2D* out, UINT iw, UINT ih, float jx, float jy, bool reset) {
+    const fsr::Textures t = fsr::TexturesOf(f.fsr);
+    if (!t.colour || !t.vectors || !t.output || !f.fsrDepthUav || !EnsureFsrDepthShader()) return false;
+    const D3D11_BOX box{0, 0, 0, iw, ih, 1};
+    c->CopySubresourceRegion(t.colour, 0, 0, 0, 0, colour, 0, &box);
+    c->CopySubresourceRegion(t.vectors, 0, 0, 0, 0, mv, 0, &box);
+    const Config& cfg = Cfg();
+    const float k = cfg.dlaaFsrNear / cfg.dlaaFsrFar;
+    if (k != g_fsrDepthK) {
+        const float v[4] = {k, 0, 0, 0};
+        c->UpdateSubresource(g_fsrDepthCb, 0, nullptr, v, 0, 0);
+        g_fsrDepthK = k;
+    }
+    c->CSSetShader(g_fsrDepthCs, nullptr, 0);
+    c->CSSetConstantBuffers(3, 1, &g_fsrDepthCb);
+    c->CSSetShaderResources(5, 1, &depthSrv);
+    c->CSSetUnorderedAccessViews(2, 1, &f.fsrDepthUav, nullptr);
+    c->Dispatch((iw + 7) / 8, (ih + 7) / 8, 1);
+    ID3D11ShaderResourceView* noSrv = nullptr;
+    ID3D11UnorderedAccessView* noUav = nullptr;
+    c->CSSetShaderResources(5, 1, &noSrv);
+    c->CSSetUnorderedAccessViews(2, 1, &noUav, nullptr);
+    c->CSSetShader(nullptr, nullptr, 0);
+    if (t.exposure) {
+        float e = ExposureNow() * ExposureScaleNow();
+        if (e <= 0) e = 1.0f;
+        if (e != f.fsrExposure) {
+            c->UpdateSubresource(t.exposure, 0, nullptr, &e, sizeof(float), 0);
+            f.fsrExposure = e;
+            Log("DLAA: fixed FSR exposure %.5f (%s)", e, kViewName[view]);
+        }
+    }
+    fsr::Evaluation e;
+    e.width = iw;
+    e.height = ih;
+    e.jitterX = jx;
+    e.jitterY = jy;
+    // The engine stores uv now - uv before; FSR wants the offset to the previous position in pixels, as DLSS.
+    e.mvScaleX = -(float)iw;
+    e.mvScaleY = -(float)ih;
+    e.reset = reset;
+    e.cameraNear = cfg.dlaaFsrNear;
+    e.cameraFar = cfg.dlaaFsrFar;
+    float fov = 0;
+    e.fovY = view >= 1 && quad::ViewFovY(view - 1, fov) ? fov : 1.55f;
+    LARGE_INTEGER now{}, freq{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    if (f.fsrLastQpc && freq.QuadPart)
+        e.frameMs = std::clamp((float)((now.QuadPart - f.fsrLastQpc) * 1000.0 / (double)freq.QuadPart), 1.0f, 100.0f);
+    f.fsrLastQpc = now.QuadPart;
+    e.sharpness = cfg.dlaaFsrSharpness;
+    unsigned result = 0;
+    if (!fsr::Evaluate(c, f.fsr, e, result)) {
+        if (g_fsrFailLogs < 8) {
+            ++g_fsrFailLogs;
+            Log("DLAA: FSR evaluation for %s failed: 0x%08X%s", kViewName[view], result,
+                result == fsr::kBehind ? " (the GPU is behind with FSR's work)"
+                : fsr::DeviceLost()    ? " (FSR's Direct3D 12 device is lost)"
+                                       : "");
+        }
+        return false;
+    }
+    c->CopySubresourceRegion(out, 0, 0, 0, 0, t.output, 0, nullptr);
+    ++g_fsrEvals;
+    return true;
 }
 
 // A TAA resolve DLSS did not replace; after kMaxEvalFails in a row the game's TAA for the rest of the session.
@@ -1418,13 +1662,15 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             Log("DLAA: the device changed; NGX starts again");
             DropNgxLocked();
         }
-        if (!g_ngxInit && !g_dev && !InitNgx(c)) {
+        if (!g_dev && !InitBackend(c)) {
             g_failed = true;
             g_on = false;
             DropNgxLocked();
             return;
         }
-        if (!g_params) return;
+        const int req = g_upscalerReq.exchange(-1);
+        if (req >= 0 && (req == 1) != g_fsr) SwitchUpscaler(req == 1);
+        if (!g_params && !g_fsr) return;
         ID3D11View* views[4] = {srv[0], srv[1], srv[3], rtv};
         for (int i = 0; i < 4; ++i) {
             ID3D11Resource* r = nullptr;
@@ -1539,7 +1785,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             }
             if (!dispUav || !dispIn[0] || !dispIn[1]) dispTex = nullptr;
         }
-        if (maskValue > 0 && maskStencil && EnsureMaskShader()) {
+        if (!g_fsr && maskValue > 0 && maskStencil && EnsureMaskShader()) {
             D3D11_TEXTURE2D_DESC sd;
             stencil->GetDesc(&sd);
             if (sd.Width >= iw && sd.Height >= ih && sd.SampleDesc.Count == 1) {
@@ -1565,8 +1811,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 Log("DLAA: bias mask %.2f on stencil class 0x%02X (%s)", maskValue, maskBits, MaskBitsText(maskBits));
             }
         }
-        ID3D11Texture2D* expTex =
-            ExposureNow() > 0 ? ExposureTexture(c, ExposureNow()) : nullptr;
+        ID3D11Texture2D* expTex = !g_fsr && ExposureNow() > 0 ? ExposureTexture(c, ExposureNow()) : nullptr;
         // Cockpit from the game's TAA: its result (now in the target) is copied aside before DLSS overwrites anything.
         ID3D11ShaderResourceView* taaSrv = nullptr;
         ID3D11UnorderedAccessView* outUav = nullptr;
@@ -1628,7 +1873,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
         Feature* f = nullptr;
         evaluated = true;
         Protect("evaluate", [&] {
-            f = FeatureFor(c, view, (uintptr_t)tex[2], iw, ih, w, h);
+            f = FeatureFor(c, view, (uintptr_t)tex[2], iw, ih, w, h, vf[1], rd.Format);
             if (!f) return;
             // MVR (mvr_motion.h): outer's motion vectors kept per eye, the focus views' made from them.
             ID3D11Resource* mv = in[2];
@@ -1675,7 +1920,23 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             e.pInBiasCurrentColorMask = mask;
             e.pInExposureTexture = expTex;
             ViewSpanBegin(gpu::DlssEvalOuterL, view);
-            r = NGX_D3D11_EVALUATE_DLSS_EXT(c, f->handle, g_params, &e);
+            if (!g_fsr) {
+                r = NGX_D3D11_EVALUATE_DLSS_EXT(c, f->handle, g_params, &e);
+            } else {
+                // The depth as an SRV: ours on a typed copy, else the game's own single-texture view.
+                ID3D11ShaderResourceView* depthSrv = nullptr;
+                if (in[0] != tex[0]) {
+                    depthSrv = SrvFor((ID3D11Texture2D*)in[0]);
+                } else {
+                    D3D11_SHADER_RESOURCE_VIEW_DESC dd{};
+                    srv[0]->GetDesc(&dd);
+                    if (dd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) depthSrv = srv[0];
+                }
+                r = depthSrv && EvaluateFsr(c, *f, view, in[1], depthSrv, mv, out, iw, ih, e.InJitterOffsetX,
+                                            e.InJitterOffsetY, e.InReset != 0)
+                        ? NVSDK_NGX_Result_Success
+                        : NVSDK_NGX_Result_Fail;
+            }
             ViewSpanEnd(gpu::DlssEvalOuterL, view);
             if (afterDraw && NVSDK_NGX_SUCCEED(r)) {
                 ID3D11ShaderResourceView* in2[2] = {cockpitStencil, taaSrv};
@@ -1726,13 +1987,13 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
         g_ctx1->SwapDeviceContextState(prev, nullptr);
         SafeRelease(prev);
         if (!f || NVSDK_NGX_FAILED(r)) {
-            if (f && g_evalFails < 5) Log("DLAA: DLSS evaluate failed: %s", ResultText(r).c_str());
+            if (f && !g_fsr && g_evalFails < 5) Log("DLAA: DLSS evaluate failed: %s", ResultText(r).c_str());
             CountFailedEvaluation();
             return;
         }
         if (g_evalFails || !g_viewLogged[view]) {
             g_viewLogged[view] = true;
-            Log("DLAA: DLSS replaces the game's TAA resolve (%s, %ux%u -> %ux%u)", kViewName[view], iw, ih, w, h);
+            Log("DLAA: %s replaces the game's TAA resolve (%s, %ux%u -> %ux%u)", Upscaler(), kViewName[view], iw, ih, w, h);
             SetRunningState(view != 0);
         }
         g_viewEvals[view].fetch_add(1, std::memory_order_relaxed);
@@ -1746,7 +2007,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             ID3D11Texture2D* sOut = StagingCopy(c, out);
             char mode[224];
             snprintf(mode, sizeof(mode), "%s, game's TAA for %s, %s, bias mask %.2f, displays pass: %s, edge %d px",
-                     iw != w ? "DLSS SR" : "DLAA", CockpitText(afterDraw ? CockpitTaaNow() : 0), ExposureText().c_str(),
+                     g_fsr ? (iw != w ? "FSR upscaling" : "FSR native AA") : iw != w ? "DLSS SR" : "DLAA", CockpitText(afterDraw ? CockpitTaaNow() : 0), ExposureText().c_str(),
                      mask ? maskValue : 0.0f, dispDone ? "on" : "off", Cfg().dlaaDisplayEdge);
             MeasureShot(c, view, mode, sIn, sSt, sOut);
             SafeRelease(sIn);
@@ -2029,7 +2290,24 @@ void Install() {
                      "[dlaa] mode=dlaa replaces the game's TAA, but TAA is off in the game's graphics options. Turn "
                      "TAA on (and MSAA off) to use DLAA.");
     std::error_code ec;
-    if (!fs::exists(ModuleDir() / L"qvfr" / L"nvngx_dlss.dll", ec)) {
+    const fs::path dir = ModuleDir() / L"qvfr";
+    const bool haveDlss = fs::exists(dir / L"nvngx_dlss.dll", ec);
+    const bool haveFsr = fsr::Built() && fs::exists(dir / L"amd_fidelityfx_upscaler_dx12.dll", ec) &&
+                         fs::exists(dir / L"amd_fidelityfx_loader_dx12.dll", ec);
+    if (Cfg().dlaaUpscaler == 1 && !fsr::Built()) {
+        Log("DLAA: [dlaa] upscaler=fsr, but this proxy was built without the AMD FSR SDK; the game's TAA stays");
+        SetState("off: this build has no FSR");
+        return;
+    }
+    if (Cfg().dlaaUpscaler == 1 && !haveFsr) {
+        diag::Report(diag::Level::Warning, "dlaa-dll",
+                     "[dlaa] upscaler=fsr needs x64\\qvfr\\amd_fidelityfx_upscaler_dx12.dll and "
+                     "amd_fidelityfx_loader_dx12.dll (AMD FSR); they are missing, so the game's TAA stays.");
+        SetState("off: x64\\qvfr\\amd_fidelityfx_upscaler_dx12.dll missing");
+        return;
+    }
+    // auto: DLSS's DLL, or FSR's on a GPU that takes FSR.
+    if (!haveDlss && (Cfg().dlaaUpscaler == 0 || (Cfg().dlaaUpscaler == 2 && !haveFsr))) {
         diag::Report(diag::Level::Warning, "dlaa-dll",
                      "[dlaa] mode=dlaa needs x64\\qvfr\\nvngx_dlss.dll (NVIDIA DLSS); it is missing, so the game's TAA "
                      "stays.");
@@ -2063,12 +2341,25 @@ void OnFrameStart() {
     Protect("frame", [&] {
         const Config& c = Cfg();
         if (Pressed(c.dlaaKeyMod, c.dlaaKey, g_keyDown)) {
-            const bool on = !g_active.load();
-            g_active = on;
-            Log("DLAA: hotkey: %s", on ? "DLAA" : "the game's TAA");
+            // With FSR in the build: DLSS -> FSR -> the game's TAA -> DLSS (DLSS unavailable: FSR <-> the game's TAA).
+            // With DLSS SR only DLSS <-> FSR: the game's TAA there turns the render scales off and on again, which
+            // rebuilds the clones and MVR's copies.
+            if (g_sr && g_active.load() && fsr::Built()) {
+                g_upscalerReq = g_fsr ? 0 : 1;
+                Log("DLAA: hotkey: %s", g_fsr ? "DLSS" : "FSR");
+            } else if (g_active.load() && !g_fsr && fsr::Built()) {
+                g_upscalerReq = 1;
+                Log("DLAA: hotkey: FSR");
+            } else {
+                const bool on = !g_active.load();
+                g_active = on;
+                if (on && fsr::Built()) g_upscalerReq = 0;
+                Log("DLAA: hotkey: %s", on ? (fsr::Built() ? "DLSS (FSR where DLSS is not available)" : "DLAA")
+                                           : "the game's TAA");
 #ifdef QVFR_HAVE_DLSS
-            if (on) ResetAllLocked();
+                if (on) ResetAllLocked();
 #endif
+            }
         }
         const int req = g_gameTaaReq.exchange(-1);
         if (req >= 0 && (req == 0) != g_active.load()) {
@@ -2083,6 +2374,9 @@ void OnFrameStart() {
             g_expStep = (g_expStep.load() + 1) % kExpStepCount;
             Log("DLAA: exposure hotkey: %s%s", ExposureText().c_str(), g_expStep.load() == 0 ? " (the ini settings)" : "");
         }
+#ifdef QVFR_HAVE_DLSS
+        CollectFsr();
+#endif
     });
     nr::OnFrameStart();
 }
@@ -2108,6 +2402,13 @@ int GetGameTaaSwitch() {
 }
 
 void SetGameTaaSwitch(int on) { g_gameTaaReq = on ? 1 : 0; }
+
+int GetUpscalerSwitch() {
+    const int req = g_upscalerReq.load();
+    return req >= 0 ? req : (g_fsr ? 1 : 0);
+}
+
+void SetUpscalerSwitch(int fsrOn) { g_upscalerReq = fsrOn ? 1 : 0; }
 
 bool DlssNow() { return g_installed && Wanted(); }
 
@@ -2149,6 +2450,25 @@ void LogStats(bool totals) {
             (unsigned long long)g_maskEvals, (unsigned long long)g_expEvals, (unsigned long long)g_cockpitEvals,
             (unsigned long long)g_dispEvals,
             !DisplaysNow() ? "off" : Cfg().dlaaOuterDisplayPass ? "on" : "on, outer's displays with DLSS");
+    if (g_fsrReady) {
+        std::string ms;
+        {
+            std::lock_guard lock(g_sm);
+            for (int v = 0; v < kViews; ++v) {
+                if (!g_fsrMsCount[v]) continue;
+                char buf[64];
+                snprintf(buf, sizeof(buf), "%s%s %.2f ms", ms.empty() ? "" : ", ", kViewName[v],
+                         g_fsrMsSum[v] / g_fsrMsCount[v]);
+                ms += buf;
+                g_fsrMsSum[v] = 0;
+                g_fsrMsCount[v] = 0;
+            }
+        }
+        Log("DLAA: FSR %s: %llu evaluations in the session; GPU time per evaluation on FSR's queue: %s; %u views "
+            "waiting for release",
+            fsr::ProviderInUse().c_str(), (unsigned long long)g_fsrEvals, ms.empty() ? "not measured" : ms.c_str(),
+            fsr::PendingReleases());
+    }
 #endif
     nr::LogStats(totals);
     if (Cfg().quadMode != QuadMode::Quad) return;
