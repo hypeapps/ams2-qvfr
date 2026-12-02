@@ -1943,7 +1943,7 @@ int g_ltMvr = 1;                  // [debug] mvr_livetrack_mvr (live): 0 off, 1 
 uint64_t g_ltMvrFrame[2] = {};    // the frame in which outer's CLiveTrackRender drew focus's map with MVR
 // Mode 2: the pass's corners per eye and colour target (the engine's texture behind it: only compared), and the
 // comparison shot with the early run's map of the same frame.
-constexpr int kLtCmpTargets = 5;  // the game's live track pass has 5 colors
+constexpr int kLtCmpTargets = 4;  // the game's live track pass has 4 colors
 struct LtCompare {
     ComPtr<ID3D11Texture2D> tex[2][kLtCmpTargets];
     ID3D11Resource* orig[2][kLtCmpTargets] = {};
@@ -5865,14 +5865,12 @@ void LiveTrackDraw(ID3D11DeviceContext* c) {
 void LtCompareShot() {
     static const char* const kNames[2 * 2 * kLtCmpTargets] = {
         "lt_L0_mvr", "lt_L0_early", "lt_L1_mvr", "lt_L1_early", "lt_L2_mvr", "lt_L2_early", "lt_L3_mvr", "lt_L3_early",
-        "lt_L4_mvr", "lt_L4_early", "lt_R0_mvr", "lt_R0_early", "lt_R1_mvr", "lt_R1_early", "lt_R2_mvr", "lt_R2_early",
-        "lt_R3_mvr", "lt_R3_early", "lt_R4_mvr", "lt_R4_early"};
+        "lt_R0_mvr", "lt_R0_early", "lt_R1_mvr", "lt_R1_early", "lt_R2_mvr", "lt_R2_early", "lt_R3_mvr", "lt_R3_early"};
     static const shots::Pair kPairs[2 * kLtCmpTargets] = {
         {0, 1, "live track L0 MVR vs early"},   {2, 3, "live track L1 MVR vs early"},
         {4, 5, "live track L2 MVR vs early"},   {6, 7, "live track L3 MVR vs early"},
-        {8, 9, "live track L4 MVR vs early"},   {10, 11, "live track R0 MVR vs early"},
-        {12, 13, "live track R1 MVR vs early"}, {14, 15, "live track R2 MVR vs early"},
-        {16, 17, "live track R3 MVR vs early"}, {18, 19, "live track R4 MVR vs early"}};
+        {8, 9, "live track R0 MVR vs early"},   {10, 11, "live track R1 MVR vs early"},
+        {12, 13, "live track R2 MVR vs early"}, {14, 15, "live track R3 MVR vs early"}};
     LtCompare& m = g_ltCmp;
     const double now = NowMs();
     if (m.shotFrame || g_shot.armed || g_fshot.armed || shots::Active() || now - m.lastShotMs < 5000) return;
