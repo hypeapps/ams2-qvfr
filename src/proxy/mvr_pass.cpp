@@ -883,10 +883,11 @@ struct LtStats {
     double earlyMs[2] = {};
     std::vector<Reason> earlyReasons, earlyMissed;
     // Outer's CLiveTrackRender with MVR (mvr_livetrack_mvr): passes, those whose view 1 went into focus's clones
-    // (the early run then skipped), their CPU, draws, copies (in, cleared first, back), depths not copied out, passes
-    // with outer's jitter in view 1, draws by PS kind (patched, plain); why not with MVR.
+    // (the early run then skipped), their CPU, draws, targets on the game's three-slice arrays, copies (in, cleared
+    // first, back), depths not copied out, passes with outer's jitter in view 1, draws by PS kind (patched, plain); why
+    // not with MVR.
     uint64_t mvrPasses[2] = {}, mvrOk[2] = {}, mvrDraws = 0, mvrCopyIns = 0, mvrClearFills = 0, mvrCopiedBack = 0;
-    uint64_t mvrDepths = 0, mvrJitterUnknown = 0, mvrPsPatched = 0, mvrPlain = 0;
+    uint64_t mvrSlices = 0, mvrDepths = 0, mvrJitterUnknown = 0, mvrPsPatched = 0, mvrPlain = 0;
     // The eye's G-buffer pass after its live track pass: view 1's jitter the same, different (the largest difference).
     uint64_t jitSame[2] = {}, jitDiff[2] = {};
     float jitMax = 0;
@@ -1208,9 +1209,13 @@ int CopyFor(ID3D11DeviceContext* c, ID3D11Resource* res) {
     // the forward pass's multisampled ones (B12: a copy of slice 0 in and back is 8 times the data with MSAA 8x; the
     // single-sample forward color stays a copy, DLAA's inputs would need a copy of an array).
     // B12 step 5 (mvr_ms_slices): the multisampled ones with three slices (focus R's view 1 in slice 2).
+    // Outer's live track pass with focus's map at the game's size: its single-sample targets with three slices, focus's
+    // clones of them slices 1 and 2 (nothing copied in, back or into focus's map).
+    const bool ltSlices = g_p.lt && g_p.fw == g_p.w && g_p.fh == g_p.h;
     if (!isArray && !corner && g_nativeOn && t_pass && d.Width == g_p.w && d.Height == g_p.h && d.MipLevels == 1 &&
-        (g_p.forward ? d.SampleDesc.Count > 1 : d.SampleDesc.Count == 1))
-        WantNative(res, g_p.forward && g_msSlices ? 3 : 2);
+        (g_p.lt ? ltSlices && d.SampleDesc.Count == 1
+                : g_p.forward ? d.SampleDesc.Count > 1 : d.SampleDesc.Count == 1))
+        WantNative(res, g_p.lt || (g_p.forward && g_msSlices) ? 3 : 2);
     Copy cp;
     cp.orig = res;
     cp.desc = d;
@@ -1403,10 +1408,11 @@ bool OuterSize(ID3D11View* v) {
 // B12 step 5: the slice view 1 of this pass draws into for copy cp: 2 in outer R's live forward pass on a three-slice
 // array of the game (slice 1 holds focus L's forward until focus L's group), and (B20 K5b) in outer R's G-buffer pass on
 // the corner layout's three-slice copies (slice 1 holds focus L's G-buffer colors), else 1 (the forward pass's own
-// three-slice copies in K5b: they are bound with the G-buffer's depth copy).
+// three-slice copies in K5b: they are bound with the G-buffer's depth copy). Outer R's live track pass on the game's
+// three-slice arrays: 2 as in the live forward pass.
 NvU32 SliceFor(const Copy& cp) {
     if (g_p.eye != 1 || cp.slices < 3) return 1;
-    return !g_p.forward || (g_p.live && cp.native) ? 2 : 1;
+    return !g_p.forward || ((g_p.live || g_p.lt) && cp.native) ? 2 : 1;
 }
 // The slice of cp's array that is focus's clone for the pass's eye (0: a clone of its own; only three-slice arrays).
 int FocusSliceOfCopy(const Copy& cp) {
@@ -1854,6 +1860,7 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
         PassFailed(p, "a forward target not at the outer size");
     } else if (fs) {
         // B12 step 5: focus's clone is this slice of the array, so focus's content is in its corner already.
+        if (p.lt) NoteOrig(cp.orig);  // focus R's twin is slice 2 (the live track pass notes no early run's binds)
         if (fs != (int)SliceFor(cp)) {
             PassFailed(p, "focus's clone of a forward target is another slice than view 1 draws into");
         } else {
@@ -1933,6 +1940,7 @@ LiveTrackMap g_liveTrack;
 // focus's target in place of the window.
 struct EarlyLiveTrack {
     ID3D11Texture2D* tex = nullptr;  // focus's target the view is of (only compared)
+    UINT slice = 0;                  // focus's slice of the game's array (0: a texture of its own)
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     ComPtr<ID3D11ShaderResourceView> srv;
 };
@@ -1946,6 +1954,7 @@ uint64_t g_ltMvrFrame[2] = {};    // the frame in which outer's CLiveTrackRender
 constexpr int kLtCmpTargets = 4;  // the game's live track pass has 4 colors
 struct LtCompare {
     ComPtr<ID3D11Texture2D> tex[2][kLtCmpTargets];
+    ComPtr<ID3D11Texture2D> early[2][kLtCmpTargets];  // the early run's map when focus's clone is a slice of an array
     ID3D11Resource* orig[2][kLtCmpTargets] = {};
     int n[2] = {};
     uint64_t shotFrame = 0;  // the frame of the shot being taken (0: none)
@@ -1988,8 +1997,8 @@ ID3D11Texture2D* FocusViewTarget(ID3D11Resource* r) {
 }
 
 // View 1's map from focus's early run in this frame (null: none, the reason counted when there was a run): a view of
-// focus's view-size target behind outer's map `r` (FocusViewTarget). The PS reads it by UV, so with DLSS SR the map is
-// larger than view 1's slice.
+// focus's view-size target behind outer's map `r` (FocusViewTarget; at the game's size it may be focus's slice of the
+// game's three-slice array). The PS reads it by UV, so with DLSS SR the map is larger than view 1's slice.
 ID3D11ShaderResourceView* EarlyMapSrv(int eye, ID3D11Resource* r, DXGI_FORMAT fmt, ID3D11Texture2D** tex) {
     if (eye < 0 || eye > 1 || g_ltEarlyFrame[eye] != g_frame) return nullptr;
     ID3D11Texture2D* t = FocusViewTarget(r);
@@ -1999,25 +2008,33 @@ ID3D11ShaderResourceView* EarlyMapSrv(int eye, ID3D11Resource* r, DXGI_FORMAT fm
     }
     D3D11_TEXTURE2D_DESC d{};
     t->GetDesc(&d);
+    const UINT slice = d.ArraySize >= 3 ? (UINT)FocusSliceOf(r, eye) : 0;
     // Focus's view size, or the game's (clones::SetLiveTrackFull: the map's clone at the game's size).
     const bool sized = (d.Width == g_sz.fw && d.Height == g_sz.fh) || (d.Width == g_sz.gw && d.Height == g_sz.gh);
-    if (!sized || d.ArraySize != 1 || d.SampleDesc.Count != 1 || !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
-        EarlyMapMiss("focus's map is not a single texture at focus's view size or the game's");
+    if (!sized || (d.ArraySize != 1 && !slice) || d.SampleDesc.Count != 1 ||
+        !(d.BindFlags & D3D11_BIND_SHADER_RESOURCE)) {
+        EarlyMapMiss("focus's map is not a single texture or a slice at focus's view size or the game's");
         return nullptr;
     }
     EarlyLiveTrack& m = g_ltEarly[eye];
-    if (m.tex != t || m.fmt != fmt || !m.srv) {
+    if (m.tex != t || m.slice != slice || m.fmt != fmt || !m.srv) {
         m = EarlyLiveTrack{};
         D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
         sv.Format = fmt;
-        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        sv.Texture2D = {0, d.MipLevels};
+        if (slice) {
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            sv.Texture2DArray = {0, d.MipLevels, slice, 1};
+        } else {
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sv.Texture2D = {0, d.MipLevels};
+        }
         if (FAILED(g_g.dev->CreateShaderResourceView(t, &sv, &m.srv))) {
             m = EarlyLiveTrack{};
             EarlyMapMiss("no shader view of focus's map");
             return nullptr;
         }
         m.tex = t;
+        m.slice = slice;
         m.fmt = fmt;
     }
     *tex = t;
@@ -2040,8 +2057,9 @@ ID3D11ShaderResourceView* LiveTrackSrv(ID3D11DeviceContext* c, ID3D11ShaderResou
     const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
     D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
     g->GetDesc(&sv);
-    if (!ok || d.Width != p.w || d.Height != p.h || d.ArraySize != 1 || d.SampleDesc.Count != 1 ||
-        sv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
+    // The game's view of its three-slice array (the live track pass's targets) sees slice 0: outer's map.
+    if (!ok || d.Width != p.w || d.Height != p.h || (d.ArraySize != 1 && !(d.ArraySize == 3 && IsNative(r.Get()))) ||
+        d.SampleDesc.Count != 1 || sv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
         return fail();
     ID3D11Texture2D* early = nullptr;
     if (ID3D11ShaderResourceView* v = EarlyMapSrv(p.eye, r.Get(), sv.Format, &early)) {
@@ -2056,6 +2074,7 @@ ID3D11ShaderResourceView* LiveTrackSrv(ID3D11DeviceContext* c, ID3D11ShaderResou
     want.Width = p.fw;
     want.Height = p.fh;
     want.MipLevels = 1;
+    want.ArraySize = 1;
     want.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     want.MiscFlags = 0;
     want.CPUAccessFlags = 0;
@@ -2964,11 +2983,12 @@ ComPtr<ID3D11Resource> MainOf(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11
 // map at its size (LtViewSize) in slice 1, so outer's map must be at least that large: with DLSS SR (outer's map at its
 // render size) or outer in its own clones the early run draws focus's map, as a stretched window of outer's map gives
 // blocks on the track.
-const char* LtStartWhy(const D3D11_TEXTURE2D_DESC& md, bool ok, const Win& win) {
+const char* LtStartWhy(ID3D11Resource* main, const D3D11_TEXTURE2D_DESC& md, bool ok, const Win& win) {
     if (!ok) return "no 2D target in outer's live track pass";
     if (SrScene()) return "DLSS SR (outer's map at its render size)";
     if (OuterCloned()) return "outer smaller than the game's size";
-    if (md.ArraySize != 1 || md.SampleDesc.Count != 1) return "the map's first target is an array or multisampled";
+    if ((md.ArraySize != 1 && !(md.ArraySize == 3 && IsNative(main))) || md.SampleDesc.Count != 1)
+        return "the map's first target is an array or multisampled";
     if (win.w && (md.Width != win.w || md.Height != win.h)) return "the map's first target is not at the game's size";
     if (!g_sz.fw || !g_sz.fh) return "no focus view size";
     if (g_sz.fw > md.Width || g_sz.fh > md.Height) return "focus's view larger than outer's map";
@@ -3013,7 +3033,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     }
     // B12: the forward pass may be multisampled (MSAA in the game: its targets go in and out sample by sample); the
     // G-buffer pass's corners are copied as single-sample textures.
-    const char* why = lt  ? LtStartWhy(md, ok, win)
+    const char* why = lt  ? LtStartWhy(main, md, ok, win)
                       : !ok ? "no 2D target in outer's pass"
                       : outerSize && !corner ? "outer smaller than focus ([debug] mvr_corner=0)"
                       // B20 K5: D3D11 copies no part of a multisampled texture, so outer's clones must be slice 0 of
@@ -3802,19 +3822,39 @@ void LiveEnd(ID3D11DeviceContext* c) {
 
 // Outer's live track pass: view 1's part of slice 1 of its colors (p.fw x p.fh, LtViewSize) into focus's map
 // (FocusViewTarget, where the early run draws it; in mode 2 the comparison's textures, grabbed for its shot unless
-// `grab` is false). The depth is not copied: only the pass itself tests against it. g_ltDst: each color's texture.
+// `grab` is false). The depth is not copied: only the pass itself tests against it. On the game's three-slice arrays
+// view 1 drew into focus's slice of them (focus's clone): nothing to copy. g_ltDst: each color's texture and slice.
 struct LtDst {
     ID3D11Resource* orig;
     ID3D11Texture2D* dst;
+    UINT slice;  // of dst
 };
 LtDst g_ltDst[kMaxCopies];
 int g_ltDstN = 0;
+// Mode 2: a single texture like slice `slice` of `src` (bound as a target too: the last draw may run on it), with that
+// slice in it. Null: not made.
+ID3D11Texture2D* LtScratch(ID3D11DeviceContext* c, ComPtr<ID3D11Texture2D>& t, ID3D11Texture2D* src, UINT slice) {
+    D3D11_TEXTURE2D_DESC d{};
+    src->GetDesc(&d);
+    d.ArraySize = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    d.MiscFlags = 0;
+    d.CPUAccessFlags = 0;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    if (t && !SameLayout(DescOf(t.Get()), d)) t.Reset();
+    if (!t && FAILED(g_g.dev->CreateTexture2D(&d, nullptr, &t))) return nullptr;
+    Internal in;
+    clones::RawScope raw;
+    c->CopySubresourceRegion(t.Get(), 0, 0, 0, 0, src, D3D11CalcSubresource(0, slice, d.MipLevels), nullptr);
+    return t.Get();
+}
 void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
     Pass& p = g_p;
     g_ltDstN = 0;
     struct Target {
         Copy* cp;
         ID3D11Texture2D* clone;
+        UINT slice;  // focus's slice of the game's array (the clone), 0: a copy with view 1 in slice 1
     };
     Target ts[kMaxCopies];
     int n = 0;
@@ -3825,8 +3865,15 @@ void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
             ++depths;
             continue;
         }
-        if (cp.native || cp.slices != 2 || SliceFor(cp) != 1) return PassFailed(p, "a live track target in a slice array");
         if (cp.desc.MipLevels != 1) return PassFailed(p, "a live track target with mips");
+        if (cp.native) {
+            const int fs = FocusSliceOfCopy(cp);
+            if (!fs || fs != (int)SliceFor(cp))
+                return PassFailed(p, "a live track target's array without focus's clone in view 1's slice");
+            if (n < kMaxCopies) ts[n++] = {&cp, cp.arr.Get(), (UINT)fs};
+            continue;
+        }
+        if (cp.slices != 2 || SliceFor(cp) != 1) return PassFailed(p, "a live track target in a slice array");
         ID3D11Texture2D* clone = FocusViewTarget(cp.orig);
         if (!clone) return PassFailed(p, "a live track target without a focus clone");
         D3D11_TEXTURE2D_DESC cd{};
@@ -3834,7 +3881,7 @@ void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
         if (cd.Width != p.fw || cd.Height != p.fh || cd.Format != cp.desc.Format || cd.SampleDesc.Count != 1 ||
             cd.ArraySize != 1 || cd.MipLevels != 1)
             return PassFailed(p, "a live track target's focus clone not at view 1's size or of another format");
-        if (n < kMaxCopies) ts[n++] = {&cp, clone};
+        if (n < kMaxCopies) ts[n++] = {&cp, clone, 0};
     }
     if (!n) return PassFailed(p, "no outer-size live track color");
     if (g_ltMvr == 2) {  // diagnosis: into scratch textures, focus's clones stay the early run's
@@ -3842,24 +3889,34 @@ void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
         const int e = p.eye & 1;
         LtCompare& m = g_ltCmp;
         m.n[e] = 0;
-        Internal in;
-        clones::RawScope raw;
-        const D3D11_BOX box{0, 0, 0, p.fw, p.fh, 1};
         for (int k = 0; k < n; ++k) {
-            D3D11_TEXTURE2D_DESC d{};
-            ts[k].clone->GetDesc(&d);
-            d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;  // the last draw may run on it
-            d.MiscFlags = 0;
-            d.CPUAccessFlags = 0;
-            d.Usage = D3D11_USAGE_DEFAULT;
-            ComPtr<ID3D11Texture2D>& t = m.tex[e][k];
-            if (t && !SameLayout(DescOf(t.Get()), d)) t.Reset();
-            if (!t && FAILED(g_g.dev->CreateTexture2D(&d, nullptr, &t))) return PassFailed(p, "compare texture");
-            c->CopySubresourceRegion(t.Get(), 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1), &box);
+            // A copy's view 1 is the corner of slice 1 (the clone's size), focus's slice of an array the whole slice.
+            ID3D11Texture2D* t = nullptr;
+            if (ts[k].slice) {
+                t = LtScratch(c, m.tex[e][k], ts[k].cp->arr.Get(), ts[k].slice);
+            } else {
+                D3D11_TEXTURE2D_DESC d{};
+                ts[k].clone->GetDesc(&d);
+                d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;  // the last draw may run on it
+                d.MiscFlags = 0;
+                d.CPUAccessFlags = 0;
+                d.Usage = D3D11_USAGE_DEFAULT;
+                ComPtr<ID3D11Texture2D>& s = m.tex[e][k];
+                if (s && !SameLayout(DescOf(s.Get()), d)) s.Reset();
+                if (s || SUCCEEDED(g_g.dev->CreateTexture2D(&d, nullptr, &s))) {
+                    Internal in;
+                    clones::RawScope raw;
+                    const D3D11_BOX box{0, 0, 0, p.fw, p.fh, 1};
+                    c->CopySubresourceRegion(s.Get(), 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1),
+                                             &box);
+                    t = s.Get();
+                }
+            }
+            if (!t) return PassFailed(p, "compare texture");
             m.orig[e][k] = ts[k].cp->orig;
             m.n[e] = k + 1;
-            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, t.Get()};
-            if (grab && m.shotFrame == g_frame) shots::Grab(c, t.Get(), e * 2 * kLtCmpTargets + 2 * k);
+            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, t, 0};
+            if (grab && m.shotFrame == g_frame) shots::Grab(c, t, e * 2 * kLtCmpTargets + 2 * k);
         }
         return;
     }
@@ -3868,19 +3925,23 @@ void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
         clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
         const D3D11_BOX box{0, 0, 0, p.fw, p.fh, 1};
         for (int k = 0; k < n; ++k) {
-            c->CopySubresourceRegion(ts[k].clone, 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1), &box);
-            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, ts[k].clone};
+            if (!ts[k].slice)
+                c->CopySubresourceRegion(ts[k].clone, 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1),
+                                         &box);
+            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, ts[k].clone, ts[k].slice};
         }
     }
     g_lts.mvrDepths += depths;
     g_ltot.mvrDepths += depths;
 }
 
-// Views on focus's map for the replay of the pass's last draw (LtLastDraw), made like the game's own view `like`; each
-// entry holds its texture, so no address comes back for another texture while the view is kept.
+// Views on focus's map for the replay of the pass's last draw (LtLastDraw), made like the game's own view `like` (of
+// slice `slice` of an array: the game's view of it sees slice 0); each entry holds its texture, so no address comes back
+// for another texture while the view is kept.
 struct LtView {
     ComPtr<ID3D11Texture2D> tex;
     bool srv = false;
+    UINT slice = 0;
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11ShaderResourceView> sv;
@@ -3891,41 +3952,52 @@ void ResetLtViews() {
     g_ltViews.clear();
     g_ltDstN = 0;
 }
-ID3D11RenderTargetView* LtRtv(ID3D11Texture2D* t, ID3D11RenderTargetView* like) {
+ID3D11RenderTargetView* LtRtv(const LtDst& t, ID3D11RenderTargetView* like) {
     D3D11_RENDER_TARGET_VIEW_DESC d{};
     like->GetDesc(&d);
     if (d.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice != 0) return nullptr;
     for (LtView& v : g_ltViews)
-        if (!v.srv && v.tex.Get() == t && v.fmt == d.Format) return v.rtv.Get();
+        if (!v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.rtv.Get();
     if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
-    v.tex = t;
+    v.tex = t.dst;
+    v.slice = t.slice;
     v.fmt = d.Format;
-    if (FAILED(g_g.dev->CreateRenderTargetView(t, &d, &v.rtv))) return nullptr;
+    if (t.slice) {
+        d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+        d.Texture2DArray = {0, t.slice, 1};
+    }
+    if (FAILED(g_g.dev->CreateRenderTargetView(t.dst, &d, &v.rtv))) return nullptr;
     g_ltViews.push_back(v);
     return g_ltViews.back().rtv.Get();
 }
-ID3D11ShaderResourceView* LtSrv(ID3D11Texture2D* t, ID3D11ShaderResourceView* like) {
+ID3D11ShaderResourceView* LtSrv(const LtDst& t, ID3D11ShaderResourceView* like) {
     D3D11_SHADER_RESOURCE_VIEW_DESC d{};
     like->GetDesc(&d);
     if (d.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || d.Texture2D.MostDetailedMip != 0) return nullptr;
     for (LtView& v : g_ltViews)
-        if (v.srv && v.tex.Get() == t && v.fmt == d.Format) return v.sv.Get();
+        if (v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.sv.Get();
     if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
-    v.tex = t;
+    v.tex = t.dst;
     v.srv = true;
+    v.slice = t.slice;
     v.fmt = d.Format;
-    if (FAILED(g_g.dev->CreateShaderResourceView(t, &d, &v.sv))) return nullptr;
+    if (t.slice) {
+        const UINT mips = d.Texture2D.MipLevels;
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        d.Texture2DArray = {0, mips, t.slice, 1};
+    }
+    if (FAILED(g_g.dev->CreateShaderResourceView(t.dst, &d, &v.sv))) return nullptr;
     g_ltViews.push_back(v);
     return g_ltViews.back().sv.Get();
 }
-ID3D11Texture2D* LtDstOf(ID3D11View* v) {
+const LtDst* LtDstOf(ID3D11View* v) {
     if (!v) return nullptr;
     ComPtr<ID3D11Resource> r;
     v->GetResource(&r);
     for (int k = 0; k < g_ltDstN; ++k)
-        if (g_ltDst[k].orig == r.Get()) return g_ltDst[k].dst;
+        if (g_ltDst[k].orig == r.Get()) return &g_ltDst[k];
     return nullptr;
 }
 
@@ -3933,7 +4005,7 @@ void ReplayDraw(ID3D11DeviceContext* c, const DrawCall& d);  // below the draw d
 
 // Outer's live track pass at a draw that reads one of its targets (in the game its last draw: a blur of a mask drawn
 // before it into another target, in screen space). At the game's size only: slice 1 of the colors goes into focus's
-// map, the MVR part ends (slice 0 back, the game's views bound again, so outer's draw reads its fresh map) and the same
+// map (on the game's three-slice arrays focus's slice is its map), the MVR part ends (slice 0 back, the game's views bound again, so outer's draw reads its fresh map) and the same
 // draw runs once more on focus's map (its targets and the textures it reads from the pass). Null: focus's map is whole
 // (p.ltDone); else why not (the early run draws it).
 const char* LtLastDraw(ID3D11DeviceContext* c, const DrawCall* call) {
@@ -3962,15 +4034,15 @@ const char* LtLastDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     const char* why = nullptr;
     for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT && !why; ++i) {
         if (!rt[i]) continue;
-        ID3D11Texture2D* t = LtDstOf(rt[i]);
-        frt[i] = t ? LtRtv(t, rt[i]) : nullptr;
+        const LtDst* t = LtDstOf(rt[i]);
+        frt[i] = t ? LtRtv(*t, rt[i]) : nullptr;
         if (!frt[i]) why = "the draw that reads a target of the pass writes a target without focus's map";
     }
     bool reads = false;
     for (UINT s = 0; s < kLtReadSlots && !why; ++s) {
         fsv[s] = sv[s];
-        if (ID3D11Texture2D* t = LtDstOf(sv[s])) {
-            fsv[s] = LtSrv(t, sv[s]);
+        if (const LtDst* t = LtDstOf(sv[s])) {
+            fsv[s] = LtSrv(*t, sv[s]);
             reads = true;
             if (!fsv[s]) why = "the draw that reads a target of the pass reads it through a view that cannot be made";
         }
@@ -4019,6 +4091,7 @@ void LtEnd(ID3D11DeviceContext* c) {
         st->mvrCopyIns += p.copyIns;
         st->mvrClearFills += p.clearFills;
         st->mvrCopiedBack += p.copiedBack;
+        st->mvrSlices += p.sliceTargets;
         st->mvrPsPatched += p.psPatchedDraws;
         st->mvrPlain += p.plainDraws;
         if (!p.jitterKnown) ++st->mvrJitterUnknown;
@@ -4029,6 +4102,7 @@ void LtEnd(ID3D11DeviceContext* c) {
     g_testLt.copyIns = p.copyIns;
     g_testLt.clearFills = p.clearFills;
     g_testLt.copiedBack = p.copiedBack;
+    g_testLt.sliceTargets = p.sliceTargets;
     g_ltJit[e & 1] = LtJitter{g_frame, p.jitterKnown, {p.jit[0], p.jit[1]}};
     if (!p.failed) {
         if (g_ltMvr == 1) {
@@ -5778,9 +5852,14 @@ void EarlyMapEnd(int eye, double ms, bool ok) {
         Protect("EarlyMapEnd (compare)", [&] {
             Internal in;
             clones::RawScope raw;
-            for (int k = 0; k < m.n[eye]; ++k)
-                if (ID3D11Texture2D* t = FocusViewTarget(m.orig[eye][k]))
-                    shots::Grab(Imm(), t, eye * 2 * kLtCmpTargets + 2 * k + 1);
+            for (int k = 0; k < m.n[eye]; ++k) {
+                ID3D11Texture2D* t = FocusViewTarget(m.orig[eye][k]);
+                if (t && DescOf(t).ArraySize >= 3) {  // focus's slice of the game's array
+                    const int fs = FocusSliceOf(m.orig[eye][k], eye);
+                    t = fs ? LtScratch(Imm(), g_ltCmp.early[eye][k], t, (UINT)fs) : nullptr;
+                }
+                if (t) shots::Grab(Imm(), t, eye * 2 * kLtCmpTargets + 2 * k + 1);
+            }
         });
 }
 
@@ -6847,14 +6926,15 @@ void LogStats(bool totals) {
         if (g_ltMvr || mp)
             Log("MVR live track MVR%s (%llu frames, mvr_livetrack_mvr %s): outer's CLiveTrackRender with focus's map "
                 "as view 1 L %llu / R %llu, into focus's clones L %llu / R %llu, CPU per pass L %.3f / R %.3f ms; per "
-                "pass: draws %.1f (patched PS %.1f, one view %.1f), copied in %.1f, cleared first %.1f, back %.1f, "
-                "depths not copied out %.1f; passes with outer's jitter in view 1 %llu; view 1's jitter against the "
-                "eye's G-buffer pass: the same L %llu / R %llu, different L %llu / R %llu (max %.4f); compare shots "
-                "%llu%s%s",
+                "pass: draws %.1f (patched PS %.1f, one view %.1f), targets on the game's three-slice arrays %.1f, "
+                "copied in %.1f, cleared first %.1f, back %.1f, depths not copied out %.1f; passes with outer's jitter "
+                "in view 1 %llu; view 1's jitter against the eye's G-buffer pass: the same L %llu / R %llu, different L "
+                "%llu / R %llu (max %.4f); compare shots %llu%s%s",
                 totals ? " (session)" : "", (unsigned long long)s.frames, LiveTrackMvrName(g_ltMvr),
                 (unsigned long long)l.mvrPasses[0], (unsigned long long)l.mvrPasses[1], (unsigned long long)l.mvrOk[0],
                 (unsigned long long)l.mvrOk[1], mvrMs(0), mvrMs(1), per(l.mvrDraws), per(l.mvrPsPatched),
-                per(l.mvrPlain), per(l.mvrCopyIns), per(l.mvrClearFills), per(l.mvrCopiedBack), per(l.mvrDepths),
+                per(l.mvrPlain), per(l.mvrSlices), per(l.mvrCopyIns), per(l.mvrClearFills), per(l.mvrCopiedBack),
+                per(l.mvrDepths),
                 (unsigned long long)l.mvrJitterUnknown, (unsigned long long)l.jitSame[0],
                 (unsigned long long)l.jitSame[1], (unsigned long long)l.jitDiff[0], (unsigned long long)l.jitDiff[1],
                 l.jitMax, (unsigned long long)g_ltCmp.shots, mr.empty() ? "" : "; not with MVR: ", mr.c_str());

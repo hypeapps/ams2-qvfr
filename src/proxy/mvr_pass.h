@@ -273,7 +273,9 @@ bool GetLiveTrackSkip();
 // view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 at the size of focus's map: the whole
 // slice 1 with the map at the game's size, clones_lt_full, else the corner at focus's view size; each copy filled at its
 // first bind unless cleared); at its end view 1's part of the colors goes into focus's map (where the early run draws),
-// and EarlyMapWanted skips the eye's early run. Not with DLSS SR or outer
+// and EarlyMapWanted skips the eye's early run. With the map at the game's size its targets become the game's
+// three-slice arrays at the next frame start (mvr_native_targets): focus's clones are slices 1 and 2 (focus R's twin),
+// view 1 draws into them and nothing is copied in, back or into focus's map. Not with DLSS SR or outer
 // in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
 // 2 (diagnosis): the pass writes scratch textures instead of focus's clones, the early run draws focus's map as before,
 // and every 5 s a shot (x64\qvfr\shots) holds both maps of each eye and colour target with their pixel differences.
@@ -424,7 +426,7 @@ TestLiveTrackState TestLiveTrackGet();
 // mvr_livetrack_mvr in the smoke: outer's live track passes with MVR, those that wrote focus's clones, the last one's
 // draws and copies, its failure.
 struct TestLtState {
-    unsigned passes = 0, ok = 0, draws = 0, copyIns = 0, clearFills = 0, copiedBack = 0;
+    unsigned passes = 0, ok = 0, draws = 0, copyIns = 0, clearFills = 0, copiedBack = 0, sliceTargets = 0;
     std::string why;
 };
 TestLtState TestLtGet();
