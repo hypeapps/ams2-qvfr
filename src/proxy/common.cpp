@@ -475,7 +475,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackSkip = IniInt(ini, L"debug", L"mvr_livetrack_skip", 1) != 0;
     c.mvrLiveTrackSkipKey = IniInt(ini, L"debug", L"mvr_livetrack_skip_key", c.mvrLiveTrackSkipKey);
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
-    c.mvrLiveTrackMvr = IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1) != 0;
+    c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
     c.mvrEmptyQueue = IniInt(ini, L"debug", L"mvr_empty_queue", 0) != 0;
     c.queueBreakdown = IniInt(ini, L"debug", L"queue_breakdown", 0) != 0;
     c.mvrVelocityRecordSkip = IniInt(ini, L"debug", L"mvr_velocity_record_skip", 1) != 0;
@@ -651,6 +651,8 @@ struct TestScenario {
 const TestScenario kTestScenarios[] = {
     {"as in the ini", [](Config&) {}},
     {"focus's live track map from its early run", [](Config&) {}, "mvr_livetrack_mvr=0"},
+    {"focus's live track map from its early run, compared with the MVR pass's in a shot every 5 s", [](Config&) {},
+     "mvr_livetrack_mvr=2"},
     {"outer's live track map in the focus window (control)", [](Config& c) { c.mvrLiveTrackEarly = false; }},
     // DLSS SR picked while the game runs (a game started with DLAA): focus's map from its early run, then the control.
     {"periphery Ultra performance, focus DLAA", [](Config&) {}, "dlss_scale_outer=33,dlss_scale_focus=100"},

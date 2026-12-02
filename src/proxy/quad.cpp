@@ -351,7 +351,7 @@ bool g_mvrMsColorSkipKeyDown = false;
 bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
-bool g_mvrLtMvrCfg = true;    // Cfg().mvrLiveTrackMvr last seen
+int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -1838,7 +1838,7 @@ void HandleToolsLocked() {
         g_mvrLtMvrCfg = c.mvrLiveTrackMvr;
         mvrpass::SetLiveTrackMvr(c.mvrLiveTrackMvr);
         Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
-            c.mvrLiveTrackMvr ? "on" : "off");
+            mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
     }
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrLiveTrackSkipKey, g_mvrLiveTrackKeyDown)) {
         mvrpass::SetLiveTrackSkip(!mvrpass::GetLiveTrackSkip());
@@ -3582,8 +3582,8 @@ const Switch kSwitches[] = {
      [](int v) { mvrpass::SetMsColorSkip(v != 0); }},
     {"mvr_livetrack_skip", true, 0, 1, [] { return (int)mvrpass::GetLiveTrackSkip(); },
      [](int v) { mvrpass::SetLiveTrackSkip(v != 0); }},
-    {"mvr_livetrack_mvr", true, 0, 1, [] { return (int)mvrpass::GetLiveTrackMvr(); },
-     [](int v) { mvrpass::SetLiveTrackMvr(v != 0); }},
+    {"mvr_livetrack_mvr", true, 0, 2, [] { return mvrpass::GetLiveTrackMvr(); },
+     [](int v) { mvrpass::SetLiveTrackMvr(v); }},
     {"mvr_velocity", true, 0, 1, [] { return (int)mvrmotion::Enabled(); }, [](int v) { mvrmotion::SetEnabled(v != 0); }},
     {"mvr_velocity_skip", true, 0, 1, [] { return (int)mvrpass::GetVelocitySkip(); },
      [](int v) { mvrpass::SetVelocitySkip(v != 0); }},

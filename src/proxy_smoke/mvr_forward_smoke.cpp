@@ -1523,6 +1523,21 @@ int RunMvrForward() {
     const std::vector<uint64_t> mC = Read(g_s.focus.color.Get()), mD = Read(g_s.focus.depth.Get());
     const std::vector<uint64_t> ltStartFD = Read(g_s.init[3].Get());
     qvfr::mvrpass::TestEnd();
+    // Mode 2 (diagnosis): the pass runs into its scratch textures, focus's clone keeps what it had and the early run
+    // still goes.
+    Restore();
+    qvfr::mvrpass::SetLiveTrackMvr(2);
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+    FakeTask ltCmp{g_vtLtOuter};
+    if (!qvfr::mvrpass::BeforeTask((uint8_t*)&ltCmp, 0)) RunTask(ltCmp);
+    qvfr::mvrpass::AfterTask((uint8_t*)&ltCmp);
+    const qvfr::mvrpass::TestLtState ltCmpState = qvfr::mvrpass::TestLtGet();
+    const bool ltCmpEarly = qvfr::mvrpass::EarlyMapWanted(0);
+    const bool ltCmpClone = Read(g_s.focus.color.Get()) == Read(g_s.init[2].Get());
+    qvfr::mvrpass::SetLiveTrackMvr(1);
+    qvfr::mvrpass::TestEnd();
     Restore();
     qvfr::mvrpass::SetSceneSizes(kW / 2, kH / 2, kFW / 2, kFH / 2);
     qvfr::mvrpass::SetSrActive(true);
@@ -1541,7 +1556,8 @@ int RunMvrForward() {
     qvfr::mvrpass::TestEnd();
     const bool ltMvrOk = !ltPassSkip && ltm.passes == ltm0.passes + 1 && ltm.ok == ltm0.ok + 1 && ltm.draws == 2 &&
                          ltm.copiedBack == 2 && mC == lC && mgC == lgC && mgD == lgD && mD == ltStartFD &&
-                         ltEarlySkipped && ltSrState.passes == ltm.passes && ltSrEarly;
+                         ltEarlySkipped && ltCmpState.passes == ltm.passes + 1 && ltCmpState.ok == ltm.ok + 1 &&
+                         ltCmpEarly && ltCmpClone && ltSrState.passes == ltCmpState.passes && ltSrEarly;
     // B17: the same live pass with outer's depth as the game's own two-slice array (the G-buffer's depth, which the
     // clones module makes one in the game; the color stays a single texture): no copy of the depth's slice 0 in or back,
     // outer's color and depth (slice 0) and focus's clones as in the live run above, bit for bit.
@@ -2036,10 +2052,12 @@ int RunMvrForward() {
            ltResumed ? "yes" : "NO", ltOk ? "OK" : "WRONG");
     printf("  mvr_livetrack_mvr: outer's live track pass with MVR: passes %u, into focus's clones %u (%s), draws %u, "
            "copied in %u, back %u; focus's color %s the live forward pass's, its depth %s, outer's color %s, depth %s; "
-           "early run skipped %s; with DLSS SR no pass %s, early run wanted %s (%s)\n",
+           "early run skipped %s; compare mode: pass %s, focus's clone %s, early run wanted %s; with DLSS SR no pass %s, "
+           "early run wanted %s (%s)\n",
            ltm.passes - ltm0.passes, ltm.ok - ltm0.ok, ltm.why.empty() ? "-" : ltm.why.c_str(), ltm.draws, ltm.copyIns,
            ltm.copiedBack, mC == lC ? "as" : "NOT AS", mD == ltStartFD ? "untouched" : "CHANGED",
            mgC == lgC ? "as before" : "CHANGED", mgD == lgD ? "as before" : "CHANGED", ltEarlySkipped ? "yes" : "NO",
+           ltCmpState.ok == ltm.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
            ltSrState.passes == ltm.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",

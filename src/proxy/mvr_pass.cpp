@@ -19,6 +19,7 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "shots.h"
 #include "mvr_pass_blit_ps.h"      // kMvrPassBlitPS
 #include "mvr_pass_color_in_ms_ps.h"   // kMvrPassColorInMsPS (B12)
 #include "mvr_pass_color_out_ms_ps.h"  // kMvrPassColorOutMsPS
@@ -885,6 +886,9 @@ struct LtStats {
     // with outer's jitter in view 1, draws by PS kind (patched, plain); why not with MVR.
     uint64_t mvrPasses[2] = {}, mvrOk[2] = {}, mvrDraws = 0, mvrCopyIns = 0, mvrClearFills = 0, mvrCopiedBack = 0;
     uint64_t mvrDepths = 0, mvrJitterUnknown = 0, mvrPsPatched = 0, mvrPlain = 0;
+    // The eye's G-buffer pass after its live track pass: view 1's jitter the same, different (the largest difference).
+    uint64_t jitSame[2] = {}, jitDiff[2] = {};
+    float jitMax = 0;
     double mvrMs[2] = {};
     std::vector<Reason> mvrReasons;
 };
@@ -1934,10 +1938,31 @@ struct EarlyLiveTrack {
 EarlyLiveTrack g_ltEarly[2];
 uint64_t g_ltEarlyFrame[2] = {};  // the frame of the eye's latest early map without an engine fault
 bool g_ltEarlyOn = true;          // [debug] mvr_livetrack_early (live)
-bool g_ltMvrOn = true;            // [debug] mvr_livetrack_mvr (live)
+int g_ltMvr = 1;                  // [debug] mvr_livetrack_mvr (live): 0 off, 1 on, 2 compare (diagnosis)
 uint64_t g_ltMvrFrame[2] = {};    // the frame in which outer's CLiveTrackRender drew focus's map with MVR
+// Mode 2: the pass's corners per eye and colour target (the engine's texture behind it: only compared), and the
+// comparison shot with the early run's map of the same frame.
+constexpr int kLtCmpTargets = 4;
+struct LtCompare {
+    ComPtr<ID3D11Texture2D> tex[2][kLtCmpTargets];
+    ID3D11Resource* orig[2][kLtCmpTargets] = {};
+    int n[2] = {};
+    uint64_t shotFrame = 0;  // the frame of the shot being taken (0: none)
+    double lastShotMs = 0;
+    uint64_t shots = 0;
+};
+LtCompare g_ltCmp;
+// The view 1 jitter of the eye's live track pass in this frame, against its G-buffer pass's (both through FillM).
+struct LtJitter {
+    uint64_t frame = 0;
+    bool known = false;
+    float jit[2] = {};
+};
+LtJitter g_ltJit[2];
 void ResetLiveTrack() {
     g_liveTrack = LiveTrackMap{};
+    if (g_ltCmp.shotFrame) shots::Cancel();
+    g_ltCmp = LtCompare{};
     for (EarlyLiveTrack& m : g_ltEarly) m = EarlyLiveTrack{};
 }
 
@@ -3242,6 +3267,14 @@ void PassEnd(ID3D11DeviceContext* c) {
         return Own(e, "outer's pass bound no target at the game's size");
     }
     if (p.part == PartMvr) EndMvr(c, true);
+    if (const LtJitter& lj = g_ltJit[p.eye & 1]; lj.frame == g_frame) {  // view 1 of both passes at one jitter?
+        const float d = std::max(std::fabs(lj.jit[0] - p.jit[0]), std::fabs(lj.jit[1] - p.jit[1]));
+        const bool same = lj.known == p.jitterKnown && d == 0;
+        for (LtStats* st : {&g_lts, &g_ltot}) {
+            ++(same ? st->jitSame : st->jitDiff)[p.eye & 1];
+            st->jitMax = std::max(st->jitMax, d);
+        }
+    }
     Stash& s = g_stash[p.eye];
     s.nm = 0;
     const gpu::Span maskSpan = p.eye ? gpu::MaskStashR : gpu::MaskStashL;
@@ -3737,6 +3770,30 @@ void LtToClones(ID3D11DeviceContext* c) {
         if (n < kMaxCopies) ts[n++] = {&cp, clone};
     }
     if (!n) return PassFailed(p, "no outer-size live track color");
+    if (g_ltMvr == 2) {  // diagnosis: into scratch textures, focus's clones stay the early run's
+        const int e = p.eye & 1;
+        LtCompare& m = g_ltCmp;
+        m.n[e] = 0;
+        Internal in;
+        clones::RawScope raw;
+        const D3D11_BOX box{0, 0, 0, p.fw, p.fh, 1};
+        for (int k = 0; k < n && k < kLtCmpTargets; ++k) {
+            D3D11_TEXTURE2D_DESC d{};
+            ts[k].clone->GetDesc(&d);
+            d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            d.MiscFlags = 0;
+            d.CPUAccessFlags = 0;
+            d.Usage = D3D11_USAGE_DEFAULT;
+            ComPtr<ID3D11Texture2D>& t = m.tex[e][k];
+            if (t && !SameLayout(DescOf(t.Get()), d)) t.Reset();
+            if (!t && FAILED(g_g.dev->CreateTexture2D(&d, nullptr, &t))) return PassFailed(p, "compare texture");
+            c->CopySubresourceRegion(t.Get(), 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1), &box);
+            m.orig[e][k] = ts[k].cp->orig;
+            m.n[e] = k + 1;
+            if (m.shotFrame == g_frame) shots::Grab(c, t.Get(), e * 2 * kLtCmpTargets + 2 * k);
+        }
+        return;
+    }
     {
         Internal in;
         clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
@@ -3781,9 +3838,12 @@ void LtEnd(ID3D11DeviceContext* c) {
     g_testLt.copyIns = p.copyIns;
     g_testLt.clearFills = p.clearFills;
     g_testLt.copiedBack = p.copiedBack;
+    g_ltJit[e & 1] = LtJitter{g_frame, p.jitterKnown, {p.jit[0], p.jit[1]}};
     if (!p.failed) {
-        g_ltMvrFrame[e] = g_frame;
-        g_ltEarlyFrame[e] = g_frame;  // view 1 reads focus's map as after an early run (EarlyMapSrv)
+        if (g_ltMvr == 1) {
+            g_ltMvrFrame[e] = g_frame;
+            g_ltEarlyFrame[e] = g_frame;  // view 1 reads focus's map as after an early run (EarlyMapSrv)
+        }
         ++g_testLt.ok;
     } else {
         g_testLt.why = p.why;
@@ -4792,7 +4852,7 @@ bool Install() {
         g_gbufWithFwd = Cfg().mvrGbufferWithForward;
         g_ltOn = Cfg().mvrLiveTrackSkip;
         g_ltEarlyOn = Cfg().mvrLiveTrackEarly;
-        g_ltMvrOn = Cfg().mvrLiveTrackMvr;
+        SetLiveTrackMvr(Cfg().mvrLiveTrackMvr);
         g_installed = true;
         Log("MVR G-buffer: on; outer L's and outer R's G-buffer pass draw the eye's focus too (MVR, view 1 in the "
             "corner of slice 1 of two-slice copies), the focus groups skip CPhase1BuildCommandThread and CPhase1Render "
@@ -4865,6 +4925,10 @@ void OnFrameStart(bool enabled) {
             ReleaseAll();
         }
         ++g_frame;
+        if (g_ltCmp.shotFrame && g_ltCmp.shotFrame < g_frame) {  // mode 2's shot: the grabs are a frame old
+            g_ltCmp.shotFrame = 0;
+            if (shots::Active()) shots::End(Imm());
+        }
         if (g_p.part != PartNone) {  // a pass whose task did not end
             t_pass = false;
             ReleasePassRefs(g_p);
@@ -5485,11 +5549,23 @@ void EarlyMapEnd(int eye, double ms, bool ok) {
         if (!ok) ++s->earlyFaults;
     }
     if (ok) g_ltEarlyFrame[eye] = g_frame;
+    const LtCompare& m = g_ltCmp;
+    if (ok && m.shotFrame == g_frame)
+        Protect("EarlyMapEnd (compare)", [&] {
+            Internal in;
+            clones::RawScope raw;
+            for (int k = 0; k < m.n[eye]; ++k)
+                if (ID3D11Texture2D* t = FocusViewTarget(m.orig[eye][k]))
+                    shots::Grab(Imm(), t, eye * 2 * kLtCmpTargets + 2 * k + 1);
+        });
 }
 
 void SetLiveTrackEarly(bool on) { g_ltEarlyOn = on; }
-void SetLiveTrackMvr(bool on) { g_ltMvrOn = on; }
-bool GetLiveTrackMvr() { return g_ltMvrOn; }
+void SetLiveTrackMvr(int mode) { g_ltMvr = mode >= 0 && mode <= 2 ? mode : 0; }
+int GetLiveTrackMvr() { return g_ltMvr; }
+const char* LiveTrackMvrName(int mode) {
+    return mode == 1 ? "on" : mode == 2 ? "COMPARE (diagnosis: the early run's map is used)" : "off";
+}
 bool GetLiveTrackEarly() { return g_ltEarlyOn; }
 
 const char* FromOuterWhy(int eye) {
@@ -5560,10 +5636,32 @@ void LiveTrackDraw(ID3D11DeviceContext* c) {
         "again)", kEye[eye], (void*)ps, (unsigned long long)g_frame);
 }
 
+// Mode 2: every 5 s a shot of both maps per eye and colour target (the pass's: LtToClones; the early run's: EarlyMapEnd),
+// ended at the next frame start, with the pixel differences of each pair in the log.
+void LtCompareShot() {
+    static const char* const kNames[2 * 2 * kLtCmpTargets] = {
+        "lt_L0_mvr", "lt_L0_early", "lt_L1_mvr", "lt_L1_early", "lt_L2_mvr", "lt_L2_early", "lt_L3_mvr", "lt_L3_early",
+        "lt_R0_mvr", "lt_R0_early", "lt_R1_mvr", "lt_R1_early", "lt_R2_mvr", "lt_R2_early", "lt_R3_mvr", "lt_R3_early"};
+    static const shots::Pair kPairs[2 * kLtCmpTargets] = {
+        {0, 1, "live track L0 MVR vs early"},   {2, 3, "live track L1 MVR vs early"},
+        {4, 5, "live track L2 MVR vs early"},   {6, 7, "live track L3 MVR vs early"},
+        {8, 9, "live track R0 MVR vs early"},   {10, 11, "live track R1 MVR vs early"},
+        {12, 13, "live track R2 MVR vs early"}, {14, 15, "live track R3 MVR vs early"}};
+    LtCompare& m = g_ltCmp;
+    const double now = NowMs();
+    if (m.shotFrame || g_shot.armed || g_fshot.armed || shots::Active() || now - m.lastShotMs < 5000) return;
+    if (!shots::Begin(kNames, 2 * 2 * kLtCmpTargets, kPairs, 2 * kLtCmpTargets)) return;
+    m.shotFrame = g_frame;
+    m.lastShotMs = now;
+    ++m.shots;
+    Log("MVR live track compare: shot %llu in frame %llu (lt_<eye><target>_mvr and _early)",
+        (unsigned long long)m.shots, (unsigned long long)g_frame);
+}
+
 // Outer's CLiveTrackRender of eye `e`: focus's map as view 1 of MVR (mvr_livetrack_mvr), or why not (the early run
 // draws it then; "": off, nothing counted).
 void LtBegin(uint8_t* task, int e) {
-    if (!g_ltMvrOn || !g_ltEarlyOn) return;
+    if (!g_ltMvr || !g_ltEarlyOn) return;
     const Win& w = g_win[e];
     const char* why = !g_enabled                        ? "MVR G-buffer off (hotkey)"
                       : !g_forwardOn && !g_gbufPsOn     ? ""  // view 1 reads no map
@@ -5577,6 +5675,7 @@ void LtBegin(uint8_t* task, int e) {
                       : g_p.part != PartNone            ? "another MVR pass is running"
                                                         : nullptr;
     if (why) return LtReason(e, why);
+    if (g_ltMvr == 2 && e == 0) LtCompareShot();
     PassBegin(task, e, true, false, true);
 }
 
@@ -6521,16 +6620,20 @@ void LogStats(bool totals) {
         auto mvrMs = [&](int e) { return l.mvrPasses[e] ? l.mvrMs[e] / l.mvrPasses[e] : 0.0; };
         const uint64_t mp = l.mvrPasses[0] + l.mvrPasses[1];
         auto per = [&](uint64_t v) { return mp ? (double)v / (double)mp : 0.0; };
-        if (g_ltMvrOn || mp)
+        if (g_ltMvr || mp)
             Log("MVR live track MVR%s (%llu frames, mvr_livetrack_mvr %s): outer's CLiveTrackRender with focus's map "
                 "as view 1 L %llu / R %llu, into focus's clones L %llu / R %llu, CPU per pass L %.3f / R %.3f ms; per "
                 "pass: draws %.1f (patched PS %.1f, one view %.1f), copied in %.1f, cleared first %.1f, back %.1f, "
-                "depths not copied out %.1f; passes with outer's jitter in view 1 %llu%s%s",
-                totals ? " (session)" : "", (unsigned long long)s.frames, g_ltMvrOn ? "on" : "off",
+                "depths not copied out %.1f; passes with outer's jitter in view 1 %llu; view 1's jitter against the "
+                "eye's G-buffer pass: the same L %llu / R %llu, different L %llu / R %llu (max %.4f); compare shots "
+                "%llu%s%s",
+                totals ? " (session)" : "", (unsigned long long)s.frames, LiveTrackMvrName(g_ltMvr),
                 (unsigned long long)l.mvrPasses[0], (unsigned long long)l.mvrPasses[1], (unsigned long long)l.mvrOk[0],
                 (unsigned long long)l.mvrOk[1], mvrMs(0), mvrMs(1), per(l.mvrDraws), per(l.mvrPsPatched),
                 per(l.mvrPlain), per(l.mvrCopyIns), per(l.mvrClearFills), per(l.mvrCopiedBack), per(l.mvrDepths),
-                (unsigned long long)l.mvrJitterUnknown, mr.empty() ? "" : "; not with MVR: ", mr.c_str());
+                (unsigned long long)l.mvrJitterUnknown, (unsigned long long)l.jitSame[0],
+                (unsigned long long)l.jitSame[1], (unsigned long long)l.jitDiff[0], (unsigned long long)l.jitDiff[1],
+                l.jitMax, (unsigned long long)g_ltCmp.shots, mr.empty() ? "" : "; not with MVR: ", mr.c_str());
         Log("MVR live track early%s (%llu frames, mvr_livetrack_early %s): focus's map drawn in outer's group L %llu / R "
             "%llu, CPU per run L %.3f / R %.3f ms, engine faults %llu; view 1 read it in passes L %llu / R %llu, outer's "
             "window L %llu / R %llu%s%s%s%s",

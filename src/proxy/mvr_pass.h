@@ -274,8 +274,11 @@ bool GetLiveTrackSkip();
 // size, each copy filled at its first bind unless cleared); at its end the corners of the colors go into focus's
 // view-size clones (where the early run draws), and EarlyMapWanted skips the eye's early run. Not with DLSS SR or outer
 // in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
-void SetLiveTrackMvr(bool on);
-bool GetLiveTrackMvr();
+// 2 (diagnosis): the pass writes scratch textures instead of focus's clones, the early run draws focus's map as before,
+// and every 5 s a shot (x64\qvfr\shots) holds both maps of each eye and colour target with their pixel differences.
+void SetLiveTrackMvr(int mode);
+int GetLiveTrackMvr();
+const char* LiveTrackMvrName(int mode);
 bool EarlyMapWanted(int eye);                    // true: run it now (else the reason is counted)
 void EarlyMapRefused(int eye, const char* why);  // quad could not run it (the reason is counted)
 void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault in the moved tasks
