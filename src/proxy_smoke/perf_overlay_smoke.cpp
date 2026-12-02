@@ -1,8 +1,9 @@
 // qvfr_proxy_smoke --perf-overlay: the performance overlay's picture (fps_hud.h Render) and place (PoseOf) without the
 // game, from synthetic values. Both layouts must have their size, the top bar, the frame rate's colour and, with the
 // columns, the graphs' green, yellow and red bars and the zone above the budget; the picture must change with the
-// values, and the overlay must face the eyes, leaning by its tilt. With QVFR_PERF_BMP=<prefix> the pictures are saved as
-// <prefix>_full.bmp, _minimal.bmp, _measuring.bmp, _slow.bmp and _slow_minimal.bmp.
+// values, and the overlay must face the eyes, leaning by its tilt. The test hotkey's toast (toast.h Render) as well. With
+// QVFR_PERF_BMP=<prefix> the pictures are saved as <prefix>_full.bmp, _minimal.bmp, _measuring.bmp, _slow.bmp,
+// _slow_minimal.bmp, _toast_short.bmp and _toast_long.bmp.
 #include <windows.h>
 
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "fps_hud.h"
+#include "toast.h"
 
 namespace {
 
@@ -221,12 +223,43 @@ int RunPerfOverlay() {
         qvfr::hud::Configure(s);
         qvfr::hud::ClearPicture();
     }
+    // The test hotkey's toast: a short and a long scenario name, the card rounded, the title amber, the text white.
+    uint32_t wShort = 0, hShort = 0, wLong = 0, hLong = 0;
+    const std::vector<uint32_t> ts = qvfr::toast::Render(L"TEST 0 / 7", L"as in the ini", wShort, hShort);
+    const std::vector<uint32_t> tl = qvfr::toast::Render(
+        L"TEST 5 / 7",
+        L"periphery Ultra performance, focus DLAA, outer's live track map in the focus window (control: the blocks)",
+        wLong, hLong);
+    {
+        auto opaque = [](const std::vector<uint32_t>& px, auto pred) {
+            size_t n = 0;
+            for (uint32_t p : px)
+                n += (p >> 24) == 0xff && pred(p & 0xff, (p >> 8) & 0xff, (p >> 16) & 0xff);
+            return n;
+        };
+        auto amber = [](uint32_t r, uint32_t g, uint32_t b) { return r > 200 && g > 150 && g < 230 && b < 120; };
+        auto white = [](uint32_t r, uint32_t g, uint32_t b) { return r > 220 && g > 220 && b > 220; };
+        const bool sizes = ts.size() == (size_t)wShort * hShort && tl.size() == (size_t)wLong * hLong && wShort >= 300 &&
+                           wLong > wShort && hLong > hShort && wLong <= qvfr::toast::kMaxWidth &&
+                           hLong < qvfr::toast::kMaxHeight;  // the long name not cut
+        const bool corners = sizes && (ts[0] >> 24) == 0 && (tl[(size_t)wLong * hLong - 1] >> 24) == 0 &&
+                             (ts[(size_t)wShort * 4 + wShort / 2] >> 24) > 0xd0;
+        const size_t am = sizes ? opaque(ts, amber) : 0, wh = sizes ? opaque(tl, white) : 0;
+        printf("Toast: short %u x %u, long %u x %u (wrapped); amber title %zu px, white text %zu px\n", wShort, hShort,
+               wLong, hLong, am, wh);
+        if (!sizes || !corners || am < 100 || wh < 1000) {
+            printf("Toast: FAIL picture (sizes %d, corners %d)\n", sizes, corners);
+            ++fails;
+        }
+    }
     if (const char* prefix = getenv("QVFR_PERF_BMP")) {
         const std::string sp = prefix;
         const bool ok = SaveBmp(sp + "_full.bmp", a, wFull, hFull) && SaveBmp(sp + "_minimal.bmp", b, wMin, hMin) &&
                         SaveBmp(sp + "_measuring.bmp", e, wEmpty, hEmpty) &&
                         SaveBmp(sp + "_slow.bmp", d, wNoDlss, hNoDlss) &&
-                        SaveBmp(sp + "_slow_minimal.bmp", c, wSlow, hSlow);
+                        SaveBmp(sp + "_slow_minimal.bmp", c, wSlow, hSlow) &&
+                        SaveBmp(sp + "_toast_short.bmp", ts, wShort, hShort) &&
+                        SaveBmp(sp + "_toast_long.bmp", tl, wLong, hLong);
         printf("Perf overlay: pictures %s %s_*.bmp\n", ok ? "saved to" : "NOT saved to", prefix);
     }
     printf("Perf overlay: %s\n", fails ? "FAIL" : "OK");

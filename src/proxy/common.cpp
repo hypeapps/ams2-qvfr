@@ -2,6 +2,7 @@
 
 #include "presets.h"
 #include "fps_hud.h"
+#include "toast.h"
 #include "live_cfg.h"
 
 #include <algorithm>
@@ -961,6 +962,8 @@ void TestScenarioFrame() {
     RestoreTestFields(g_cfg, g_iniCfg);
     kTestScenarios[g_testStep].apply(g_cfg);
     Log("Test scenario %d of %d (hotkey): %s", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    toast::Show(L"TEST " + std::to_wstring(g_testStep) + L" / " + std::to_wstring(kTestScenarioCount - 1),
+                Widen(kTestScenarios[g_testStep].name));
     // The tester hears which one it is ([benchmark] beep): scenario 0 one low tone, scenario n n short high ones. A tap
     // shorter than a frame is not seen (2026-11-18, ghosting run 2: the count went one ahead of the log).
     if (c.benchBeep) {

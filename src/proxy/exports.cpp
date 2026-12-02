@@ -27,6 +27,7 @@
 #include "panel.h"
 #include "perf.h"
 #include "fps_hud.h"
+#include "toast.h"
 #include "modern_vr.h"
 #include "probe.h"
 #include "quad.h"
@@ -256,6 +257,7 @@ void VR_CALLTYPE VR_Shutdown() {
     dlaa::Shutdown();  // before the device reference goes
     panel::Shutdown();
     hud::ShutdownVr();
+    toast::ShutdownVr();
     perf::Shutdown();
     gpu::Release();  // after everything that drew with the device
     modern::Shutdown();
