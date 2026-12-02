@@ -2264,6 +2264,42 @@ ID3D11ShaderResourceView* CloneSrv(ID3D11ShaderResourceView* v, bool& held) {
 // Before each draw of the forward pass: two views when the VS and the PS are right for view 1 (VS patched; PS
 // patched or not needing it), else one; a patched PS gets the rows in slot 3 and focus's copies of its screen textures.
 bool SwitchOther(ID3D11DeviceContext* c);  // below
+void EndMvr(ID3D11DeviceContext* c, bool rebind);
+
+// Outer's live track pass: a draw whose PS reads one of the pass's targets (a blur of a mask drawn before it). The pass
+// draws into slice 0 of its copy, so the engine's texture behind that view still holds the last frame's map (outer would
+// read it a frame late) and view 1 would read outer's map, not focus's. The MVR part ends before the draw (slice 0 back:
+// outer draws on in its own targets) and the early run draws focus's map. True: ended.
+constexpr UINT kLtReadSlots = 16;
+bool LtSelfRead(ID3D11DeviceContext* c) {
+    Pass& p = g_p;
+    for (UINT s = 0; s < kLtReadSlots; ++s) {
+        ID3D11ShaderResourceView* v = DrawSrv(c, s);
+        if (!v) continue;
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        int k = 0;
+        for (const Copy& cp : g_copies) {
+            if (!cp.used) continue;
+            if (cp.orig == r.Get()) {
+                static int logs = 0;
+                if (logs < 4) {
+                    ++logs;
+                    D3D11_TEXTURE2D_DESC d = cp.desc;
+                    Log("MVR live track: outer %s's draw %u reads the pass's target %d (%ux%u fmt %d%s) at PS t%u: the MVR "
+                        "part ends before it, the early run draws focus's map (frame %llu)",
+                        kEye[p.eye & 1], p.draws + 1, k, d.Width, d.Height, (int)d.Format, cp.depth ? ", depth" : "", s,
+                        (unsigned long long)g_frame);
+                }
+                PassFailed(p, "a draw reads a target of the pass");
+                EndMvr(c, true);
+                return true;
+            }
+            ++k;
+        }
+    }
+    return false;
+}
 
 void ForwardDraw(ID3D11DeviceContext* c) {
     Pass& p = g_p;
@@ -2274,6 +2310,11 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         ++p.plainDraws;
         if (p.views != 1 && SetViews(c, 1)) p.views = 1;
         if (p.diag) DiagDraw(c, "forward (paused)", -1);
+        return;
+    }
+    if (p.lt && LtSelfRead(c)) {
+        ++p.draws;
+        ++p.plainDraws;
         return;
     }
     mvrps::Info info;
