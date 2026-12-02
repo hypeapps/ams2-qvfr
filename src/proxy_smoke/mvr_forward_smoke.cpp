@@ -1678,7 +1678,7 @@ int RunMvrForward() {
     // With focus's map at the game's size the draw runs once more on focus's map: the pass is done (the early run
     // skipped), outer's targets as without MVR, focus's A as in the full run above and its B the same draw on that A.
     std::vector<uint64_t> fsA, fsB, fsFA, fsFB, fsRef;
-    bool fsEarly = true, fsMade = selfMade && ltFullMade;
+    bool fsEarly = true, fsMade = selfMade && ltFullMade, fsCmpOk = false;
     qvfr::mvrpass::TestLtState fsState{};
     if (fsMade) {
         g_ltFullOn = true;
@@ -1702,6 +1702,16 @@ int RunMvrForward() {
             SelfReadSecond(refRtv.Get(), fullASrv.Get());
             fsRef = Read(ref.Get());
         }
+        // Mode 2: the same into the comparison's textures, focus's map left to the early run.
+        std::vector<uint64_t> a2, b2;
+        bool early2 = false;
+        g_ltFullOn = true;
+        selfRun(2, a2, b2, early2);
+        const std::vector<uint64_t> b2Focus = Read(g_self.bFull.Get());
+        g_ltFullOn = false;
+        const qvfr::mvrpass::TestLtState s2 = qvfr::mvrpass::TestLtGet();
+        fsCmpOk = s2.ok == fsState.ok + 1 && early2 && b2Focus == std::vector<uint64_t>(fsFB.size(), 0) && a2 == fsA &&
+                  b2 == fsB;
     }
     qvfr::mvrpass::SetLiveTrackMvr(1);
     g_vtLtOuter[0x48 / 8] = (void*)&OuterExecute;
@@ -1709,7 +1719,7 @@ int RunMvrForward() {
     const bool ltSelfOk = selfMade && selfEarly && selfA == plainA && selfB == plainB && !selfA.empty() &&
                           selfB != std::vector<uint64_t>(selfB.size(), 0);
     const bool ltSelfFullOk = fsMade && fsState.ok == ltf.ok + 1 && !fsEarly && fsA == plainA && fsB == plainB &&
-                              fsFA == fC && fsFB == fsRef && fsFB != std::vector<uint64_t>(fsFB.size(), 0);
+                              fsFA == fC && fsFB == fsRef && fsFB != std::vector<uint64_t>(fsFB.size(), 0) && fsCmpOk;
     // Mode 2 (diagnosis): the pass runs into its scratch textures, focus's clone keeps what it had and the early run
     // still goes.
     Restore();
@@ -2243,8 +2253,8 @@ int RunMvrForward() {
            "early run skipped %s; focus's map at the game's size: %s (%s), draws %u, back %u, covered %.3f of it (the "
            "corner %.3f), %zu px outside the corner, its depth %s, outer's %s, early run skipped %s; a draw reading a "
            "target of the pass: %s, outer's targets %s, early run wanted %s; the same at the game's size: %s (%s), "
-           "outer's targets %s, focus's map before the draw %s, its target of the draw %s, early run skipped %s; compare "
-           "mode: pass "
+           "outer's targets %s, focus's map before the draw %s, its target of the draw %s, early run skipped %s, in "
+           "compare mode %s; compare mode: pass "
            "%s, focus's clone %s, early run wanted %s; with DLSS SR no pass %s, early run wanted %s (%s)\n",
            ltm.passes - ltm0.passes, ltm.ok - ltm0.ok, ltm.why.empty() ? "-" : ltm.why.c_str(), ltm.draws, ltm.copyIns,
            ltm.copiedBack, mC == lC ? "as" : "NOT AS", mD == ltStartFD ? "untouched" : "CHANGED",
@@ -2256,7 +2266,7 @@ int RunMvrForward() {
            selfEarly ? "yes" : "NO", fsState.ok == ltf.ok + 1 ? "done" : "FAILED",
            fsState.ok == ltf.ok + 1 || fsState.why.empty() ? "-" : fsState.why.c_str(), fsA == plainA && fsB == plainB ? "as without MVR" : "DIFFER",
            fsFA == fC ? "as the full run" : "DIFFERS", fsFB == fsRef ? "as the draw by hand" : "DIFFERS",
-           fsEarly ? "NO" : "yes", ltCmpState.ok == ltSelf.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
+           fsEarly ? "NO" : "yes", fsCmpOk ? "ok" : "FAILED", ltCmpState.ok == ltSelf.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
            ltSrState.passes == ltCmpState.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",
