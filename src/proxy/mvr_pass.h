@@ -269,6 +269,13 @@ bool GetLiveTrackSkip();
 // CLiveTrackBuildCommandThread (without the release of its dependents) and its CLiveTrackRender (the replay) run
 // without their Finish -> outer's back -> EarlyMapEnd(eye, ...). View 1 then reads a view of focus's target (else
 // outer's window); the focus group skips both tasks.
+// [debug] mvr_livetrack_mvr (live, with mvr_livetrack_early): outer's own CLiveTrackRender draws focus's map too, as
+// view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 in the corner of slice 1 at focus's view
+// size, each copy filled at its first bind unless cleared); at its end the corners of the colors go into focus's
+// view-size clones (where the early run draws), and EarlyMapWanted skips the eye's early run. Not with DLSS SR or outer
+// in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
+void SetLiveTrackMvr(bool on);
+bool GetLiveTrackMvr();
 bool EarlyMapWanted(int eye);                    // true: run it now (else the reason is counted)
 void EarlyMapRefused(int eye, const char* why);  // quad could not run it (the reason is counted)
 void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault in the moved tasks
@@ -403,6 +410,13 @@ struct TestLiveTrackState {
     std::string why;  // the latest reason a render ran
 };
 TestLiveTrackState TestLiveTrackGet();
+// mvr_livetrack_mvr in the smoke: outer's live track passes with MVR, those that wrote focus's clones, the last one's
+// draws and copies, its failure.
+struct TestLtState {
+    unsigned passes = 0, ok = 0, draws = 0, copyIns = 0, clearFills = 0, copiedBack = 0;
+    std::string why;
+};
+TestLtState TestLtGet();
 // O1 step 3: the session's draws checked in mvr_state_track 2 and their mismatches (PS, slot 3 and views together).
 void TestStateCheck(unsigned long long& checks, unsigned long long& mismatches);
 

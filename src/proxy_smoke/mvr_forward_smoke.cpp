@@ -485,6 +485,7 @@ void* g_vtDummy[32];
 void* g_vtBuild3[32];  // focus's CPhase3BuildCommandThread (live mode)
 void* g_vtLtRender[32];  // B19: CLiveTrackRender
 void* g_vtLtBuild[32];   // B19: CLiveTrackBuildCommandThread
+void* g_vtLtOuter[32];   // mvr_livetrack_mvr: outer's CLiveTrackRender (draws the forward grid into the game's set)
 struct FakeTask {
     void** vt;
 };
@@ -1462,6 +1463,7 @@ int RunMvrForward() {
     for (int i = 0; i < 32; ++i) g_vtLtRender[i] = g_vtLtBuild[i] = (void*)&FakeFinish;
     qvfr::mvrpass::SetLiveTrackVtables((uintptr_t)g_vtLtRender, (uintptr_t)g_vtLtBuild);
     qvfr::mvrpass::SetLiveTrackSkip(true);
+    qvfr::mvrpass::SetLiveTrackMvr(false);  // outer's render here only finishes (its MVR pass: below)
     const qvfr::mvrpass::TestLiveTrackState lt0 = qvfr::mvrpass::TestLiveTrackGet();
     FakeTask ltOuter{g_vtLtRender}, ltBuild{g_vtLtBuild}, ltRender{g_vtLtRender}, ltRenderR{g_vtLtRender},
         ltAgain{g_vtLtBuild};
@@ -1497,6 +1499,49 @@ int RunMvrForward() {
     // (the twins themselves: qvfr_proxy_smoke --clones).
     const qvfr::mvrpass::TestLiveState lv = qvfr::mvrpass::TestLiveGet();
     qvfr::mvrpass::TestEnd();
+    // mvr_livetrack_mvr: outer's CLiveTrackRender (here the forward grid into the game's set) draws focus's map as view
+    // 1: its color corner goes into focus's clone as the live forward pass above wrote it, focus's depth clone stays as
+    // it was, outer's targets as before, and the eye's early map run is skipped. With DLSS SR the pass does not start
+    // (the early run draws focus's map).
+    Restore();
+    for (void*& p : g_vtLtOuter) p = (void*)&FakeFinish;
+    g_vtLtOuter[0x48 / 8] = (void*)&OuterExecute;
+    qvfr::mvrpass::SetLiveTrackVtables((uintptr_t)g_vtLtOuter, (uintptr_t)g_vtLtBuild);
+    qvfr::mvrpass::SetSizes(kW, kH, kW, kH, kFW, kFH);
+    qvfr::mvrpass::SetLiveTrackMvr(true);
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+    const qvfr::mvrpass::TestLtState ltm0 = qvfr::mvrpass::TestLtGet();
+    FakeTask ltPass{g_vtLtOuter};
+    const bool ltPassSkip = qvfr::mvrpass::BeforeTask((uint8_t*)&ltPass, 0);
+    if (!ltPassSkip) RunTask(ltPass);
+    qvfr::mvrpass::AfterTask((uint8_t*)&ltPass);
+    const qvfr::mvrpass::TestLtState ltm = qvfr::mvrpass::TestLtGet();
+    const bool ltEarlySkipped = !qvfr::mvrpass::EarlyMapWanted(0);
+    const std::vector<uint64_t> mgC = Read(g_s.game.color.Get()), mgD = Read(g_s.game.depth.Get());
+    const std::vector<uint64_t> mC = Read(g_s.focus.color.Get()), mD = Read(g_s.focus.depth.Get());
+    const std::vector<uint64_t> ltStartFD = Read(g_s.init[3].Get());
+    qvfr::mvrpass::TestEnd();
+    Restore();
+    qvfr::mvrpass::SetSceneSizes(kW / 2, kH / 2, kFW / 2, kFH / 2);
+    qvfr::mvrpass::SetSrActive(true);
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+    FakeTask ltSr{g_vtLtOuter};
+    if (!qvfr::mvrpass::BeforeTask((uint8_t*)&ltSr, 0)) RunTask(ltSr);
+    qvfr::mvrpass::AfterTask((uint8_t*)&ltSr);
+    const qvfr::mvrpass::TestLtState ltSrState = qvfr::mvrpass::TestLtGet();
+    const bool ltSrEarly = qvfr::mvrpass::EarlyMapWanted(0);
+    qvfr::mvrpass::SetSrActive(false);
+    qvfr::mvrpass::SetSceneSizes(0, 0, 0, 0);
+    qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+    qvfr::mvrpass::SetLiveTrackVtables(0, 0);
+    qvfr::mvrpass::TestEnd();
+    const bool ltMvrOk = !ltPassSkip && ltm.passes == ltm0.passes + 1 && ltm.ok == ltm0.ok + 1 && ltm.draws == 2 &&
+                         ltm.copiedBack == 2 && mC == lC && mgC == lgC && mgD == lgD && mD == ltStartFD &&
+                         ltEarlySkipped && ltSrState.passes == ltm.passes && ltSrEarly;
     // B17: the same live pass with outer's depth as the game's own two-slice array (the G-buffer's depth, which the
     // clones module makes one in the game; the color stays a single texture): no copy of the depth's slice 0 in or back,
     // outer's color and depth (slice 0) and focus's clones as in the live run above, bit for bit.
@@ -1954,7 +1999,7 @@ int RunMvrForward() {
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
-                    trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
+                    ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",
@@ -1989,6 +2034,13 @@ int RunMvrForward() {
            ltRenderSkip ? "yes" : "NO", ltA.checked - lt0.checked, ltA.reads - lt0.reads, ltB.reads - lt0.reads,
            ltB.stopped ? "yes" : "NO", ltC.checked - ltB.checked, ltAgainSkip ? "NO" : "yes",
            ltResumed ? "yes" : "NO", ltOk ? "OK" : "WRONG");
+    printf("  mvr_livetrack_mvr: outer's live track pass with MVR: passes %u, into focus's clones %u (%s), draws %u, "
+           "copied in %u, back %u; focus's color %s the live forward pass's, its depth %s, outer's color %s, depth %s; "
+           "early run skipped %s; with DLSS SR no pass %s, early run wanted %s (%s)\n",
+           ltm.passes - ltm0.passes, ltm.ok - ltm0.ok, ltm.why.empty() ? "-" : ltm.why.c_str(), ltm.draws, ltm.copyIns,
+           ltm.copiedBack, mC == lC ? "as" : "NOT AS", mD == ltStartFD ? "untouched" : "CHANGED",
+           mgC == lgC ? "as before" : "CHANGED", mgD == lgD ? "as before" : "CHANGED", ltEarlySkipped ? "yes" : "NO",
+           ltSrState.passes == ltm.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",
            nlv.ok ? "ok" : "FAILED", nlv.native, lv.native, nlv.copiedBack, lv.copiedBack, nOuter, nFocus,
