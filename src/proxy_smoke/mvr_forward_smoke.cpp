@@ -434,15 +434,15 @@ bool MakeFullStart() {
 // Outer's live track pass that reads its own target: the grid into the game's color, then a second game-size target
 // drawn with that color at the forward PS's first screen texture (a blur of a mask drawn before it).
 struct SelfRead {
-    ComPtr<ID3D11Texture2D> b, bFocus;  // the second target and its focus clone
-    ComPtr<ID3D11RenderTargetView> bRtv;
+    ComPtr<ID3D11Texture2D> b, bFocus, bFull;  // the second target, its focus clone (at the game's size: bFull)
+    ComPtr<ID3D11RenderTargetView> bRtv, bFullRtv;
     ComPtr<ID3D11ShaderResourceView> aSrv;  // the game's color
 };
 SelfRead g_self;
 
 // The fake clones module.
 ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
-    if (r && r == g_self.b.Get()) return g_self.bFocus.Get();
+    if (r && r == g_self.b.Get()) return g_ltFullOn ? g_self.bFull.Get() : g_self.bFocus.Get();
     if (g_ltFullOn && r && r == g_s.game.color.Get()) return g_ltFull.color.Get();
     if (g_ltFullOn && r && r == g_s.game.depth.Get()) return g_ltFull.depth.Get();
     if (r && r == g_msGame.color.Get()) return g_msFocus.color.Get();
@@ -549,18 +549,21 @@ void __fastcall OuterExecute(void* task) {
     DrawForward(g_outerSet ? *g_outerSet : g_s.game);
     (*(TaskFn**)task)[0x38 / 8](task);
 }
-void __fastcall SelfReadExecute(void* task) {
-    DrawForward(g_s.game);
+// The second draw (after DrawForward's state): `src` at the forward PS's first screen texture, into `rtv`.
+void SelfReadSecond(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* src) {
     ID3D11DeviceContext* c = g_s.ctx;
-    ID3D11RenderTargetView* rtv = g_self.bRtv.Get();
     c->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp{0, 0, (float)kW, (float)kH, 0, 1};
     c->RSSetViewports(1, &vp);
-    c->PSSetShaderResources(kSlot0, 1, g_self.aSrv.GetAddressOf());
+    c->PSSetShaderResources(kSlot0, 1, &src);
     c->Draw(kQuads * 6, 0);
     ID3D11ShaderResourceView* none = nullptr;
     c->PSSetShaderResources(kSlot0, 1, &none);
     c->OMSetRenderTargets(0, nullptr, nullptr);
+}
+void __fastcall SelfReadExecute(void* task) {
+    DrawForward(g_s.game);
+    SelfReadSecond(g_self.bRtv.Get(), g_self.aSrv.Get());
     (*(TaskFn**)task)[0x38 / 8](task);
 }
 void __fastcall FocusExecute(void* task) {
@@ -1636,8 +1639,10 @@ int RunMvrForward() {
     if (!g_self.b) {
         g_self.b = Tex(kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
         g_self.bFocus = Tex(kFW, kFH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-        selfMade = g_self.b && g_self.bFocus &&
+        g_self.bFull = Tex(kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        selfMade = g_self.b && g_self.bFocus && g_self.bFull &&
                    SUCCEEDED(dev->CreateRenderTargetView(g_self.b.Get(), nullptr, &g_self.bRtv)) &&
+                   SUCCEEDED(dev->CreateRenderTargetView(g_self.bFull.Get(), nullptr, &g_self.bFullRtv)) &&
                    SUCCEEDED(dev->CreateShaderResourceView(g_s.game.color.Get(), nullptr, &g_self.aSrv));
     }
     g_vtLtOuter[0x48 / 8] = (void*)&SelfReadExecute;
@@ -1645,6 +1650,10 @@ int RunMvrForward() {
         Restore();
         const float zero[4] = {0, 0, 0, 0};
         g_s.ctx->ClearRenderTargetView(g_self.bRtv.Get(), zero);
+        if (g_ltFullOn) {
+            MakeFullStart();
+            g_s.ctx->ClearRenderTargetView(g_self.bFullRtv.Get(), zero);
+        }
         qvfr::mvrpass::SetLiveTrackMvr(mode);
         qvfr::mvrpass::OnFrameStart(true);
         qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
@@ -1666,11 +1675,41 @@ int RunMvrForward() {
         selfMade = sr.passes == ltf.passes + 1 && sr.ok == ltf.ok;
         selfMade = selfMade && sr.why.find("reads a target of the pass") != std::string::npos;
     }
+    // With focus's map at the game's size the draw runs once more on focus's map: the pass is done (the early run
+    // skipped), outer's targets as without MVR, focus's A as in the full run above and its B the same draw on that A.
+    std::vector<uint64_t> fsA, fsB, fsFA, fsFB, fsRef;
+    bool fsEarly = true, fsMade = selfMade && ltFullMade;
+    qvfr::mvrpass::TestLtState fsState{};
+    if (fsMade) {
+        g_ltFullOn = true;
+        selfRun(1, fsA, fsB, fsEarly);
+        fsState = qvfr::mvrpass::TestLtGet();
+        fsFA = Read(g_ltFull.color.Get());
+        fsFB = Read(g_self.bFull.Get());
+        g_ltFullOn = false;
+        // The reference: the second draw by hand on focus's A, after DrawForward's state.
+        ComPtr<ID3D11Texture2D> ref =
+            Tex(kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        ComPtr<ID3D11RenderTargetView> refRtv;
+        ComPtr<ID3D11ShaderResourceView> fullASrv;
+        fsMade = ref && SUCCEEDED(dev->CreateRenderTargetView(ref.Get(), nullptr, &refRtv)) &&
+                 SUCCEEDED(dev->CreateShaderResourceView(g_ltFull.color.Get(), nullptr, &fullASrv));
+        if (fsMade) {
+            Restore();
+            const float zero[4] = {0, 0, 0, 0};
+            g_s.ctx->ClearRenderTargetView(refRtv.Get(), zero);
+            DrawForward(g_s.game);
+            SelfReadSecond(refRtv.Get(), fullASrv.Get());
+            fsRef = Read(ref.Get());
+        }
+    }
     qvfr::mvrpass::SetLiveTrackMvr(1);
     g_vtLtOuter[0x48 / 8] = (void*)&OuterExecute;
     const qvfr::mvrpass::TestLtState ltSelf = qvfr::mvrpass::TestLtGet();
     const bool ltSelfOk = selfMade && selfEarly && selfA == plainA && selfB == plainB && !selfA.empty() &&
                           selfB != std::vector<uint64_t>(selfB.size(), 0);
+    const bool ltSelfFullOk = fsMade && fsState.ok == ltf.ok + 1 && !fsEarly && fsA == plainA && fsB == plainB &&
+                              fsFA == fC && fsFB == fsRef && fsFB != std::vector<uint64_t>(fsFB.size(), 0);
     // Mode 2 (diagnosis): the pass runs into its scratch textures, focus's clone keeps what it had and the early run
     // still goes.
     Restore();
@@ -1706,7 +1745,7 @@ int RunMvrForward() {
                          ltm.copiedBack == 2 && mC == lC && mgC == lgC && mgD == lgD && mD == ltStartFD &&
                          ltEarlySkipped && ltCmpState.passes == ltSelf.passes + 1 && ltCmpState.ok == ltSelf.ok + 1 &&
                          ltCmpEarly && ltCmpClone && ltSrState.passes == ltCmpState.passes && ltSrEarly && ltFullOk &&
-                         ltSelfOk;
+                         ltSelfOk && ltSelfFullOk;
     // B17: the same live pass with outer's depth as the game's own two-slice array (the G-buffer's depth, which the
     // clones module makes one in the game; the color stays a single texture): no copy of the depth's slice 0 in or back,
     // outer's color and depth (slice 0) and focus's clones as in the live run above, bit for bit.
@@ -2203,7 +2242,9 @@ int RunMvrForward() {
            "copied in %u, back %u; focus's color %s the live forward pass's, its depth %s, outer's color %s, depth %s; "
            "early run skipped %s; focus's map at the game's size: %s (%s), draws %u, back %u, covered %.3f of it (the "
            "corner %.3f), %zu px outside the corner, its depth %s, outer's %s, early run skipped %s; a draw reading a "
-           "target of the pass: %s, outer's targets %s, early run wanted %s; compare mode: pass "
+           "target of the pass: %s, outer's targets %s, early run wanted %s; the same at the game's size: %s (%s), "
+           "outer's targets %s, focus's map before the draw %s, its target of the draw %s, early run skipped %s; compare "
+           "mode: pass "
            "%s, focus's clone %s, early run wanted %s; with DLSS SR no pass %s, early run wanted %s (%s)\n",
            ltm.passes - ltm0.passes, ltm.ok - ltm0.ok, ltm.why.empty() ? "-" : ltm.why.c_str(), ltm.draws, ltm.copyIns,
            ltm.copiedBack, mC == lC ? "as" : "NOT AS", mD == ltStartFD ? "untouched" : "CHANGED",
@@ -2212,7 +2253,10 @@ int RunMvrForward() {
            ltf.copiedBack, ltShareFull, ltShareCorner, ltOutside, fD == fStartD ? "untouched" : "CHANGED",
            fgC == lgC && fgD == lgD ? "as before" : "CHANGED", ltFullEarlySkipped ? "yes" : "NO",
            selfMade ? "the pass fell back" : "NOT DETECTED", selfA == plainA && selfB == plainB ? "as without MVR" : "DIFFER",
-           selfEarly ? "yes" : "NO", ltCmpState.ok == ltSelf.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
+           selfEarly ? "yes" : "NO", fsState.ok == ltf.ok + 1 ? "done" : "FAILED",
+           fsState.ok == ltf.ok + 1 || fsState.why.empty() ? "-" : fsState.why.c_str(), fsA == plainA && fsB == plainB ? "as without MVR" : "DIFFER",
+           fsFA == fC ? "as the full run" : "DIFFERS", fsFB == fsRef ? "as the draw by hand" : "DIFFERS",
+           fsEarly ? "NO" : "yes", ltCmpState.ok == ltSelf.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
            ltSrState.passes == ltCmpState.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",

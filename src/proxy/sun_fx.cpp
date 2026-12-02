@@ -757,7 +757,12 @@ void DrawIndexedTail(void* p) {
         hookprof::SubScope sp(hookprof::STaaDraw);
         taaFix = taaviews::OnDraw(c, true, count);
     }
-    const bool mvr = mvrpass::BeforeDraw(c);
+    mvrpass::DrawCall call;
+    call.kind = mvrpass::DrawCall::DrawIndexed;
+    call.count = count;
+    call.start = start;
+    call.base = base;
+    const bool mvr = mvrpass::BeforeDraw(c, &call);
     int g = -1;
     Action a = Forward;
     if (Active(c, g)) {
@@ -813,7 +818,11 @@ void DrawTail(void* p) {
         hookprof::SubScope sp(hookprof::STaaDraw);
         taaFix = taaviews::OnDraw(c, false, count);
     }
-    const bool mvr = mvrpass::BeforeDraw(c);
+    mvrpass::DrawCall call;
+    call.kind = mvrpass::DrawCall::Draw;
+    call.count = count;
+    call.start = start;
+    const bool mvr = mvrpass::BeforeDraw(c, &call);
     int g = -1;
     Action a = Forward;
     if (Active(c, g)) {
@@ -836,6 +845,23 @@ void DrawTail(void* p) {
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
 }
+
+}  // namespace
+
+void DrawRaw(ID3D11DeviceContext* c, UINT count, UINT start) {
+    if (o_draw)
+        o_draw(c, count, start);
+    else
+        c->Draw(count, start);
+}
+void DrawIndexedRaw(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
+    if (o_drawIndexed)
+        o_drawIndexed(c, count, start, base);
+    else
+        c->DrawIndexed(count, start, base);
+}
+
+namespace {
 
 bool HookAll(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     void** dv = *(void***)dev;

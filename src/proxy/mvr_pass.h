@@ -319,8 +319,15 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
 ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const FLOAT col[4]);
 ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView* v, UINT flags, FLOAT depth,
                                  UINT8 stencil);
+// A draw's kind and arguments: outer's live track pass draws its last draw (the one reading its own target) once more
+// for focus.
+struct DrawCall {
+    enum Kind { None, Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced } kind = None;
+    UINT count = 0, start = 0, instances = 1, startInstance = 0;
+    INT base = 0;
+};
 // Draw detours, before the real draw: true = call AfterDraw after it (draw counts in a shot frame only).
-bool BeforeDraw(ID3D11DeviceContext* c);
+bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call = nullptr);
 void AfterDraw(ID3D11DeviceContext* c);
 
 std::string Describe();      // one part of the summary line

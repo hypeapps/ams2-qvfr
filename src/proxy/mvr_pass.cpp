@@ -645,6 +645,7 @@ struct Pass {
     // Outer's CLiveTrackRender with MVR (mvr_livetrack_mvr): a forward-like pass whose view 1 draws focus's live track
     // map; at the end slice 1 (view 1's part of it) goes into focus's map (LtEnd).
     bool lt = false;
+    bool ltDone = false;  // focus's map written at a draw that reads a target of the pass (LtLastDraw)
     // B9d run 5: the live track map of outer read in the focus window into a focus-size texture for view 1 (once per
     // forward pass, at the first draw whose PS reads it).
     bool liveTrackDone = false, liveTrackOk = false;
@@ -1959,8 +1960,10 @@ struct LtJitter {
     float jit[2] = {};
 };
 LtJitter g_ltJit[2];
+void ResetLtViews();  // below
 void ResetLiveTrack() {
     g_liveTrack = LiveTrackMap{};
+    ResetLtViews();
     if (g_ltCmp.shotFrame) shots::Cancel();
     g_ltCmp = LtCompare{};
     for (EarlyLiveTrack& m : g_ltEarly) m = EarlyLiveTrack{};
@@ -2269,9 +2272,11 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind);
 // Outer's live track pass: a draw whose PS reads one of the pass's targets (a blur of a mask drawn before it). The pass
 // draws into slice 0 of its copy, so the engine's texture behind that view still holds the last frame's map (outer would
 // read it a frame late) and view 1 would read outer's map, not focus's. The MVR part ends before the draw (slice 0 back:
-// outer draws on in its own targets) and the early run draws focus's map. True: ended.
+// outer draws on in its own targets) and LtLastDraw draws it once more on focus's map, else the early run draws focus's
+// map. True: ended.
 constexpr UINT kLtReadSlots = 16;
-bool LtSelfRead(ID3D11DeviceContext* c) {
+const char* LtLastDraw(ID3D11DeviceContext* c, const DrawCall* call);  // below
+bool LtSelfRead(ID3D11DeviceContext* c, const DrawCall* call) {
     Pass& p = g_p;
     for (UINT s = 0; s < kLtReadSlots; ++s) {
         ID3D11ShaderResourceView* v = DrawSrv(c, s);
@@ -2282,17 +2287,21 @@ bool LtSelfRead(ID3D11DeviceContext* c) {
         for (const Copy& cp : g_copies) {
             if (!cp.used) continue;
             if (cp.orig == r.Get()) {
+                const unsigned draw = p.draws + 1;
+                const char* why = LtLastDraw(c, call);
+                if (why) {
+                    PassFailed(p, why);
+                    if (p.part == PartMvr) EndMvr(c, true);
+                }
                 static int logs = 0;
                 if (logs < 4) {
                     ++logs;
-                    D3D11_TEXTURE2D_DESC d = cp.desc;
+                    const D3D11_TEXTURE2D_DESC d = cp.desc;
                     Log("MVR live track: outer %s's draw %u reads the pass's target %d (%ux%u fmt %d%s) at PS t%u: the MVR "
-                        "part ends before it, the early run draws focus's map (frame %llu)",
-                        kEye[p.eye & 1], p.draws + 1, k, d.Width, d.Height, (int)d.Format, cp.depth ? ", depth" : "", s,
-                        (unsigned long long)g_frame);
+                        "part ends before it, %s (frame %llu)",
+                        kEye[p.eye & 1], draw, k, d.Width, d.Height, (int)d.Format, cp.depth ? ", depth" : "", s,
+                        why ? why : "the draw again on focus's map", (unsigned long long)g_frame);
                 }
-                PassFailed(p, "a draw reads a target of the pass");
-                EndMvr(c, true);
                 return true;
             }
             ++k;
@@ -2301,7 +2310,7 @@ bool LtSelfRead(ID3D11DeviceContext* c) {
     return false;
 }
 
-void ForwardDraw(ID3D11DeviceContext* c) {
+void ForwardDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     Pass& p = g_p;
     if (p.paused && p.otherCand && !p.failed) SwitchOther(c);
     if (p.paused) {
@@ -2312,9 +2321,9 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         if (p.diag) DiagDraw(c, "forward (paused)", -1);
         return;
     }
-    if (p.lt && LtSelfRead(c)) {
+    if (p.lt && LtSelfRead(c, call)) {
         ++p.draws;
-        ++p.plainDraws;
+        if (!p.ltDone) ++p.plainDraws;
         return;
     }
     mvrps::Info info;
@@ -3792,9 +3801,17 @@ void LiveEnd(ID3D11DeviceContext* c) {
 }
 
 // Outer's live track pass: view 1's part of slice 1 of its colors (p.fw x p.fh, LtViewSize) into focus's map
-// (FocusViewTarget, where the early run draws it). The depth is not copied: only the pass itself tests against it.
-void LtToClones(ID3D11DeviceContext* c) {
+// (FocusViewTarget, where the early run draws it; in mode 2 the comparison's textures, grabbed for its shot unless
+// `grab` is false). The depth is not copied: only the pass itself tests against it. g_ltDst: each color's texture.
+struct LtDst {
+    ID3D11Resource* orig;
+    ID3D11Texture2D* dst;
+};
+LtDst g_ltDst[kMaxCopies];
+int g_ltDstN = 0;
+void LtToClones(ID3D11DeviceContext* c, bool grab = true) {
     Pass& p = g_p;
+    g_ltDstN = 0;
     struct Target {
         Copy* cp;
         ID3D11Texture2D* clone;
@@ -3840,7 +3857,8 @@ void LtToClones(ID3D11DeviceContext* c) {
             c->CopySubresourceRegion(t.Get(), 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1), &box);
             m.orig[e][k] = ts[k].cp->orig;
             m.n[e] = k + 1;
-            if (m.shotFrame == g_frame) shots::Grab(c, t.Get(), e * 2 * kLtCmpTargets + 2 * k);
+            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, t.Get()};
+            if (grab && m.shotFrame == g_frame) shots::Grab(c, t.Get(), e * 2 * kLtCmpTargets + 2 * k);
         }
         return;
     }
@@ -3848,11 +3866,133 @@ void LtToClones(ID3D11DeviceContext* c) {
         Internal in;
         clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
         const D3D11_BOX box{0, 0, 0, p.fw, p.fh, 1};
-        for (int k = 0; k < n; ++k)
+        for (int k = 0; k < n; ++k) {
             c->CopySubresourceRegion(ts[k].clone, 0, 0, 0, 0, ts[k].cp->arr.Get(), D3D11CalcSubresource(0, 1, 1), &box);
+            g_ltDst[g_ltDstN++] = {ts[k].cp->orig, ts[k].clone};
+        }
     }
     g_lts.mvrDepths += depths;
     g_ltot.mvrDepths += depths;
+}
+
+// Views on focus's map for the replay of the pass's last draw (LtLastDraw), made like the game's own view `like`; each
+// entry holds its texture, so no address comes back for another texture while the view is kept.
+struct LtView {
+    ComPtr<ID3D11Texture2D> tex;
+    bool srv = false;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ShaderResourceView> sv;
+};
+std::vector<LtView> g_ltViews;
+constexpr size_t kLtViewsMax = 32;
+void ResetLtViews() {
+    g_ltViews.clear();
+    g_ltDstN = 0;
+}
+ID3D11RenderTargetView* LtRtv(ID3D11Texture2D* t, ID3D11RenderTargetView* like) {
+    D3D11_RENDER_TARGET_VIEW_DESC d{};
+    like->GetDesc(&d);
+    if (d.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice != 0) return nullptr;
+    for (LtView& v : g_ltViews)
+        if (!v.srv && v.tex.Get() == t && v.fmt == d.Format) return v.rtv.Get();
+    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
+    LtView v;
+    v.tex = t;
+    v.fmt = d.Format;
+    if (FAILED(g_g.dev->CreateRenderTargetView(t, &d, &v.rtv))) return nullptr;
+    g_ltViews.push_back(v);
+    return g_ltViews.back().rtv.Get();
+}
+ID3D11ShaderResourceView* LtSrv(ID3D11Texture2D* t, ID3D11ShaderResourceView* like) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    like->GetDesc(&d);
+    if (d.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || d.Texture2D.MostDetailedMip != 0) return nullptr;
+    for (LtView& v : g_ltViews)
+        if (v.srv && v.tex.Get() == t && v.fmt == d.Format) return v.sv.Get();
+    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
+    LtView v;
+    v.tex = t;
+    v.srv = true;
+    v.fmt = d.Format;
+    if (FAILED(g_g.dev->CreateShaderResourceView(t, &d, &v.sv))) return nullptr;
+    g_ltViews.push_back(v);
+    return g_ltViews.back().sv.Get();
+}
+ID3D11Texture2D* LtDstOf(ID3D11View* v) {
+    if (!v) return nullptr;
+    ComPtr<ID3D11Resource> r;
+    v->GetResource(&r);
+    for (int k = 0; k < g_ltDstN; ++k)
+        if (g_ltDst[k].orig == r.Get()) return g_ltDst[k].dst;
+    return nullptr;
+}
+
+void ReplayDraw(ID3D11DeviceContext* c, const DrawCall& d);  // below the draw detours
+
+// Outer's live track pass at a draw that reads one of its targets (in the game its last draw: a blur of a mask drawn
+// before it into another target, in screen space). At the game's size only: slice 1 of the colors goes into focus's
+// map, the MVR part ends (slice 0 back, the game's views bound again, so outer's draw reads its fresh map) and the same
+// draw runs once more on focus's map (its targets and the textures it reads from the pass). Null: focus's map is whole
+// (p.ltDone); else why not (the early run draws it).
+const char* LtLastDraw(ID3D11DeviceContext* c, const DrawCall* call) {
+    Pass& p = g_p;
+    if (p.ltDone) return "a second draw that reads a target of the pass";
+    if (!call || call->kind == DrawCall::None) return "a draw that reads a target of the pass (no draw call to repeat)";
+    if (p.fw != p.w || p.fh != p.h) return "a draw that reads a target of the pass (focus's map in a corner of slice 1)";
+    {
+        ID3D11DepthStencilView* ds = nullptr;
+        c->OMGetRenderTargets(0, nullptr, &ds);
+        if (ds) {
+            ds->Release();
+            return "a draw that reads a target of the pass with a depth target";
+        }
+    }
+    LtToClones(c, false);
+    if (p.failed) return "focus's map not copied before the draw that reads a target of the pass";
+    EndMvr(c, true);
+    if (p.failed) return "the MVR part did not end cleanly before the draw that reads a target of the pass";
+    ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, nullptr);
+    ID3D11ShaderResourceView* sv[kLtReadSlots] = {};
+    c->PSGetShaderResources(0, kLtReadSlots, sv);
+    ID3D11RenderTargetView* frt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11ShaderResourceView* fsv[kLtReadSlots] = {};
+    const char* why = nullptr;
+    for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT && !why; ++i) {
+        if (!rt[i]) continue;
+        ID3D11Texture2D* t = LtDstOf(rt[i]);
+        frt[i] = t ? LtRtv(t, rt[i]) : nullptr;
+        if (!frt[i]) why = "the draw that reads a target of the pass writes a target without focus's map";
+    }
+    bool reads = false;
+    for (UINT s = 0; s < kLtReadSlots && !why; ++s) {
+        fsv[s] = sv[s];
+        if (ID3D11Texture2D* t = LtDstOf(sv[s])) {
+            fsv[s] = LtSrv(t, sv[s]);
+            reads = true;
+            if (!fsv[s]) why = "the draw that reads a target of the pass reads it through a view that cannot be made";
+        }
+    }
+    if (!why && !reads) why = "the draw that reads a target of the pass reads it outside PS t0..t15";
+    if (!why) {
+        Internal in;
+        clones::RawScope raw;
+        c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, frt, nullptr);
+        c->PSSetShaderResources(0, kLtReadSlots, fsv);
+        ReplayDraw(c, *call);
+        c->PSSetShaderResources(0, kLtReadSlots, sv);
+        c->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, nullptr);
+        p.ltDone = true;
+        if (g_ltMvr == 2 && g_ltCmp.shotFrame == g_frame)
+            for (int k = 0; k < g_ltDstN && k < kLtCmpTargets; ++k)
+                shots::Grab(c, g_ltDst[k].dst, (p.eye & 1) * 2 * kLtCmpTargets + 2 * k);
+    }
+    for (ID3D11RenderTargetView* v : rt)
+        if (v) v->Release();
+    for (ID3D11ShaderResourceView* v : sv)
+        if (v) v->Release();
+    return why;
 }
 
 // End of outer's live track pass: focus's map in its clones (the eye's early run then skipped), or the early run draws
@@ -3869,7 +4009,7 @@ void LtEnd(ID3D11DeviceContext* c) {
     if (p.pausedDraws) PassFailed(p, "draws into targets of other sizes");
     if (p.plainDraws > p.pausedDraws) PassFailed(p, "draws with one view (VS or PS without the patch)");
     if (p.srvMisses) PassFailed(p, "a screen texture without focus's copy");
-    if (!p.failed) LtToClones(c);
+    if (!p.failed && !p.ltDone) LtToClones(c);
     const double ms = NowMs() - p.t0;
     for (LtStats* st : {&g_lts, &g_ltot}) {
         ++st->mvrPasses[e];
@@ -4822,7 +4962,14 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
     srcb::OnDraw(c);
     if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced");
     if (SkipDraw(c)) return;
-    BeforeDraw(c);
+    DrawCall call;
+    call.kind = DrawCall::DrawIndexedInstanced;
+    call.count = a;
+    call.instances = b;
+    call.start = d;
+    call.base = e;
+    call.startInstance = f;
+    BeforeDraw(c, &call);
     hookprof::Orig orig;
     o_dii(c, a, b, d, e, f);
 }
@@ -4831,7 +4978,13 @@ void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, U
     srcb::OnDraw(c);  // S2.2
     if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced");
     if (SkipDraw(c)) return;
-    BeforeDraw(c);
+    DrawCall call;
+    call.kind = DrawCall::DrawInstanced;
+    call.count = a;
+    call.instances = b;
+    call.start = d;
+    call.startInstance = e;
+    BeforeDraw(c, &call);
     hookprof::Orig orig;
     o_di(c, a, b, d, e);
 }
@@ -4855,6 +5008,26 @@ void STDMETHODCALLTYPE D_DrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buf
     BeforeDraw(c);
     hookprof::Orig orig;
     o_dii2(c, b, o);
+}
+
+void ReplayDraw(ID3D11DeviceContext* c, const DrawCall& d) {
+    switch (d.kind) {
+        case DrawCall::Draw: return sunfx::DrawRaw(c, d.count, d.start);
+        case DrawCall::DrawIndexed: return sunfx::DrawIndexedRaw(c, d.count, d.start, d.base);
+        case DrawCall::DrawInstanced:
+            if (o_di)
+                o_di(c, d.count, d.instances, d.start, d.startInstance);
+            else
+                c->DrawInstanced(d.count, d.instances, d.start, d.startInstance);
+            return;
+        case DrawCall::DrawIndexedInstanced:
+            if (o_dii)
+                o_dii(c, d.count, d.instances, d.start, d.base, d.startInstance);
+            else
+                c->DrawIndexedInstanced(d.count, d.instances, d.start, d.base, d.startInstance);
+            return;
+        default: return;
+    }
 }
 
 bool CheckVtable(uintptr_t base, uintptr_t vt, uintptr_t exec, const char* name, bool fatal = true) {
@@ -6314,7 +6487,7 @@ ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView*
     return out;
 }
 
-bool BeforeDraw(ID3D11DeviceContext* c) {
+bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (g_probe.on && !g_probe.done && !t_internal && c == Imm() && g_g.dev)
         Protect("ProbeCamera", [&] { ProbeCamera(c); });
     if (g_map.on && !t_internal && c == Imm()) {
@@ -6346,7 +6519,7 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
         hookprof::SubScope prof(hookprof::SForwardDraw);
         Protect("Draw", [&] {
             FlushPending(c);
-            ForwardDraw(c);
+            ForwardDraw(c, call);
         });
         return false;
     }
