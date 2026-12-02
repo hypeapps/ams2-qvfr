@@ -27,16 +27,19 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "live_cfg.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
 #include "nr.h"
+#include "samplers.h"
 #include "shots.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "sun_fx.h"
 #include "taa_views.h"
+#include "windscreen.h"
 
 namespace qvfr::quad {
 
@@ -44,8 +47,11 @@ namespace {
 
 using hooks::Anchor;
 
-// DLSS SR in quad views (docs/dlaa-plan.md S2): [dlaa] mode=dlss in a proxy built with the DLSS SDK.
-bool SrConfigured() {
+// DLSS SR in quad views, in a proxy built with the DLSS SDK. A game started with [dlaa] mode=dlss has it from the start;
+// one started with mode=dlaa turns it on at the first render scale below 1 (TurnSrOnLocked) and keeps it for the rest of
+// the process, views at DLAA then at a scale of 1. Until then nothing of SR runs. Render thread (Install: before it).
+bool g_srOn = false;
+bool SrAtStart() {
 #ifdef QVFR_HAVE_DLSS
     return Cfg().dlaa && Cfg().dlaaSr;
 #else
@@ -525,6 +531,7 @@ struct ProfTask {
     int order = 0;  // build order (its add-task call)
     bool begin = false;  // the group's CBeginEye: its calls are the group's frames
     bool fwdBuild = false;  // the group's CForwardBuildCommandThread (O2 steps 2 and 3)
+    bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -846,10 +853,14 @@ void __fastcall RunTask(uint8_t* task) {
     if (map) mvrpass::TaskMapBegin(kGroupNames[prof->group], prof->name, g_mapFrame);
     LARGE_INTEGER t0{}, t1{};
     if (profOn) QueryPerformanceCounter(&t0);
+    const ProfTask* lt = prof ? prof : ProfFind(task);
+    const bool liveTrack = lt && lt->liveTrack;
+    if (liveTrack) clones::LiveTrackTask(true);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
     if (mvr) mvrpass::AfterTask(task);
     if (spans.end >= 0) gpu::SpanEnd((gpu::Span)spans.end);
@@ -1065,6 +1076,7 @@ void BuildProfileLocked() {
         if (!TaskClassName(items[i].task, e.name, sizeof(e.name)))
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
         e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
+        e.liveTrack = e.group >= FocusL && !strcmp(e.name, "CLiveTrackRender");
         ++count[e.group];
     }
     // MVR forward (B9d): the focus groups' CPhase3BuildCommandThread is skipped with their CPhase3Render (the pair
@@ -1695,6 +1707,8 @@ bool Pressed(int mod, int key, bool& wasDown) {
     return pressed;
 }
 
+void TestSwitchesLocked();  // below, with the switches
+
 // Debug hotkeys and the outer-only decision for the frame that starts now.
 void HandleToolsLocked() {
     const Config& c = Cfg();
@@ -2161,7 +2175,7 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
     l.y0 = foc.y0;
     const Config& c = Cfg();
     l.marginPx = (float)c.quadMarginPx;
-    l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the tuning panel's or the NR test step's
+    l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the settings panel's or the NR test step's
     l.legacyEdge = c.legacyEdge;
     l.featherPx = (float)c.quadFeatherPx;
     l.overlay = g_overlay;
@@ -2329,6 +2343,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         g_began |= 1u << g;
         gpu::Begin((gpu::Phase)g);  // the groups and the GPU phases have the same order
         dlaa::BeginGroup(g);        // its own DLSS history per eye group
+        samplers::BeginGroup(g, gpu::Context());
         // The eye of this group's focus work (outer R's group runs focus R's early tasks and forward pass): focus R's
         // clones are its twins (B9d).
         clones::SetFocusEye(g == OuterR || g == FocusR ? 1 : 0);
@@ -2342,6 +2357,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
             clones::BeginGroup(gpu::Context(), clones::Outer);
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
+            windscreen::BeginGroup();
             return;
         }
         if (g_firstFocusMs < 0) {
@@ -2357,6 +2373,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         clones::BeginGroup(gpu::Context(), clones::Focus);
         mvrpass::FocusGroupIn(g - FocusL);
         taaviews::BeginGroup(g);
+        windscreen::BeginGroup();
         // The focus window as a part of outer (which covers the whole grid); without the focus projection the
         // group renders outer's view.
         const focus::Geometry& geo = g_focus.geo;
@@ -2372,7 +2389,9 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
 void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     mvrpass::EyeGroupEnd();  // B19: the group's draws are over
     sunfx::EndGroup();  // before CEndEye's copies and the desktop mirror
+    windscreen::EndGroup();
     dlaa::EndGroup();
+    samplers::EndGroup();
     t_inEndEye = true;
     t_endRes = nullptr;
     void* r = o_endExec(task, b, c, d);
@@ -2954,9 +2973,10 @@ int g_srScaleSwitch[2] = {-1, -1};  // benchmark sequence: outer's and focus's s
 float SrScale(int which, float ini) {
     return g_srScaleSwitch[which] > 0 ? std::clamp(g_srScaleSwitch[which], 33, 100) / 100.0f : ini;
 }
+float OuterScaleNow() { return SrScale(0, Cfg().dlaaOuterRenderScale); }
+float FocusScaleNow() { return SrScale(1, Cfg().dlaaFocusRenderScale); }
 void ApplySrScalesLocked() {
-    const Config& c = Cfg();
-    const float so = SrScale(0, c.dlaaOuterRenderScale), sf = SrScale(1, c.dlaaFocusRenderScale);
+    const float so = OuterScaleNow(), sf = FocusScaleNow();
     const uint32_t vw[2] = {g_focus.outerW, g_focus.focusTexW}, vh[2] = {g_focus.outerH, g_focus.focusTexH};
     const uint32_t asked[8] = {SizePx(vw[0] * (double)so), SizePx(vh[0] * (double)so),
                                SizePx(vw[1] * (double)sf), SizePx(vh[1] * (double)sf), vw[0], vh[0], vw[1], vh[1]};
@@ -2978,6 +2998,25 @@ void ApplySrScalesLocked() {
     if (live) dlaa::OnSrScalesChanged(sf, so);
     Log("Quad: DLSS SR%s: outer's scene at %u x %u -> %u x %u, focus's at %u x %u -> %u x %u", live ? " (changed live)" : "",
         r[0], r[1], g_focus.outerW, g_focus.outerH, r[2], r[3], g_focus.focusTexW, g_focus.focusTexH);
+}
+
+// Frame start of a game started with mode=dlaa: the first render scale below 1 turns SR on. Only while DLSS computes the
+// views: without it the scene phase would never end at a TAA resolve and nothing would scale it up.
+void TurnSrOnLocked() {
+#ifdef QVFR_HAVE_DLSS
+    if (g_srOn || !g_patched || !g_d3dHooked || !g_focus.engaged || !Cfg().dlaa) return;
+    if (!livecfg::Upscales(OuterScaleNow(), FocusScaleNow()) || !dlaa::EvaluatesNow()) return;
+    ID3D11DeviceContext* imm = gpu::Context();
+    if (!imm) return;
+    g_srOn = true;
+    Log("Quad: DLSS SR turned on while the game runs: outer_render_scale %.3f, focus_render_scale %.3f; the clones watch "
+        "the eye groups again (DLAA at the view sizes until they are ready)",
+        OuterScaleNow(), FocusScaleNow());
+    clones::SetSr(true);
+    dlaa::TurnSrOn(FocusScaleNow(), OuterScaleNow());
+    srcb::Install(imm, !mvrpass::InstancedDrawHooks());
+    srprobe::Install(imm);
+#endif
 }
 
 // First size query of a VR session: the focus window. Only with the engine hooks and the builder patch in place, so a
@@ -3016,7 +3055,7 @@ void SetupLocked(vr::IVRSystem* real) {
                      g_focus.focusTexH);
     mvrpass::SetSizes(g_focus.gameW, g_focus.gameH, g_focus.outerW, g_focus.outerH, g_focus.focusTexW,
                       g_focus.focusTexH);
-    if (SrConfigured()) ApplySrScalesLocked();
+    if (g_srOn) ApplySrScalesLocked();
     g_focus.engaged = true;
     for (int i = 0; i < 2; ++i) {
         float cx = 0, cy = 0;
@@ -3129,7 +3168,8 @@ void Install() {
         // Clones (M7.3): the factory hooks must be in place before the engine creates its render target pool.
         if (g_patched) clones::InstallEngineHooks();
         // DLSS SR (dlaa-plan S2): each group's scene phase in its kind's scene set at the render size.
-        if (g_patched && SrConfigured()) {
+        if (g_patched && SrAtStart()) {
+            g_srOn = true;
             clones::SetSr(true);
             Log("Quad: DLSS SR: the scene renders at outer_render_scale %.3f of outer's size and focus_render_scale "
                 "%.3f of focus's, DLSS scales it to the view size at the TAA resolve",
@@ -3147,7 +3187,10 @@ void Install() {
                 Log("MVR PS patch: off (needs [debug] mvr_vs_patch=1)");
         }
         // TAA views: the target helper hook must be in place before the game makes its TAA (track load).
-        if (g_patched) taaviews::Install();
+        if (g_patched) {
+            taaviews::SetJitterSource(&dlaa::FrameJitter);
+            taaviews::Install();
+        }
         // Quad <-> outer only needs the focus tasks from the builder's "add task" calls and the executor patch.
         if (g_patched && hooks::Create(Anchor::TaskGroupAddTask, (void*)D_AddTask, (void**)&o_addTask))
             g_execPatched = PatchExecutor();
@@ -3215,19 +3258,22 @@ void OnFrameStart() {
             clones::OnFrameStart(gpu::Context(), false);  // a swap left over goes back
             sunfx::OnFrameStart(gpu::Context(), false);
             taaviews::OnFrameStart(false, false);
+            windscreen::OnFrameStart();
             return;
         }
         FinishFrameLocked();
         ++g_frameNo;
         g_frameT0 = NowMs();
         HandleToolsLocked();
+        TestSwitchesLocked();
         mvrpass::OnFrameStart(g_mvrOn);  // reports the comparison of the previous shot frame
         HandleShotLocked();
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         srcb::OnFrameStart();
-        if (g_focus.engaged && SrConfigured()) ApplySrScalesLocked();
-        const bool srNow = SrConfigured() && dlaa::SrWanted();
+        TurnSrOnLocked();
+        if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
+        const bool srNow = g_srOn && dlaa::SrWanted();
         clones::SetSrActive(srNow);
         mvrpass::SetSrActive(srNow);
         clones::OnFrameStart(gpu::Context(), g_clonesOn && g_focus.on);
@@ -3236,6 +3282,7 @@ void OnFrameStart() {
         mvrvs::OnFrameStart(gpu::Context());
         mvrps::OnFrameStart(gpu::Context());
         taaviews::OnFrameStart(g_taaOn && !g_frameSkip, g_shotFrame);
+        windscreen::OnFrameStart();
         dlaa::SetShotFrame(g_shotFrame);
     });
 }
@@ -3356,8 +3403,9 @@ void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
         if (g_d3dHooked) clones::InstallD3DHooks(imm);
         if (g_d3dHooked) mvrpass::InstallD3DHooks(imm);
         // S2.1: constants after TAA at the view size (S2.2: the instanced draws through mvr_pass's hooks when it has them)
-        if (g_d3dHooked && SrConfigured()) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
-        if (g_d3dHooked && SrConfigured()) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
+        if (g_d3dHooked) srcb::Prepare(imm);
+        if (g_d3dHooked && g_srOn) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
+        if (g_d3dHooked && g_srOn) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
     });
 }
 
@@ -3473,6 +3521,7 @@ void LogStats(bool totals) {
         mvrps::LogStats(totals);
         mvrpass::LogStats(totals);
         taaviews::LogStats(totals);
+        windscreen::LogStats();
     });
 }
 
@@ -3500,9 +3549,18 @@ const Switch kSwitches[] = {
     {"taa_views", false, 0, 1, [] { return (int)g_taaOn; }, [](int v) { g_taaOn = v != 0; }},
     {"taa_motion_fix", false, 0, 1, [] { return (int)taaviews::GetMotionFix(); },
      [](int v) { taaviews::SetMotionFix(v != 0); }},
+    {"taa_mv_jitter", false, 0, 1, [] { return (int)taaviews::GetVelocityJitter(); },
+     [](int v) { taaviews::SetVelocityJitter(v != 0); }},
+    {"windscreen", false, 0, 1, [] { return (int)windscreen::GetLayers(); },
+     [](int v) { windscreen::SetLayers(v != 0); }},
+    {"windscreen_depth", false, 0, 3, [] { return windscreen::GetDepth(); }, [](int v) { windscreen::SetDepth(v); }},
     {"outer_only", false, 0, 1, [] { return (int)g_userOuter; }, [](int v) { g_userOuter = v != 0; }},
+    {"follow_gaze", false, 0, 1, [] { return (int)g_follow; }, [](int v) { g_follow = v != 0; }},
+    {"gaze_overlay", false, 0, 1, [] { return (int)g_overlay; }, [](int v) { g_overlay = v != 0; }},
     {"task_profile", false, 0, 1, [] { return (int)g_profOn.load(); }, [](int v) { g_profOn = v != 0; }},
     {"clones_map_cache", false, 0, 3, [] { return clones::GetMapCache(); }, [](int v) { clones::SetMapCache(v); }},
+    {"clones_lt_full", false, 0, 1, [] { return (int)clones::GetLiveTrackFull(); },
+     [](int v) { clones::SetLiveTrackFull(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
     {"hook_fast", false, 0, 1, [] { return (int)hookprof::Fast(); }, [](int v) { hookprof::SetFast(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
@@ -3558,12 +3616,15 @@ const Switch kSwitches[] = {
     // DLSS, over the ini (-1 = the ini's): presets as NVIDIA numbers them (10 J, 11 K, 12 L, 13 M), scales in percent.
     {"dlss_preset", false, -1, 15, [] { return dlaa::GetPresetSwitch(0); }, [](int v) { dlaa::SetPresetSwitch(0, v); }},
     {"dlss_game_taa", false, 0, 1, [] { return dlaa::GetGameTaaSwitch(); }, [](int v) { dlaa::SetGameTaaSwitch(v); }},
+    {"dlss_jitter", false, -1, 2, [] { return dlaa::GetJitterSwitch(); }, [](int v) { dlaa::SetJitterSwitch(v); }},
     {"dlss_preset_outer", false, -1, 15, [] { return dlaa::GetPresetSwitch(1); },
      [](int v) { dlaa::SetPresetSwitch(1, v); }},
     {"dlss_preset_focus", false, -1, 15, [] { return dlaa::GetPresetSwitch(2); },
      [](int v) { dlaa::SetPresetSwitch(2, v); }},
     {"dlss_scale_outer", false, -1, 100, [] { return g_srScaleSwitch[0]; }, [](int v) { g_srScaleSwitch[0] = v; }},
     {"dlss_scale_focus", false, -1, 100, [] { return g_srScaleSwitch[1]; }, [](int v) { g_srScaleSwitch[1] = v; }},
+    // Texture mip bias under DLSS (samplers.h): -1 the ini's ([dlaa] mip_bias), 0 off, 1 on.
+    {"dlss_mip_bias", false, -1, 1, [] { return samplers::GetSwitch(); }, [](int v) { samplers::SetSwitch(v); }},
 };
 
 const Switch* FindSwitch(const std::string& name, std::string* why) {
@@ -3578,10 +3639,12 @@ const Switch* FindSwitch(const std::string& name, std::string* why) {
             if (why) *why = name + ": NVIDIA DLSS is off ([dlaa] mode)";
             return nullptr;
         }
-        if (name.rfind("dlss_scale", 0) == 0 && !SrConfigured()) {
-            if (why) *why = name + ": needs a game started with [dlaa] mode=dlss";
+#ifndef QVFR_HAVE_DLSS
+        if (name.rfind("dlss_scale", 0) == 0) {
+            if (why) *why = name + ": this build has no DLSS";
             return nullptr;
         }
+#endif
         return &s;
     }
     if (why) {
@@ -3590,6 +3653,41 @@ const Switch* FindSwitch(const std::string& name, std::string* why) {
         *why += ")";
     }
     return nullptr;
+}
+
+// Test scenarios ([debug] test_key, common.h TestScenarioSwitches): when the step changes, the switches the previous
+// step set get their earlier values back and the new step's are set.
+int g_testSwitchStep = 0;
+std::vector<std::pair<const Switch*, int>> g_testSaved;  // switch, its value before the step
+
+void TestSwitchesLocked() {
+    const int step = TestScenarioStep();
+    if (step == g_testSwitchStep) return;
+    g_testSwitchStep = step;
+    for (auto it = g_testSaved.rbegin(); it != g_testSaved.rend(); ++it) it->first->set(it->second);
+    g_testSaved.clear();
+    const std::string spec = TestScenarioSwitches();
+    for (size_t pos = 0; pos < spec.size();) {
+        size_t end = spec.find(',', pos);
+        if (end == std::string::npos) end = spec.size();
+        const std::string item = spec.substr(pos, end - pos);
+        pos = end + 1;
+        const size_t eq = item.find('=');
+        if (eq == std::string::npos) continue;
+        std::string name = item.substr(0, eq);
+        name.erase(0, name.find_first_not_of(' '));
+        name.erase(name.find_last_not_of(' ') + 1);
+        const int value = atoi(item.c_str() + eq + 1);
+        std::string why;
+        const Switch* s = FindSwitch(name, &why);
+        if (!s || value < s->lo || value > s->hi) {
+            Log("Quad: test scenario %d: %s not set (%s)", step, item.c_str(), s ? "out of range" : why.c_str());
+            continue;
+        }
+        g_testSaved.emplace_back(s, s->get());
+        s->set(value);
+        Log("Quad: test scenario %d: %s (was %d)", step, item.c_str(), g_testSaved.back().second);
+    }
 }
 
 }  // namespace
@@ -3621,6 +3719,31 @@ bool SetSwitch(const std::string& name, int value, std::string* why) {
         ok = true;
     });
     return ok;
+}
+
+Info GetInfo() {
+    Info i;
+    Safe("GetInfo", [&] {
+        std::lock_guard lock(g_m);
+        i.on = g_on && g_focus.on;
+        i.mvr = g_mvrOn && mvrpass::On();
+        i.dfr = g_focus.dfr;
+        i.outerW = g_focus.outerW;
+        i.outerH = g_focus.outerH;
+        i.focusW = g_focus.focusTexW;
+        i.focusH = g_focus.focusTexH;
+        i.sceneOuterW = g_srSizes[0];
+        i.sceneOuterH = g_srSizes[1];
+        i.sceneFocusW = g_srSizes[2];
+        i.sceneFocusH = g_srSizes[3];
+        i.src = i.on ? g_window.src : SrcNone;
+        i.mvrInstalled = mvrpass::On();
+        i.gridW = g_focus.geo.gridW;
+        i.gridH = g_focus.geo.gridH;
+        i.windowW = g_focus.geo.focusW;
+        i.windowH = g_focus.geo.focusH;
+    });
+    return i;
 }
 
 std::string Describe() {
@@ -3690,6 +3813,7 @@ void Shutdown() {
         clones::Shutdown();
         sunfx::Shutdown();
         taaviews::Shutdown();
+        windscreen::Shutdown();
         mvrpass::Shutdown();
         shots::Cancel();
         g_shotFrame = false;

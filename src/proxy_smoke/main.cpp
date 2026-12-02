@@ -51,10 +51,20 @@
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
+//   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
+//                                     (CSDilate) against a CPU reference on a D3D11 device (windscreen_smoke.cpp)
+//   --samplers                        without SteamVR and without the proxy DLL: the sampler log's CreateSamplerState
+//                                     hook on a WARP device (distinct descriptions, negative bias; samplers_smoke.cpp)
+//                                     and the mip bias test's PSSetSamplers hook (variants per setting and eye group)
+//   --ngx-log                         without SteamVR: the NGX log filter on lines from a game session (ngx_log.h)
+//   --jitter-seq                      without SteamVR: the DLSS jitter sequences (jitter_seq.h) against the engine's
+//                                     table and NVIDIA's phase counts (jitter_seq_smoke.cpp)
 //   --nr-bridge                       without SteamVR and without the proxy DLL: the NR bridge (D3D11 -> D3D12 -> D3D11
 //                                     passthrough) on two focus-sized images, bit for bit (nr_bridge_smoke.cpp)
 //   --panel                           without SteamVR and without the proxy DLL: the tuning panel's picture (RmlUi on
 //                                     D3D11), its redraws and the game's state around it (panel_smoke.cpp)
+//   --perf-overlay                    without SteamVR and without the proxy DLL: the performance overlay's picture
+//                                     from synthetic values (perf_overlay_smoke.cpp; QVFR_PERF_BMP=<prefix> saves it)
 //   --xr-gaze-layers                  without SteamVR: which implicit OpenXR layers move below ours (test manifests)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
@@ -97,16 +107,22 @@ int RunPsPatchDir(const char* dir);  // mvr_ps_smoke.cpp (B20 K4)
 int RunMvrPass();  // mvr_pass_smoke.cpp
 int RunMvrForward();  // mvr_forward_smoke.cpp
 int RunTaaFix();  // taa_fix_smoke.cpp
+int RunJitterSeq();  // jitter_seq_smoke.cpp
 int RunMvrMotion();  // mvr_motion_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
+int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
 int RunNrBridge();   // nr_bridge_smoke.cpp
+int RunSamplers();   // samplers_smoke.cpp
+int RunNgxLog();     // samplers_smoke.cpp
 int RunPanel();      // panel_smoke.cpp
+int RunPerfOverlay();  // perf_overlay_smoke.cpp
 #include "focus_cull.h"
 #include "focus_geometry.h"
 #include "fwd_rec.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "live_cfg.h"
 #include "shots.h"
 #include "xr_smoke.h"
 
@@ -2578,6 +2594,119 @@ int RunClones() {
     cl::SetSrActive(true);
     cl::SetSceneSizes(0, 0, 0, 0);
     cl::SetSr(false);
+
+    // --- A game started with DLAA: no SR path at all until SR is turned on while it runs, then the same scene sets as
+    // in a game started with SR.
+    const int bad5 = bad;
+    cl::SetSrActive(false);
+    cl::SetSizes(64, 48, 64, 48, 32, 24);
+    for (FakeObj* o : objs5) cl::TestRegister(false, o);
+    cl::TestRegister(true, &RS);
+    auto frames = [&](int n) {
+        for (int f = 0; f < n; ++f) {
+            cl::OnFrameStart(ctx, true);
+            for (cl::Set kind : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, kind);
+                ctx->ClearRenderTargetView(rtvT, green);
+                ctx->ClearRenderTargetView(rtvU, green);
+                ID3D11RenderTargetView* h = kind == cl::Outer ? rtvHo : rtvHst;
+                ctx->OMSetRenderTargets(1, &h, nullptr);
+                cl::OnOMSetRenderTargets(ctx, 1, &h, nullptr, nullptr);
+                if (cl::SceneIn()) cl::SceneEnd(ctx);
+                else cl::MarkTaa(ctx);
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                ctx->PSSetShaderResources(0, 1, &srvT);
+                ctx->PSSetShaderResources(0, 1, &noSrv);
+                cl::EndGroup(ctx);
+            }
+        }
+        cl::OnFrameStart(ctx, true);
+    };
+    frames(16);
+    st = cl::TestGet();
+    expect(st.phase == 2 && st.clones[cl::Outer] == 0 && st.clones[cl::Focus] == 3 && st.clones[cl::OuterScene] == 0 &&
+               st.clones[cl::FocusScene] == 0,
+           "DLAA: ready with focus's 3 clones, no scene sets");
+    const uint32_t dlaaGen = cl::Generation();
+    frames(4);
+    expect(cl::TestGet().phase == 2 && cl::Generation() == dlaaGen, "DLAA: the clones stay as they are");
+    for (cl::Set kind : {cl::Outer, cl::Focus}) {
+        cl::BeginGroup(ctx, kind);
+        cl::SrGroup sg;
+        const bool noScene = !cl::SceneIn() && !cl::SrGroupNow(sg) && cl::CarryList(carryC, carryD, 4) == 0;
+        expect(noScene && !cl::SceneEnd(ctx) && !cl::SrPostNow() &&
+                   size(T.at<ID3D11Texture2D*>(0x58)) ==
+                       (kind == cl::Outer ? std::make_pair(64u, 48u) : std::make_pair(32u, 24u)),
+               kind == cl::Outer ? "DLAA: outer at the game size, no scene phase"
+                                 : "DLAA: focus in its 32 x 24 clones the whole group, no scene phase");
+        cl::EndGroup(ctx);
+    }
+    // The first upscaling mode: the order of quad.cpp's frame start.
+    cl::SetSr(true);
+    cl::SetSceneSizes(40, 30, 20, 15);
+    cl::SetSrActive(true);
+    cl::OnFrameStart(ctx, true);
+    st = cl::TestGet();
+    expect(st.phase == 1 && st.clones[cl::Focus] == 0 && st.learned[0] == 0 && st.learned[1] == 0,
+           "SR turned on: the groups are watched from scratch");
+    cl::BeginGroup(ctx, cl::Outer);
+    expect(!cl::SceneIn() && T.at<void*>(0x58) == texT && devSize(0)[0] == 64,
+           "SR turned on: DLAA on the originals while watching");
+    cl::EndGroup(ctx);
+    frames(16);
+    st = cl::TestGet();
+    expect(st.phase == 2 && st.textures == 4 && st.clones[cl::Outer] == 0 && st.clones[cl::Focus] == 3 &&
+               st.clones[cl::OuterScene] == 2 && st.clones[cl::FocusScene] == 2,
+           "SR turned on: ready, the clones of a game started with SR");
+    cl::BeginGroup(ctx, cl::Outer);
+    nc = cl::CarryList(carryC, carryD, 4);
+    expect(cl::SceneIn() && size(T.at<ID3D11Texture2D*>(0x58)) == std::make_pair(40u, 30u) && Ho.at<void*>(0x58) == texHo &&
+               nc == 1 && carryD[0] == texT,
+           "SR turned on: outer's scene at 40 x 30, its TAA target the original, T carried");
+    expect(cl::SceneEnd(ctx) && T.at<void*>(0x58) == texT, "SR turned on: the originals after TAA");
+    cl::EndGroup(ctx);
+    cl::BeginGroup(ctx, cl::Focus);
+    expect(cl::SceneIn() && size(T.at<ID3D11Texture2D*>(0x58)) == std::make_pair(20u, 15u) &&
+               size(Hst.at<ID3D11Texture2D*>(0x58)) == std::make_pair(32u, 24u),
+           "SR turned on: focus's scene at 20 x 15, its TAA target in focus's 32 x 24 clone");
+    cl::SceneEnd(ctx);
+    cl::EndGroup(ctx);
+    // Back to DLAA in both views: the SR path at a scale of 1, ready at once; then a mode again, without watching.
+    cl::SetSr(true);
+    cl::SetSceneSizes(64, 48, 32, 24);
+    cl::OnFrameStart(ctx, true);
+    st = cl::TestGet();
+    expect(st.phase == 2 && st.clones[cl::OuterScene] == 0 && st.clones[cl::FocusScene] == 0 && st.clones[cl::Focus] == 3,
+           "SR back at DLAA: ready in the same frame start, focus's clones alone");
+    cl::BeginGroup(ctx, cl::Focus);
+    expect(!cl::SceneIn() && size(T.at<ID3D11Texture2D*>(0x58)) == std::make_pair(32u, 24u),
+           "SR back at DLAA: focus in its 32 x 24 clones");
+    cl::EndGroup(ctx);
+    cl::SetSceneSizes(40, 30, 32, 24);
+    cl::OnFrameStart(ctx, true);
+    st = cl::TestGet();
+    expect(st.phase == 2 && st.clones[cl::OuterScene] == 2 && st.clones[cl::FocusScene] == 0,
+           "SR again on outer alone: ready in the same frame start");
+    cl::Shutdown();
+    // Outer and focus at the game's size: no clones at all with DLAA; SR wakes them.
+    cl::SetSceneSizes(0, 0, 0, 0);
+    cl::SetSr(false);
+    cl::SetSizes(64, 48, 64, 48, 64, 48);
+    for (FakeObj* o : objs5) cl::TestRegister(false, o);
+    cl::TestRegister(true, &RS);
+    frames(2);
+    expect(cl::TestGet().phase == 4, "DLAA with every view at the game size: clones not needed");
+    cl::SetSr(true);
+    cl::SetSceneSizes(40, 30, 40, 30);
+    frames(17);
+    st = cl::TestGet();
+    expect(st.phase == 2 && st.clones[cl::OuterScene] == 2 && st.clones[cl::FocusScene] == 2,
+           "SR turned on there: scene sets for both kinds");
+    cl::Shutdown();
+    cl::SetSrActive(true);
+    cl::SetSceneSizes(0, 0, 0, 0);
+    cl::SetSr(false);
+    if (bad != bad5) printf("Clones: SR turned on while the game runs: %d wrong\n", bad - bad5);
     for (IUnknown* u : {(IUnknown*)texT, (IUnknown*)texU, (IUnknown*)texHst, (IUnknown*)texHo, (IUnknown*)rtvT,
                         (IUnknown*)rtvT2, (IUnknown*)rtvU, (IUnknown*)rtvHst, (IUnknown*)rtvHo, (IUnknown*)srvT})
         u->Release();
@@ -2606,6 +2735,84 @@ int RunClones() {
 
 }  // namespace
 
+// --dlss-modes: the DLSS render scales in the live settings (common.cpp, live_cfg.cpp). A game started with mode=dlaa
+// has every scale at 1 whatever the ini holds (so DLSS SR stays off); in quad views the scales change while it runs, from
+// the ini and from the panel, in stereo not.
+namespace {
+int RunDlssModes(const fs::path& home) {
+    namespace lc = qvfr::livecfg;
+    using LK = lc::Key;
+    int bad = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) ++bad;
+        printf("%s: %s\n", ok ? "ok" : "WRONG", what);
+    };
+    auto write = [&](const char* quad, const char* dlaa) {
+        if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
+            fprintf(f, "[quad]\nmode=%s\n[dlaa]\n%s", quad, dlaa);
+            fclose(f);
+        }
+        Sleep(20);  // another write time
+    };
+    auto scales = [](float outer, float focus) {
+        const qvfr::Config& c = qvfr::Cfg();
+        return fabsf(c.dlaaOuterRenderScale - outer) < 0.001f && fabsf(c.dlaaFocusRenderScale - focus) < 0.001f;
+    };
+    auto upscales = [] { return lc::Upscales(qvfr::Cfg().dlaaOuterRenderScale, qvfr::Cfg().dlaaFocusRenderScale); };
+
+    write("quad", "mode=dlaa\nouter_render_scale=0.5\nfocus_render_scale=0.67\n");
+    qvfr::LoadConfig();
+    expect(qvfr::Cfg().dlaa && !qvfr::Cfg().dlaaSr && scales(1, 1) && !upscales(), "quad, dlaa: stale scales do nothing");
+    expect(lc::RenderScalesLive(qvfr::Cfg()) && lc::Get(LK::FocusRenderScale) == 100 && !lc::AnySet(),
+           "quad, dlaa: the modes are live, the panel shows DLAA");
+    write("quad", "mode=dlaa\n");
+    qvfr::ReloadConfig(true);
+    expect(scales(1, 1), "quad, dlaa without scales: 1, not the default of mode=dlss");
+    write("quad", "mode=dlss\nouter_render_scale=0.5\nfocus_render_scale=1.0\n");
+    qvfr::ReloadConfig(true);
+    expect(scales(0.5f, 1) && upscales() && !qvfr::Cfg().dlaaSr, "quad, dlaa -> dlss in the ini: the scales apply");
+    write("quad", "mode=dlaa\nouter_render_scale=0.5\nfocus_render_scale=1.0\n");
+    qvfr::ReloadConfig(true);
+    expect(scales(1, 1) && !upscales(), "quad, back to dlaa in the ini");
+    lc::Set(LK::FocusRenderScale, 67);
+    expect(scales(1, 0.67f) && upscales() && lc::IsSet(LK::FocusRenderScale), "quad, a mode picked in the panel");
+    write("quad", "mode=dlaa\npreset=m\n");
+    qvfr::ReloadConfig(true);
+    expect(scales(1, 0.67f) && qvfr::Cfg().dlaaPreset == 13, "the panel's mode stays over a reloaded ini");
+    write("quad", "mode=dlss\nouter_render_scale=1.00\nfocus_render_scale=0.67\n");
+    qvfr::ReloadConfig(true);
+    expect(scales(1, 0.67f) && !lc::AnySet(), "saved: the ini has the panel's mode");
+    lc::Set(LK::FocusRenderScale, 100);
+    expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
+    lc::ClearAll();
+    expect(scales(1, 0.67f), "restore: the ini's mode");
+    write("quad", "mode=off\nouter_render_scale=0.33\n");
+    qvfr::ReloadConfig(true);
+    expect(qvfr::Cfg().dlaa && scales(1, 0.67f), "DLSS off in the ini: the game keeps what it started with");
+
+    write("off", "mode=dlaa\nrender_scale=0.5\n");
+    qvfr::LoadConfig();
+    expect(!lc::RenderScalesLive(qvfr::Cfg()) && qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa: the modes are not live");
+    lc::Set(LK::RenderScale, 67);
+    expect(qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa: the panel changes nothing");
+    lc::ClearAll();
+    write("off", "mode=dlss\nrender_scale=0.5\n");
+    qvfr::ReloadConfig(true);
+    expect(qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa -> dlss in the ini: waits for a restart");
+    qvfr::LoadConfig();
+    lc::Set(LK::RenderScale, 67);
+    expect(lc::RenderScalesLive(qvfr::Cfg()) && fabsf(qvfr::Cfg().dlaaRenderScale - 0.67f) < 0.001f,
+           "stereo, started with dlss: live");
+    lc::ClearAll();
+    write("quad", "mode=off\nouter_render_scale=0.5\n");
+    qvfr::LoadConfig();
+    expect(!lc::RenderScalesLive(qvfr::Cfg()), "DLSS off: the modes are not live");
+    fs::remove(home / L"qvfr.ini");
+    printf("DLSS modes check %s: %d wrong\n", bad ? "FAILED" : "OK", bad);
+    return bad ? 9 : 0;
+}
+}  // namespace
+
 int main(int argc, char** argv) {
     double scene = 0;
     std::string experiment;
@@ -2615,9 +2822,10 @@ int main(int argc, char** argv) {
     bool probe = false;
     bool quad = false;
     bool dlaa = false;
+    bool samplersTest = false;
     bool shotsTest = false;
     bool composeTest = false;
-    bool clonesTest = false;
+    bool clonesTest = false, dlssModesTest = false;
     bool sunFxTest = false;
     bool mvrVsTest = false;
     bool mvrPsTest = false;
@@ -2650,13 +2858,19 @@ int main(int argc, char** argv) {
             return ok ? 0 : 1;
         }
         else if (!strcmp(argv[i], "--clones")) clonesTest = true;
+        else if (!strcmp(argv[i], "--dlss-modes")) dlssModesTest = true;
         else if (!strcmp(argv[i], "--sun-fx")) sunFxTest = true;
         else if (!strcmp(argv[i], "--taa-fix")) return RunTaaFix();
+        else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
+        else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
         else if (!strcmp(argv[i], "--nr-bridge")) return RunNrBridge();
+        else if (!strcmp(argv[i], "--ngx-log")) return RunNgxLog();
+        else if (!strcmp(argv[i], "--samplers")) samplersTest = true;
         else if (!strcmp(argv[i], "--panel")) return RunPanel();
+        else if (!strcmp(argv[i], "--perf-overlay")) return RunPerfOverlay();
         else if (!strcmp(argv[i], "--mvr-vs")) mvrVsTest = true;
         else if (!strcmp(argv[i], "--ps-patch-dir") && i + 1 < argc) return RunPsPatchDir(argv[i + 1]);
         else if (!strcmp(argv[i], "--mvr-ps")) mvrPsTest = true;
@@ -2683,6 +2897,7 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"QVFR_HOME", home.c_str());
     if (shotsTest) return RunShots(home);
     if (composeTest) return RunCompose();
+    if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.
     auto profiled = [&](int (*run)()) {
@@ -2702,6 +2917,7 @@ int main(int argc, char** argv) {
         return r ? r : ok ? 0 : 5;
     };
     if (clonesTest) return profiled(RunClones);
+    if (dlssModesTest) return RunDlssModes(home);
     if (sunFxTest) return profiled(RunSunFx);
     if (mvrVsTest) return profiled(RunMvrVs);
     if (mvrPsTest) return profiled(RunMvrPs);

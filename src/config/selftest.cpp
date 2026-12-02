@@ -54,10 +54,11 @@ int RunSelfTest(const fs::path& dir) {
     Expect(s.quad && s.openxr && s.preset == 1 && !s.Custom(), "default ini: quad, openxr, balanced, no overrides");
     Expect(Near(s.peripheral, 0.5f) && Near(s.focusX, 0.35f) && Near(s.fixedY, 0.45f) && Near(s.focusMultiplier, 1.0f),
           "default ini: balanced values");
-    Expect(s.gazeKey == 0x75 && s.benchKey == 0 && s.outerKey == 0 && s.warningBox, "default ini: player hotkeys");
-    Expect(!s.dlss && !s.dlssUpscale && s.dlssPreset == "k" && s.dlssOuterPreset == "k" && s.dlssFocusPreset == "k" &&
-               !s.dlaaAutoExposure && Near(s.dlaaExposure, 0.002f) && s.dlaaKey == 0 && s.dlaaExpKey == 0,
-           "default ini: DLSS off, preset K, fixed exposure 0.002, no DLSS hotkeys");
+    Expect(s.gazeKey == 0x70 && s.benchKey == 0 && s.shotKey == 0 && s.warningBox, "default ini: player hotkeys");
+    Expect(!s.dlss && !s.dlssUpscale && s.dlssPreset == "k" && s.dlssOuterPreset == "f" && s.dlssFocusPreset == "k" &&
+               ini.GetOr("dlaa", "key", "") == "0" && ini.GetOr("dlaa", "auto_exposure", "") == "" &&
+               ini.GetOr("dlaa", "exposure", "") == "",
+           "default ini: DLSS off, preset K, the periphery F, no fixed exposure, no DLSS hotkeys");
     Expect(s.mvr, "default ini: NVIDIA Multi-View Rendering on");
     {
         IniFile d = ini;
@@ -73,7 +74,7 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(d).dlss && !Read(d).dlssUpscale && ch.size() == 1 && ch[0] == "NVIDIA DLSS", "DLAA on needs a restart");
     }
     {
-        // The DLSS options of the Rendering card, in quad views.
+        // The DLSS options of the DLSS page, in quad views.
         IniFile d = ini;
         WriteDlss(d, true);
         Settings n = Read(d);
@@ -84,7 +85,26 @@ int RunSelfTest(const fs::path& dir) {
         Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(n.dlssOuterScale) == 1 && DlssModeIndex(n.dlssFocusScale) == 0,
                "peripheral Quality: mode=dlss, the focus stays DLAA");
         auto ch = ChangedRestartKeys(ini, d);
-        Expect(ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode of the periphery", "a DLSS mode needs a restart");
+        Expect(ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode of the periphery",
+               "started with DLSS off: a DLSS mode needs a restart");
+        IniFile dlaa = ini;
+        WriteDlss(dlaa, true);
+        Expect(LiveDlssModes(Read(dlaa)) && ChangedRestartKeys(dlaa, d).empty(),
+               "quad views started with DLAA: an upscaling mode needs no restart");
+        Expect(ChangedRestartKeys(d, dlaa).empty(), "quad views: back to DLAA needs no restart");
+        IniFile off = dlaa;
+        WriteDlss(off, false);
+        Expect(ChangedRestartKeys(dlaa, off) == std::vector<std::string>{"NVIDIA DLSS"},
+               "quad views started with DLAA: DLSS off needs a restart");
+        IniFile st = dlaa;
+        WriteQuad(st, false);
+        IniFile stUp = st;
+        WriteDlssScale(stUp, DlssView::Stereo, kDlssModes[1].scale);
+        ch = ChangedRestartKeys(st, stUp);
+        Expect(!LiveDlssModes(Read(st)) && ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode",
+               "quad views off, started with DLAA: the first upscaling mode needs a restart");
+        Expect(LiveDlssModes(Read(stUp)) && ChangedRestartKeys(stUp, st).empty(),
+               "quad views off, started with upscaling: DLAA needs no restart");
         WriteDlss(d, false);
         Expect(!Read(d).dlss && !Read(d).dlssUpscale, "DLSS off");
         WriteDlss(d, true);
@@ -94,10 +114,12 @@ int RunSelfTest(const fs::path& dir) {
         Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "both views DLAA: mode=dlaa");
         WriteDlssPreset(d, DlssView::Focus, "m");
         n = Read(d);
-        Expect(n.dlssFocusPreset == "m" && n.dlssOuterPreset == "k" && n.dlssPreset == "k", "a preset for the focus only");
+        Expect(n.dlssFocusPreset == "m" && n.dlssOuterPreset == "f" && n.dlssPreset == "k", "a preset for the focus only");
         IniFile e = d;
         WriteDlssPreset(e, DlssView::Peripheral, "j");
         Expect(Read(e).dlssOuterPreset == "j" && ChangedRestartKeys(d, e).empty(), "a preset needs no restart");
+        WriteDlssPreset(e, DlssView::Focus, "f");
+        Expect(Read(e).dlssFocusPreset == "f" && e.GetOr("dlaa", "focus_preset", "") == "f", "preset F for the focus");
         // A game started with upscaling: its modes change live, also to DLAA in both views.
         WriteDlssScale(d, DlssView::Focus, kDlssModes[1].scale);
         e = d;
@@ -135,35 +157,70 @@ int RunSelfTest(const fs::path& dir) {
         d.LoadText("[quad]\nmode=off\n[dlaa]\nmode=dlss\nrender_scale=0.58\nouter_render_scale=1.0\nfocus_render_scale=1.0\n");
         n = Read(d);
         Expect(DlssModeIndex(n.dlssScale) == 2, "stereo: render_scale");
-        d.Set("quad", "mode", "quad");
-        SyncDlssMode(d);
+        WriteQuad(d, true);
         Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "quad views on with nothing to upscale: mode=dlaa");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(Read(d).dlssScale) == 2,
+               "quad views off again: the stereo mode comes back");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=dlss\nrender_scale=1.0\nouter_render_scale=0.33\n"
+                   "focus_render_scale=1.0\n");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "quad views off, DLAA in stereo: mode=dlaa");
+        WriteDlss(d, false);
+        WriteDlss(d, true);
+        WriteQuad(d, true);
+        n = Read(d);
+        Expect(n.dlssUpscale && Near(n.dlssOuterScale, 0.33f) && Near(n.dlssFocusScale, 1),
+               "quad views on again: their modes come back");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=dlaa\nrender_scale=1.0\nouter_render_scale=0.5\n");
+        WriteQuad(d, false);
+        WriteQuad(d, true);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "DLAA in quad views stays, not the old scales");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=off\nouter_render_scale=0.5\n");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "off" && d.GetOr("quad", "mode", "") == "off", "DLSS off stays off");
     }
     Expect(!s.nr && Near(s.nrIntensity, 1) && Near(s.nrStrength, 1) && s.nrStyle == 0 && s.nrPreset == 0 &&
                s.nrAutoMask && s.nrOuter && s.nrOuterStep == 2 && Near(s.nrOuterArea, 1) && !s.nrOuterSeparate,
-           "default ini: DLSS 5 off, the proxy's defaults (outer on at 1/2)");
+           "default ini: DLSS5 off, the proxy's defaults (outer on at 1/2)");
+    {
+        IniFile d = ini;
+        d.Set("dlaa", "key", "0x70");
+        d.Set("debug", "cull_key", "0x73");
+        WriteHotkey(d, "debug", "gaze_key", 0);
+        Expect(Read(d).gazeKey == 0 && d.GetOr("dlaa", "key", "") == "0x70", "hotkey off: the tester keys stay");
+        WriteHotkey(d, "debug", "gaze_key", kGazeHotkey);
+        Expect(Read(d).gazeKey == 0x70 && d.GetOr("dlaa", "key", "") == "0" &&
+                   d.GetOr("debug", "cull_key", "") == "0x73",
+               "hotkey on: only the tester key on the same key is off");
+        WriteHotkey(d, "benchmark", "key", kBenchHotkey);
+        WriteHotkey(d, "quad", "shot_key", kShotHotkey);
+        const Settings n = Read(d);
+        Expect(n.shotKey == 0x73 && n.benchKey == 0x74 && d.GetOr("debug", "cull_key", "") == "0",
+               "screenshot F4, benchmark F5");
+    }
     {
         IniFile d = ini;
         WriteNr(d, true);
         Settings n = Read(d);
         const auto ch = ChangedRestartKeys(ini, d);
         Expect(n.nr && n.dlss && d.GetOr("nr", "mode", "") == "final" && ch.size() == 1 && ch[0] == "NVIDIA DLSS",
-               "DLSS 5 on: [nr] mode=final and DLSS on (only DLSS needs a restart)");
+               "DLSS5 on: [nr] mode=final and DLSS on (only DLSS needs a restart)");
         WriteNr(d, false);
         n = Read(d);
-        Expect(!n.nr && n.dlss, "DLSS 5 off: DLSS stays on");
+        Expect(!n.nr && n.dlss, "DLSS5 off: DLSS stays on");
         WriteDlssScale(d, DlssView::Focus, kDlssModes[2].scale);
         WriteNr(d, true);
         Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(Read(d).dlssFocusScale) == 2,
-               "DLSS 5 on keeps the chosen DLSS mode");
+               "DLSS5 on keeps the chosen DLSS mode");
         WriteDlss(d, false);
         n = Read(d);
-        Expect(!n.dlss && !n.nr, "DLSS off turns DLSS 5 off too");
+        Expect(!n.dlss && !n.nr, "DLSS off turns DLSS5 off too");
         d.Set("nr", "outer_resolution", "0.333");
         d.Set("nr", "outer_atlas", "separate");
         d.Set("nr", "intensity", "1.5");
         n = Read(d);
-        Expect(n.nrOuterStep == 3 && n.nrOuterSeparate && Near(n.nrIntensity, 1.5f), "DLSS 5 options read back");
+        Expect(n.nrOuterStep == 3 && n.nrOuterSeparate && Near(n.nrIntensity, 1.5f), "DLSS5 options read back");
     }
 
     Expect(ini.Set("quad", "peripheral_multiplier", Num(0.4f)), "set an empty key");
@@ -198,6 +255,7 @@ int RunSelfTest(const fs::path& dir) {
     Expect(GetPrivateProfileIntW(L"quad", L"new_key", 0, iniPath.c_str()) == 1, "Windows profile API reads the saved file");
 
     Write(mod / L"logs" / L"qvfr_20261102_100000_AMS2AVX.log", "[ 1.0] old\n");
+    Write(mod / L"logs" / L"qvfr_sboys_driver.log", "[ 1.0] Note: No valid gaze in a saved copy.\n");
     Write(mod / L"logs" / L"qvfr_20261102_201721_AMS2AVX.log",
           "[       6.3] Settings C:\\x\\qvfr.ini: [runtime] path=openxr opencomposite=\"\" openxr_layer=1\n"
           "[     181.2] IVRSystem_026::GetRecommendedRenderTargetSize = 8192 x 6864\n"
@@ -243,13 +301,13 @@ int RunSelfTest(const fs::path& dir) {
     };
     Expect(rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == -1 &&
                rowOf(CheckFiles(mod, false, true, true), "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Error,
-           "files: the DLSS 5 model is no row without DLSS 5, an error with it");
+           "files: the DLSS5 model is no row without DLSS5, an error with it");
     Write(mod / L"nvngx_dlssnr.dll", "MZ nr");
     Write(mod / L"nvngx.dll_qvfr_nr.dll", "MZ fwd");
     f = CheckFiles(mod, false, true, true);
     Expect(f.nrModel && f.nrForwarder && rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Ok &&
                rowOf(f, "x64\\qvfr\\nvngx.dll_qvfr_nr.dll") == (int)Status::Ok,
-           "files: the DLSS 5 files present");
+           "files: the DLSS5 files present");
     Write(dir / L"x64" / L"openvr_api.dll", "MZ... OpenComposite ...");
     Expect(CheckFiles(mod, false).gameDll == GameDll::OpenComposite, "files: OpenComposite in x64");
     if (GameRunning()) {

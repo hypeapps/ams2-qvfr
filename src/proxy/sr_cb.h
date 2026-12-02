@@ -21,7 +21,10 @@
 
 namespace qvfr::srcb {
 
-// Quad views with DLSS SR, first frame with a context: the shader, ID3D11DeviceContext1 and the instanced draw hooks
+// Quad views, first frame with a context: keeps the addresses Install hooks, so a late Install (SR turned on while the
+// game runs) hooks the same ones as one right away. Hooks nothing.
+void Prepare(ID3D11DeviceContext* imm);
+// Quad views, when DLSS SR comes on (after Prepare): the shader, ID3D11DeviceContext1 and the instanced draw hooks
 // (hookDraws false: mvr_pass hooked them already and its detours call OnDraw and the probe).
 void Install(ID3D11DeviceContext* imm, bool hookDraws = true);
 // Render thread, before a draw of the immediate context (Draw and DrawIndexed from sun_fx's hooks, the instanced ones from

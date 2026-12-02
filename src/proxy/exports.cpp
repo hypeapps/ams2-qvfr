@@ -25,10 +25,13 @@
 #include "frame.h"
 #include "gpu.h"
 #include "panel.h"
+#include "perf.h"
+#include "fps_hud.h"
 #include "modern_vr.h"
 #include "probe.h"
 #include "quad.h"
 #include "runtime.h"
+#include "samplers.h"
 #include "sysinfo.h"
 #include "wrappers.h"
 
@@ -234,8 +237,9 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
                 runtime::OpenXrPath() ? "through the OpenXR layer" : "unavailable");
     });
     Guarded("LogModules", [] { sysinfo::LogModules("after VR_Init"); });
+    samplers::Install();  // [debug] sampler_log; guards itself
     probe::Install();  // [quad] mode=probe; guards itself
-    quad::Install();   // [quad] mode=quad; guards itself
+    quad::Install();  // [quad] mode=quad; guards itself
     dlaa::Install();   // [dlaa] mode=dlaa; guards itself
     sr::Install();     // [dlaa] mode=dlss in stereo; guards itself
     return Wrap() ? wrap::System(real) : real;
@@ -251,6 +255,8 @@ void VR_CALLTYPE VR_Shutdown() {
     sr::Shutdown();    // clones back before DLSS goes
     dlaa::Shutdown();  // before the device reference goes
     panel::Shutdown();
+    hud::ShutdownVr();
+    perf::Shutdown();
     gpu::Release();  // after everything that drew with the device
     modern::Shutdown();
     if (g_fn.shutdown) g_fn.shutdown();
@@ -314,7 +320,7 @@ IVROverlay* VR_CALLTYPE VROverlay() {
 
 }  // namespace vr
 
-// The backend's own IVROverlay_007 (SteamVR's, or OpenComposite's), for the proxy's tuning panel.
+// The backend's own IVROverlay_007 (SteamVR's, or OpenComposite's), for the proxy's settings panel.
 vr::IVROverlay* qvfr::wrap::RealOverlay() { return Ready() && g_fn.overlay ? g_fn.overlay() : nullptr; }
 
 // ---------------------------------------------------------------- export thunks

@@ -8,7 +8,7 @@
 //
 //   qvfr_config.exe                   the mod folder is the exe's folder
 //   qvfr_config.exe --home <folder>   another mod folder (tests)
-//   qvfr_config.exe --tab <0..4>      open on that page (screenshots)
+//   qvfr_config.exe --tab <0..6>      open on that page (screenshots)
 //   qvfr_config.exe --ui <folder>     load the .rml and .rcss files from that folder (styling without a rebuild)
 //   qvfr_config.exe --selftest <dir>  tests of the ini, settings, log and file code in <dir> without a window
 // QVFR_GUI_TRACE=<file> logs mouse events and their targets (for tests that click through window messages).
@@ -142,7 +142,7 @@ struct LogLine {
     Rml::String cls, text;  // cls: warn (WARNING lines), note (Note: lines) or empty
 };
 
-// The DLSS options of the Rendering card: one row per kind of view, one tile per mode.
+// The DLSS options of the DLSS page: one row per kind of view, one tile per mode.
 struct DlssViewRow {
     int id = 0;  // DlssView
     Rml::String name, desc, size, preset, custom;
@@ -155,6 +155,8 @@ struct DlssModeRow {
 };
 
 constexpr size_t kLogLines = 400;  // the Log page shows the end of the log
+// Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Performance overlay, 6 DLSS.
+constexpr int kPages = 7;
 
 struct App {
     fs::path home, iniPath, logDir;
@@ -381,16 +383,15 @@ void RefreshDlss() {
         v.preset = preset;
         v.mode = DlssModeIndex(s.*scale);
         if (v.mode < 0) v.custom = Fmt("Custom %d%%", (int)std::lround(s.*scale * 100));
-        // A game started with upscaling changes its modes while it runs; one started without needs a restart for them.
-        v.restart = g.game && g.haveStart && !g.start.dlssUpscale &&
+        v.restart = g.game && g.haveStart && !LiveDlssModes(g.start) &&
                     std::lround(g.start.*scale * 100) != std::lround(s.*scale * 100);
         g.dlssViews.push_back(std::move(v));
     };
     if (s.quad) {
-        add(DlssView::Focus, "Focus", "The sharp area you look at.", &Settings::dlssFocusScale, s.dlssFocusPreset, r.fw, r.fh);
-        add(DlssView::Peripheral, "Peripheral", "The whole field of view.", &Settings::dlssOuterScale, s.dlssOuterPreset, r.ow, r.oh);
+        add(DlssView::Focus, "Focus", "The sharp area you look at", &Settings::dlssFocusScale, s.dlssFocusPreset, r.fw, r.fh);
+        add(DlssView::Peripheral, "Periphery", "The whole field of view", &Settings::dlssOuterScale, s.dlssOuterPreset, r.ow, r.oh);
     } else {
-        add(DlssView::Stereo, "Image", "The image of each eye.", &Settings::dlssScale, s.dlssPreset, r.gw, r.gh);
+        add(DlssView::Stereo, "Image", "The image of each eye", &Settings::dlssScale, s.dlssPreset, r.gw, r.gh);
     }
 }
 
@@ -502,54 +503,44 @@ void BindModel(Rml::Context* ctx) {
         });
     };
     toggle("quad", [] { return g.s.quad; }, [](bool on) {
-        g.ini.Set("quad", "mode", on ? "quad" : "off");
-        SyncDlssMode(g.ini);  // quad views and stereo have their own DLSS modes
+        WriteQuad(g.ini, on);
         Changed();
     });
-    c.BindFunc("fps_available", [](Rml::Variant& v) { v = g.s.openxr && g.s.openxrLayer; });
     toggle("fps_enabled", [] { return g.s.fpsHud.enabled; }, [](bool on) { Set("fps_hud", "enabled", on ? "1" : "0"); });
     toggle("fps_details", [] { return g.s.fpsHud.details; }, [](bool on) { Set("fps_hud", "details", on ? "1" : "0"); });
     toggle("fps_hotkey", [] { return g.s.fpsHud.hotkey; }, [](bool on) { Set("fps_hud", "hotkey", on ? "1" : "0"); });
-    auto hudValue = [&](const char* name, float hud::Settings::* field, const char* key, float multiplier, int lo, int hi) {
-        c.BindFunc(name, [field, multiplier](Rml::Variant& v) { v = (int)std::lround(g.s.fpsHud.*field * multiplier); },
-                   [field, key, multiplier, lo, hi](const Rml::Variant& v) {
-                       const int n = std::clamp((int)std::lround(VarFloat(v)), lo, hi);
-                       if (n != (int)std::lround(g.s.fpsHud.*field * multiplier)) Set("fps_hud", key, Num(n / multiplier));
-                   });
-    };
-    hudValue("fps_scale", &hud::Settings::scale, "scale", 100, 50, 200);
-    hudValue("fps_x", &hud::Settings::xDegrees, "horizontal", 1, -30, 30);
-    hudValue("fps_y", &hud::Settings::yDegrees, "vertical", 1, -30, 30);
-    c.BindEventCallback("fps_center", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-        g.ini.Set("fps_hud", "horizontal", "0");
-        g.ini.Set("fps_hud", "vertical", "0");
-        Changed();
+    toggle("fps_gaze_fade", [] { return g.s.fpsHud.gazeFade; },
+           [](bool on) { Set("fps_hud", "gaze_fade", on ? "1" : "0"); });
+    c.BindFunc("fps_scale", [](Rml::Variant& v) { v = (int)std::lround(g.s.fpsHud.scale * 100); },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp((int)std::lround(VarFloat(v)), 50, 200);
+                   if (n != (int)std::lround(g.s.fpsHud.scale * 100)) Set("fps_hud", "scale", Num(n / 100.0f));
+               });
+    c.BindFunc("fps_position", [](Rml::Variant& v) { v = g.s.fpsHud.position; }, [](const Rml::Variant& v) {
+        const int p = std::clamp(v.Get<int>(), 0, (int)hud::kPositions - 1);
+        if (p != g.s.fpsHud.position) Set("fps_hud", "position", hud::kPositionNames[p]);
     });
     toggle("follow", [] { return g.s.followGaze; }, [](bool on) { Set("quad", "follow_gaze", on ? "1" : "0"); });
-    toggle("gaze_hotkey", [] { return g.s.gazeKey != 0; }, [](bool on) { Set("debug", "gaze_key", on ? "0x75" : "0"); });
+    // The hotkeys of the Debug card; the label has the key of the ini, or the one that turning it on sets.
+    auto hotkey = [&](const char* name, int Settings::* field, const char* sec, const char* key, int vk) {
+        c.BindFunc(name, [field](Rml::Variant& v) { v = g.s.*field != 0; },
+                   [field, sec, key, vk](const Rml::Variant& v) {
+                       const bool on = v.Get<bool>();
+                       if (on == (g.s.*field != 0)) return;
+                       WriteHotkey(g.ini, sec, key, on ? vk : 0);
+                       Changed();
+                   });
+        c.BindFunc(std::string(name) + "_key", [field, vk](Rml::Variant& v) {
+            const int k = g.s.*field ? g.s.*field : vk;
+            v = k >= VK_F1 && k <= VK_F24 ? Fmt("F%d", k - VK_F1 + 1) : Fmt("key 0x%02X", k);
+        });
+    };
+    hotkey("gaze_hotkey", &Settings::gazeKey, "debug", "gaze_key", kGazeHotkey);
+    hotkey("bench_hotkey", &Settings::benchKey, "benchmark", "key", kBenchHotkey);
+    hotkey("shot_hotkey", &Settings::shotKey, "quad", "shot_key", kShotHotkey);
     toggle("gaze_overlay", [] { return g.s.overlay; }, [](bool on) { Set("debug", "overlay", on ? "1" : "0"); });
     toggle("warning_box", [] { return g.s.warningBox; }, [](bool on) { Set("log", "warning_box", on ? "1" : "0"); });
     toggle("csv", [] { return g.s.csvAlways; }, [](bool on) { Set("timing", "csv_always", on ? "1" : "0"); });
-    toggle("bench", [] { return g.s.benchKey != 0; }, [](bool on) { Set("benchmark", "key", on ? "0x78" : "0"); });
-    toggle("debug_keys",
-           [] {
-               return g.s.overlayKey || g.s.freezeKey || g.s.outerKey || g.s.clonesKey || g.s.shotKey || g.s.cullKey ||
-                      g.s.sunKey || g.s.taaKey || g.s.dlaaKey || g.s.dlaaExpKey;
-           },
-           [](bool on) {
-               g.ini.Set("dlaa", "key", on ? "0x70" : "0");
-               g.ini.Set("dlaa", "exposure_key", on ? "0x7B" : "0");
-               // Right Ctrl + F2 is the DLSS 5 tuning panel ([panel] key, always on): focus TAA history only in the ini.
-               g.ini.Set("debug", "taa_views_key", "0");
-               g.ini.Set("debug", "sun_effects_key", on ? "0x72" : "0");
-               g.ini.Set("debug", "cull_key", on ? "0x73" : "0");
-               g.ini.Set("debug", "clones_key", on ? "0x74" : "0");
-               g.ini.Set("debug", "freeze_key", on ? "0x76" : "0");
-               g.ini.Set("debug", "overlay_key", on ? "0x77" : "0");
-               g.ini.Set("quad", "shot_key", on ? "0x79" : "0");
-               g.ini.Set("debug", "outer_key", on ? "0x7A" : "0");
-               Changed();
-           });
     c.BindFunc("hold_tenths", [](Rml::Variant& v) { v = (int)std::lround(g.s.gazeHoldS * 10); },
                [](const Rml::Variant& v) {
                    const int t = (int)std::lround(VarFloat(v));
@@ -564,15 +555,15 @@ void BindModel(Rml::Context* ctx) {
     // --- Rendering: NVIDIA Multi-View Rendering ([mvr], docs/mvr.md).
     toggle("mvr", [] { return g.s.mvr; }, [](bool on) { Set("mvr", "mode", on ? "mvr" : "off"); });
     rs("rs_mvr", [](const Settings& a, const Settings& b) { return a.mvr != b.mvr; });
-    // --- Rendering: NVIDIA DLSS ([dlaa], docs/dlaa.md). The DLL row on the Files page depends on it. DLSS 5 runs on
-    // DLSS's motion vectors and depth, so DLSS off turns it off too and DLSS 5 on turns DLSS on.
+    // --- Rendering: NVIDIA DLSS ([dlaa], docs/dlaa.md). The DLL row on the Files page depends on it. DLSS5 runs on
+    // DLSS's motion vectors and depth, so DLSS off turns it off too and DLSS5 on turns DLSS on.
     toggle("dlss", [] { return g.s.dlss; }, [](bool on) {
         WriteDlss(g.ini, on);
         Changed();
         CheckNow();
     });
     rs("rs_dlss", [](const Settings& a, const Settings& b) { return a.dlss != b.dlss; });
-    // DLSS 5 itself is live, but the DLSS it turned on starts with the game.
+    // DLSS5 itself is live, but the DLSS it turned on starts with the game.
     rs("rs_nr", [](const Settings& a, const Settings& b) { return b.nr && a.dlss != b.dlss; });
     // One row per kind of view (RefreshDlss), each with the same tiles.
     for (const DlssMode& m : kDlssModes)
@@ -604,7 +595,7 @@ void BindModel(Rml::Context* ctx) {
         const Res r = Compute();
         v = Fmt("%.1f", (g.s.quad ? (double)r.ow * r.oh + (double)r.fw * r.fh : r.full) / 1e6);
     });
-    // --- Rendering: DLSS 5 ([nr], dlaa-plan D7): the options of the tuning panel in the headset (proxy panel.cpp),
+    // --- Rendering: DLSS5 ([nr], dlaa-plan D7): the options of the settings panel's DLSS5 tab (proxy panel.cpp),
     // with its ranges and value formats. All live.
     toggle("nr", [] { return g.s.nr; }, [](bool on) {
         WriteNr(g.ini, on);
@@ -652,7 +643,6 @@ void BindModel(Rml::Context* ctx) {
     c.BindFunc("nr_outer_separate", [](Rml::Variant& v) { v = g.s.nrOuterSeparate; }, [](const Rml::Variant& v) {
         if (v.Get<bool>() != g.s.nrOuterSeparate) Set("nr", "outer_atlas", v.Get<bool>() ? "separate" : "shared");
     });
-    // The DLSS exposure ([dlaa] auto_exposure, exposure) is not in the GUI (decision 2026-11-11): only the ini.
     c.BindFunc("dlss_dll", [](Rml::Variant& v) { v = g.files.dlss; });
     // From the newest log's Detected block: the game's anti-aliasing options at that start.
     auto detected = [](const char* key) -> std::string {
@@ -662,11 +652,6 @@ void BindModel(Rml::Context* ctx) {
     };
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
         v = detected("Game settings").find("temporalantialiasenabled=0") != std::string::npos;
-    });
-    c.BindFunc("game_msaa_on", [detected](Rml::Variant& v) {
-        const std::string s = detected("Game settings");
-        const size_t p = s.find("antialias=");
-        v = p != std::string::npos && p + 10 < s.size() && s[p + 10] != '0';
     });
 
     c.BindFunc("preset", [](Rml::Variant& v) { v = g.s.preset; });
@@ -694,7 +679,7 @@ void BindModel(Rml::Context* ctx) {
         const Rml::String which = args[0].Get<Rml::String>();
         const wchar_t* url = which == "github"    ? L"https://github.com/hypeapps/ams2-qvfr"
                              : which == "youtube" ? L"https://www.youtube.com/@hypevrtv"
-                             // NVIDIA's DLSS 5 model (not part of the mod), for the DLSS 5 warning.
+                             // NVIDIA's DLSS5 model (not part of the mod), for the DLSS5 warning.
                              : which == "dlssnr" ? L"https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16"
                                                  : nullptr;
         if (url) ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
@@ -913,7 +898,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Files files;
     for (int i = 1; i < argc; ++i) {
         if (!wcscmp(argv[i], L"--home") && i + 1 < argc) g.home = argv[++i];
-        else if (!wcscmp(argv[i], L"--tab") && i + 1 < argc) g.page = std::clamp(_wtoi(argv[++i]), 0, 5);
+        else if (!wcscmp(argv[i], L"--tab") && i + 1 < argc) g.page = std::clamp(_wtoi(argv[++i]), 0, kPages - 1);
         else if (!wcscmp(argv[i], L"--ui") && i + 1 < argc) files.uiDir = argv[++i];
         else if (!wcscmp(argv[i], L"--selftest") && i + 1 < argc) {
             // Redirected output (a pipe) is already stdout; a console window needs attaching.
@@ -966,7 +951,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     // The pages share one scrolling #main; each keeps its own position.
     Rml::Element* main = doc->GetElementById("main");
-    float pageScroll[6] = {};
+    float pageScroll[kPages] = {};
     int shownPage = g.page;
     for (bool running = true, onLog = false; running;) {
         running = Backend::ProcessEvents(ctx, nullptr, true);

@@ -105,15 +105,15 @@ FileState CheckFiles(const fs::path& modDir, bool openxrPath, bool dlaa, bool nr
         break;
     case GameDll::Valve:
         add(Status::Error, "x64\\openvr_api.dll",
-            "the original Valve DLL: the mod is OFF (Steam's file verification restores it). Repair turns the mod on");
+            "the original Valve DLL: the mod is off (Steam's file verification restores it). Repair turns the mod on");
         break;
     case GameDll::OpenComposite:
         add(Status::Error, "x64\\openvr_api.dll",
-            "OpenComposite: the mod is OFF. Repair puts the mod in (the DLL is kept in x64\\qvfr\\backup); the mod uses "
-            "its own OpenComposite with path=openxr");
+            "OpenComposite: the mod is off. Repair puts the mod in (the DLL is kept in x64\\qvfr\\backup); the mod uses "
+            "its own OpenComposite with OpenXR");
         break;
     case GameDll::Unknown:
-        add(Status::Error, "x64\\openvr_api.dll", "an unknown DLL: the mod is OFF. Repair puts the mod in (the DLL is kept in x64\\qvfr\\backup)");
+        add(Status::Error, "x64\\openvr_api.dll", "an unknown DLL: the mod is off. Repair puts the mod in (the DLL is kept in x64\\qvfr\\backup)");
         break;
     case GameDll::Missing: add(Status::Error, "x64\\openvr_api.dll", "missing: VR does not start. Repair puts the mod in"); break;
     }
@@ -122,16 +122,16 @@ FileState CheckFiles(const fs::path& modDir, bool openxrPath, bool dlaa, bool nr
 
     const std::string valve = ReadAll(modDir / L"openvr" / L"openvr_api.dll");
     add(valve.empty() ? Status::Error : Md5(valve) == kValveMd5 ? Status::Ok : Status::Warning, "x64\\qvfr\\openvr\\openvr_api.dll",
-        valve.empty() ? "missing: path=openvr cannot start VR"
-        : Md5(valve) == kValveMd5 ? "Valve OpenVR 0.9.12 (path=openvr)"
+        valve.empty() ? "missing: VR does not start with OpenVR, and the mod cannot be turned off here"
+        : Md5(valve) == kValveMd5 ? "Valve OpenVR 0.9.12 (for OpenVR)"
                                   : "not the official Valve 0.9.12 DLL");
     const bool oc = fs::exists(modDir / L"opencomposite" / L"openvr_api.dll", ec);
     add(oc ? Status::Ok : openxrPath ? Status::Error : Status::Info, "x64\\qvfr\\opencomposite\\openvr_api.dll",
-        oc ? "OpenComposite (path=openxr)" : openxrPath ? "missing: path=openxr cannot start VR" : "missing (needed only for path=openxr)");
+        oc ? "OpenComposite (for OpenXR)" : openxrPath ? "missing: VR does not start with OpenXR" : "missing (needed only for OpenXR)");
     const bool manifest = fs::exists(modDir / L"XR_APILAYER_AMS2QVFR_eye_gaze.json", ec);
     add(manifest ? Status::Ok : openxrPath ? Status::Error : Status::Info, "x64\\qvfr\\XR_APILAYER_AMS2QVFR_eye_gaze.json",
-        manifest ? "OpenXR layer manifest (eye tracking on path=openxr)"
-                 : openxrPath ? "missing: no eye tracking on path=openxr" : "missing (needed only for path=openxr)");
+        manifest ? "OpenXR layer manifest (eye tracking with OpenXR)"
+                 : openxrPath ? "missing: no eye tracking with OpenXR" : "missing (needed only for OpenXR)");
     st.dlss = fs::exists(modDir / L"nvngx_dlss.dll", ec);
     add(st.dlss ? Status::Ok : dlaa ? Status::Error : Status::Info, "x64\\qvfr\\nvngx_dlss.dll",
         st.dlss ? "NVIDIA DLSS" : dlaa ? "missing: NVIDIA DLSS cannot start, the game's TAA stays"
@@ -140,9 +140,9 @@ FileState CheckFiles(const fs::path& modDir, bool openxrPath, bool dlaa, bool nr
     st.nrForwarder = fs::exists(modDir / L"nvngx.dll_qvfr_nr.dll", ec);
     if (nr) {
         add(st.nrModel ? Status::Ok : Status::Error, "x64\\qvfr\\nvngx_dlssnr.dll",
-            st.nrModel ? "NVIDIA DLSS 5 model" : "missing: DLSS 5 cannot start (the mod does not include it)");
+            st.nrModel ? "NVIDIA DLSS5 model" : "missing: DLSS5 cannot start (the mod does not include it)");
         add(st.nrForwarder ? Status::Ok : Status::Error, "x64\\qvfr\\nvngx.dll_qvfr_nr.dll",
-            st.nrForwarder ? "DLSS 5 loader of the mod" : "missing: DLSS 5 cannot start");
+            st.nrForwarder ? "DLSS5 loader of the mod" : "missing: DLSS5 cannot start");
     }
     return st;
 }

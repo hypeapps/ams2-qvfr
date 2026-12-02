@@ -51,7 +51,7 @@ $oc = Need (Join-Path $build "qvfr\opencomposite\openvr_api.dll")
 $manifest = Need (Join-Path $build "qvfr\XR_APILAYER_AMS2QVFR_eye_gaze.json")
 $gui = Need (Join-Path $build "qvfr\qvfr_config.exe")
 $spare = Need (Join-Path $build "qvfr\proxy\openvr_api.dll")
-# DLSS 5: the mod's loader for NVIDIA's model (nvngx_dlssnr.dll, which the player downloads; not in the package).
+# DLSS5: the mod's loader for NVIDIA's model (nvngx_dlssnr.dll, which the player downloads; not in the package).
 $nrLoader = Need (Join-Path $build "qvfr\nvngx.dll_qvfr_nr.dll")
 $dlss = Join-Path $build "qvfr\nvngx_dlss.dll"
 if (-not (Test-Path $dlss)) {

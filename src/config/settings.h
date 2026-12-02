@@ -11,6 +11,9 @@
 
 namespace qvfr::config {
 
+// Hotkeys with right Ctrl (VK codes): eye tracking F1, screenshot F4, benchmark F5.
+constexpr int kGazeHotkey = 0x70, kShotHotkey = 0x73, kBenchHotkey = 0x74;
+
 struct Settings {
     hud::Settings fpsHud;
     bool openxrLayer = true;
@@ -27,7 +30,7 @@ struct Settings {
     float smoothen = 0.2f;
     bool followGaze = true;
     float gazeHoldS = 0.6f;
-    int gazeKey = 0x75, gazeMod = 0xA3;
+    int gazeKey = kGazeHotkey, gazeMod = 0xA3;
     bool warningBox = true;
     bool overlay = false;  // [debug] overlay: the gaze and the blend edges drawn in the game
     // [mvr] (docs/mvr.md): NVIDIA Multi-View Rendering of the focus views in outer's passes
@@ -37,12 +40,10 @@ struct Settings {
     bool dlssUpscale = false;        // mode=dlss
     // The share of each axis the game renders, as the proxy uses it: 1 unless mode=dlss (restart).
     float dlssScale = 1.0f, dlssOuterScale = 1.0f, dlssFocusScale = 1.0f;
-    // j, k, l, m (no key: k as the proxy; "default" reads as k, NVIDIA's DLAA default). Live. The outer and focus ones
-    // follow dlssPreset when they have no key.
-    std::string dlssPreset = "k", dlssOuterPreset = "k", dlssFocusPreset = "k";
-    bool dlaaAutoExposure = false;
-    float dlaaExposure = 0.002f;     // fixed DLSS exposure with auto off
-    // [nr] (dlaa-plan D7): DLSS 5 neural rendering on the finished image; runs on DLSS's motion vectors and depth, so
+    // f, j, k, l, m (no key: k as the proxy; "default" reads as k, NVIDIA's DLAA default). Live. Without its key the
+    // outer one is f and the focus one follows dlssPreset.
+    std::string dlssPreset = "k", dlssOuterPreset = "f", dlssFocusPreset = "k";
+    // [nr] (dlaa-plan D7): DLSS5 neural rendering on the finished image; runs on DLSS's motion vectors and depth, so
     // it needs DLSS on. All live. The same options as the tuning panel in the headset (proxy panel.cpp).
     bool nr = false;                 // mode=final (or the older focus)
     float nrIntensity = 1.0f, nrStrength = 1.0f, nrLocalTone = 1.0f, nrLocalStructure = 1.0f;
@@ -55,8 +56,7 @@ struct Settings {
     // Testers
     bool csvAlways = false;
     int benchKey = 0;
-    int overlayKey = 0, freezeKey = 0, outerKey = 0, clonesKey = 0, shotKey = 0, cullKey = 0, sunKey = 0,
-        taaKey = 0, dlaaKey = 0, dlaaExpKey = 0;
+    int shotKey = 0;
 
     bool Custom() const { return givenPeripheral || givenFocusX || givenFocusY || givenFixedX || givenFixedY; }
 };
@@ -69,7 +69,7 @@ struct DlssMode {
     float scale;
 };
 inline constexpr DlssMode kDlssModes[] = {
-    {"DLAA", 1.0f}, {"Quality", 0.67f}, {"Balanced", 0.58f}, {"Performance", 0.5f}, {"Ultra Performance", 0.33f}};
+    {"DLAA", 1.0f}, {"Quality", 0.67f}, {"Balanced", 0.58f}, {"Performance", 0.5f}, {"Ultra performance", 0.33f}};
 // The mode of a render scale, -1 for another scale (typed into the ini).
 int DlssModeIndex(float scale);
 
@@ -80,16 +80,23 @@ enum class DlssView { Focus, Peripheral, Stereo };
 std::string Num(float v);
 void WritePreset(IniFile& ini, int preset);        // preset=<name> and the five preset keys emptied
 void ClearPresetOverrides(IniFile& ini);
-// DLSS on: mode=dlss when the stored scales upscale anything, else mode=dlaa. Off: mode=off and DLSS 5 off, which cannot
+// DLSS on: mode=dlss when the stored scales upscale anything, else mode=dlaa. Off: mode=off and DLSS5 off, which cannot
 // run without it; the scales shown until then stay stored for the next time.
 void WriteDlss(IniFile& ini, bool on);
 // One view's mode. The mode key follows: dlaa when nothing is upscaled any more, else dlss.
 void WriteDlssScale(IniFile& ini, DlssView view, float scale);
 void WriteDlssPreset(IniFile& ini, DlssView view, const std::string& preset);
-// After [quad] mode changed: other scales apply now; dlss becomes dlaa when they upscale nothing.
-void SyncDlssMode(IniFile& ini);
-// DLSS 5 on ([nr] mode=final, and DLSS on when it was off; a DLSS mode already chosen stays) or off ([nr] mode=off).
+// Quad views on or off. Each layout has its own DLSS modes: the one left keeps the modes shown, and the other one's
+// decide between dlss and dlaa.
+void WriteQuad(IniFile& ini, bool on);
+// DLSS5 on ([nr] mode=final, and DLSS on when it was off; a DLSS mode already chosen stays) or off ([nr] mode=off).
 void WriteNr(IniFile& ini, bool on);
+// A hotkey of the Debug card on (`vk`) or off (0). A tester key of the ini on the same key is turned off with it.
+void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk);
+
+// A game started with these settings changes its DLSS modes while it runs: in quad views whenever DLSS is on, with quad
+// views off only when it started with upscaling.
+bool LiveDlssModes(const Settings& start);
 
 // Keys that only take effect at the next game start (the rest work while the game runs, about 1 s after saving).
 struct KeyRef {

@@ -1,7 +1,7 @@
 # Screenshot of the settings GUI (qvfr_config.exe) on one tab, for checking the layout without a person.
 # Run it with a test mod folder (--home), never with the game folder: the agent does not run programs from there.
 # Example: .\tools\gui_screenshot.ps1 -Exe build\bin\Release\qvfr_config.exe -HomeDir <test>\x64\qvfr -Tab 1 -Out shot.png
-# Tabs: 0 Settings, 1 Resolution, 2 Status, 3 Files.
+# Tabs: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Performance overlay, 6 DLSS.
 param([string]$Exe, [string]$HomeDir, [int]$Tab, [string]$Out)
 Add-Type -AssemblyName System.Drawing
 Add-Type @"

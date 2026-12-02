@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include "fps_hud_data.h"
 
@@ -52,7 +53,7 @@ struct Config {
     bool gpuTiming = true;            // GPU timestamps per frame phase (frames.csv, benchmark summary, stats)
     // [benchmark]
     int benchKeyMod = VK_RCONTROL;    // modifier key (VK code, 0 = none)
-    int benchKey = 0;                 // start and abort key (testers: VK_F9; 0 = no hotkey, as for players)
+    int benchKey = 0;                 // start and abort key (testers: VK_F5; 0 = no hotkey, as for players)
     float benchDelayS = 5.0f;         // from key press to recording start (time to settle)
     float benchDurationS = 30.0f;     // recording length
     bool benchFreezePose = true;      // constant head pose for the game while recording
@@ -80,7 +81,7 @@ struct Config {
     bool probeEngine = true;          // probe: hooks in the game engine (eye tasks, builder)
     bool probeD3D = true;             // probe: hooks in the D3D11 immediate context (draw and copy counters)
     int shotKeyMod = VK_RCONTROL;     // quad: shot of the four views (PNG + pixel differences), modifier (0 = none)
-    int shotKey = 0;                  // quad: shot key (testers: VK_F10; 0 = no hotkey)
+    int shotKey = 0;                  // quad: shot key (testers: VK_F4; 0 = no hotkey)
     float shotAutoS = 0.0f;           // quad: > 0 = one shot this many seconds after the first frame with focus groups
     bool shotFull = false;            // quad: shot PNGs at full resolution (else half)
     float shotBenchS = 0.0f;          // quad: > 0 = a shot every this many seconds of each benchmark recording
@@ -120,15 +121,17 @@ struct Config {
     int outerKeyMod = VK_RCONTROL;    // quad <-> outer only: the focus groups do not run, SteamVR gets outer alone
     int outerKey = 0;                 // testers: VK_F11
     int gazeKeyMod = VK_RCONTROL;     // focus window: follow the gaze (DFR) <-> fixed (FFR)
-    int gazeKey = VK_F6;
+    int gazeKey = VK_F1;
     // Clones of the engine's eye-size targets (M7.3, M7.4): 1 = on at start; the hotkey switches.
     bool clones = true;
     int clonesKeyMod = VK_RCONTROL;
-    int clonesKey = 0;                // testers: VK_F5
+    int clonesKey = 0;                // testers: VK_F10
     // Focus culling (M9.3): the focus groups draw a scene set culled for the focus window; the hotkey switches.
     bool focusCull = true;
     int cullKeyMod = VK_RCONTROL;
-    int cullKey = 0;                  // testers: VK_F4
+    int cullKey = 0;                  // testers: VK_F9
+    // The game's sampler descriptions in the log (samplers.h). [debug] sampler_log; a change needs a restart.
+    bool samplerLog = true;
     // Crepuscular rays and lens flares of the focus views taken from outer (sun_fx.h); the hotkey switches.
     bool sunEffects = true;
     int sunKeyMod = VK_RCONTROL;
@@ -270,6 +273,12 @@ struct Config {
     // outer R draws focus R into slice 2, and focus's clones of them are slices 1 (focus L) and 2 (focus R) of the
     // array itself (no copy out of the corner).
     bool mvrMsSlices = true;
+    // Restart only (mvr_pass.h): the live forward pass draws into targets of another size (the 1/2 size particles) with
+    // two views when their focus clones allow it.
+    bool mvrForwardOther = true;
+    // Restart only (mvr_pass.h): a focus group takes outer's G-buffer only in frames whose forward also comes from
+    // outer.
+    bool mvrGbufferWithForward = true;
     // Restart only (docs/mvr.md B20 K5b, mvr_pass.h): in the corner layout without DLSS SR (focus at the game's size) the
     // G-buffer pass's colors become three-slice arrays whose slices 1 and 2 are focus L's and focus R's clones of them
     // (no extract copy), and the pass's other copies get three slices (outer R draws view 1 into slice 2).
@@ -300,30 +309,29 @@ struct Config {
     bool dlaa = false;                // mode=dlaa or dlss (a change needs a restart)
     // mode=dlss (dlaa-plan S1 in stereo, S2 in quad views): the scene renders at a render scale of each view's size into
     // the clones (sr.h, clones.h scene sets) and DLSS Super Resolution scales it to the view's size at the TAA resolve.
-    // Quad views: outer_render_scale and focus_render_scale, each render_scale when absent. mode needs a restart; the
-    // scales are live in a game started with mode=dlss (mode=dlaa then means 1, the SR passes stay).
+    // Quad views: outer_render_scale and focus_render_scale, each render_scale when absent. With mode=dlaa every scale is
+    // 1. Where the scales are live (livecfg::RenderScalesLive) so is the choice between dlaa and dlss, and the SR passes
+    // stay once on. dlaaSr is how the game started.
     bool dlaaSr = false;
     float dlaaRenderScale = 0.67f;
     float dlaaOuterRenderScale = 0.67f;
     float dlaaFocusRenderScale = 0.67f;
     int dlaaPreset = 0;               // DLSS render preset hint for DLAA: 0 = DLSS default, 10 = J, 11 = K, ...
-    int dlaaOuterPreset = 0;          // quad views: outer_preset and focus_preset, each preset when absent (live)
+    int dlaaOuterPreset = 6;          // quad views: outer_preset (F when absent) and focus_preset (preset when absent), live
     int dlaaFocusPreset = 0;
     float dlaaJitterScaleX = 0.5f;    // DLSS jitter in pixels = the engine's projection offset * scale
     float dlaaJitterScaleY = -0.5f;
     bool dlaaMvJittered = false;      // the engine's motion vectors include the jitter
-    // DLSS exposure: auto dims the lights (dlaa-plan D4, tests 3-5); a fixed 0.002 keeps them (the game's TAA also
-    // scales its color by 0.002).
-    bool dlaaAutoExposure = false;    // DLSS auto exposure (0 = dlaaExposure)
-    float dlaaExposure = 0.002f;      // with auto exposure off: fixed DLSS exposure (0 = DLSS default 1)
-    float dlaaExposureScale = 1.0f;   // DLSS exposure scale (multiplies the auto or fixed exposure)
+    int dlaaJitter = 2;               // jitter sequence while DLSS runs (jitter_seq.h): 0 game, 1 full 8, 2 NVIDIA's phases
+    // Texture mip bias while DLSS runs (samplers.h), live: log2(view's render scale) - 1 + offset over the game's.
+    bool dlaaMipBias = true;
+    float dlaaMipBiasOffset = 0.0f;
+    float dlaaExposureScale = 1.0f;   // scale of DLSS's auto exposure (below 1 keeps more of the lights' brightness)
     float dlaaBiasMask = 0.0f;        // DLSS bias-current-color mask value on the displays (stencil 0x88; 0 = no mask;
                                       // diagnostic: DLSS 310.9 preset K ignores it)
     bool dlaaSkipLocks = true;        // skip the engine's TAA locks pass while DLAA replaces the resolve
     int dlaaKeyMod = VK_RCONTROL;     // DLAA <-> the game's TAA (A/B comparison)
-    int dlaaKey = 0;                  // testers: VK_F1 (F4 is focus culling in quad mode)
-    int dlaaExpKeyMod = VK_RCONTROL;  // DLSS exposure steps (testers, dlaa.cpp kExpSteps)
-    int dlaaExpKey = 0;               // testers: VK_F12
+    int dlaaKey = 0;                  // testers: VK_F6
     // Pixels DLSS must not keep in its history (it smears changing digits, dlaa-plan D4 tests 2-7): 0 nothing, 1 displays
     // and mirrors (stencil 0x88xx), 2 also the rest of the player's car (0x80xx). They take the current frame alone in
     // the displays pass after DLSS (dlaa.cpp DisplaysNow); with DLAA and display_pass=0 the game's TAA instead.
@@ -337,6 +345,14 @@ struct Config {
     // [dlaa] display_pass_min_scale (live): the displays pass only in views rendered at least at this fraction of their
     // size (DLSS SR); below it DLSS keeps the displays. 0.67 = from Quality up; 1 = only with DLAA; 0 = always.
     float dlaaDisplayPassMinScale = 0.67f;
+    // [dlaa] display_pass_edge (live, not in the default ini): render pixels at the outline of a display or mirror that
+    // keep DLSS's result in the displays pass, with a one-pixel blend into the current frame inside. The current frame
+    // has no anti-aliasing, so a hard switch at the stencil outline shows stair steps. 0 = the hard switch; 0..2.
+    int dlaaDisplayEdge = 1;
+    // [dlaa] windscreen_depth (live, not in the default ini; quad mode, also with the game's TAA): the windscreen glass
+    // tests a copy of the scene's depth made farther within this radius in render pixels (windscreen.h); 0 = the game's
+    // depth; 0..3.
+    int windscreenDepth = 1;
     // [nr] (prototype NR-P1, dlaa-plan D7; not in the default ini): 0 off, 1 focus = after DLAA the focus views go
     // through the NR bridge (nr.h; step 1: passthrough without a model); 2 final = the finished focus images at the
     // composition (motion vectors and depth from DLAA). Live, like its hotkey.
@@ -372,7 +388,7 @@ struct Config {
     // looks as without the outer (the model judges the light of its whole input), for about 1 ms more; shared (default)
     // puts them with the focus images.
     bool nrOuterSeparate = false;
-    // Into the model: DLAA's HDR color * input_scale (0.002 = DLAA's exposure), tonemap 0 none, 1 Reinhard,
+    // Into the model: DLAA's HDR color * input_scale (0.002 = the scale the game's TAA gives its color), tonemap 0 none, 1 Reinhard,
     // 2 Reinhard and 2.2 gamma (a display-like image); undone after the model.
     float nrInputScale = 0.002f;
     int nrTonemap = 2;
@@ -385,11 +401,11 @@ struct Config {
     // Fixed for the session: 0 auto (the driver's NGX core, then the model directly), 1 core, 2 model directly.
     int nrNgx = 0;
     unsigned long long nrAppId = 0x24480451ull;  // NGX application id (nr-bridge's default)
-    // [panel] the tuning panel in the headset (dlaa-plan D7.P): hotkey (modifier + key, VK codes) and its place in the
+    // [panel] the settings panel in the headset: hotkey (modifier + key, VK codes) and its place in the
     // seated space: width, distance ahead of and drop below the seated origin, tilt towards the eyes (degrees).
     int panelKeyMod = VK_RCONTROL;
     int panelKey = VK_F2;
-    float panelWidthM = 0.50f;  // the rows and the measured values right of them
+    float panelWidthM = 0.57f;  // the tabs, the rows and the values right of them
     float panelDistanceM = 0.55f;
     float panelDownM = 0.12f;
     float panelTiltDeg = 15.0f;
@@ -398,13 +414,21 @@ struct Config {
 };
 
 const Config& Cfg();
+// The settings panel (panel.cpp): the live settings as qvfr.ini has them (without the panel's session values), and a
+// change of the live settings, which the modules take as from a live reload. Render thread.
+const Config& IniCfg();
+void EditCfg(const std::function<void(Config&)>& edit);
 void LoadConfig();                    // creates a default qvfr.ini if it does not exist
 // Render thread, every frame: at most once a second checks the ini date; a changed file updates the live settings
 // (listed at the end of the default ini) and logs the ones that need a restart. True when it reloaded. now: check at
-// once (the tuning panel after it saved).
+// once (the settings panel after it saved).
 bool ReloadConfig(bool now = false);
 // Render thread, every frame after ReloadConfig: the test hotkey ([debug] test_key) steps the test scenario.
 void TestScenarioFrame();
+// The current test scenario's step and its quad switches ("name=value,..." with the names of the [benchmark] sequence
+// switches; "" none). quad.cpp sets them at the next frame and puts the previous values back when the step changes.
+int TestScenarioStep();
+const char* TestScenarioSwitches();
 
 fs::path ModuleDir();                 // folder of the proxy DLL (the game's x64\)
 fs::path BaseDir();                   // %QVFR_HOME% (tests) or x64\qvfr; %TEMP%\ams2-qvfr when x64\qvfr is not writable

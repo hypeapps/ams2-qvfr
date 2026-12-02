@@ -85,7 +85,7 @@ constexpr int kStepCount = (int)(sizeof(kSteps) / sizeof(kSteps[0]));
 std::atomic<int> g_step{0};
 bool g_testKeyDown = false;
 
-// Switched on in the tuning panel while the ini has NR off: the final image for this session.
+// Switched on in the settings panel while the ini has NR off: the final image for this session.
 std::atomic<bool> g_session{false};
 int BaseMode() { return g_session.load() ? 2 : Cfg().nrMode; }
 

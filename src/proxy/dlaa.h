@@ -22,7 +22,7 @@ void OnFrameStart();  // WaitGetPoses entry (render thread): hotkey, live settin
 // Quad eye groups (render thread): 0 outer L, 1 outer R, 2 focus L, 3 focus R; each gets its own DLSS history.
 void BeginGroup(int group);
 void EndGroup();
-// Quad frame start: true in a shot frame (right Ctrl + F10); each view's TAA resolve is then measured once (log).
+// Quad frame start: true in a shot frame ([quad] shot_key); each view's TAA resolve is then measured once (log).
 void SetShotFrame(bool shot);
 // DLAA's frame counter (advanced in OnFrameStart; mvr_motion keys outer's copies by it).
 uint64_t Frame();
@@ -33,6 +33,10 @@ bool FrameJitter(float out[2]);
 void TraceJitter(int calls);
 // DLSS SR (sr.h, [dlaa] mode=dlss in stereo): DLSS can run now, so the scene may render at the render size.
 bool SrWanted();
+// Render thread: DLSS computed the views in the last frames (so a scene at the render size would be scaled up).
+bool EvaluatesNow();
+// Render thread, frame start, quad views in a game started with mode=dlaa: DLSS SR is on from now on, at these scales.
+void TurnSrOn(float focus, float outer);
 // Render thread: DLSS SR's render sizes changed while the game runs: the histories start over, the state names the scales
 // (focus's, or the eye's in stereo, and outer's).
 void OnSrScalesChanged(float focus, float outer);
@@ -44,6 +48,10 @@ void SetPresetSwitch(int which, int preset);
 // frame start.
 int GetGameTaaSwitch();
 void SetGameTaaSwitch(int on);
+// Benchmark sequence switch dlss_jitter: the jitter sequence while DLSS runs (jitter_seq.h: 0 the game's, 1 full range
+// with the game's 8 phases, 2 full range with NVIDIA's phase count); -1 = [dlaa] jitter. Latched per engine frame.
+int GetJitterSwitch();
+void SetJitterSwitch(int mode);
 // DLSS replaces the game's TAA in this frame (setting, hotkey, no failure); its evaluation stores outer's motion
 // vectors for focus (mvr_motion.h StoreOuter), so without it focus's velocity pass gets none from outer.
 bool DlssNow();

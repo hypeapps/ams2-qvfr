@@ -59,7 +59,9 @@ void EndGroup(ID3D11DeviceContext* imm);             // eye group CEndEye, after
 // view size, the post set's clone or the original, at the TAA draw). From SceneEnd to the group's end the group runs in
 // its kind's post set (Outer or Focus) when that has clones, else with the originals.
 void SetStereoSr(bool on);                    // before the first frame (stereo: no focus groups)
-void SetSr(bool on);                          // quad views, before the first frame
+// Quad views, render thread. While the game runs (before SetSceneSizes and OnFrameStart of that frame) turning it on
+// watches the groups again from scratch: which textures belong to the scene phase is only noted with SR.
+void SetSr(bool on);
 // The scene sets' sizes (0 = no scene set for that kind): BeginGroup(kind) puts the kind's scene set in. Render thread,
 // before OnFrameStart; with clones ready a change makes them again at that frame start, without learning.
 void SetSceneSizes(uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t focusH);
@@ -193,6 +195,12 @@ void SetMapCache(int mode);
 int GetMapCache();
 uint64_t MapMismatches();  // mode 3's mismatches, so far
 uint64_t MapChecked();     // mode 3's hits checked through the lock, so far
+// Focus's live track map (the targets only a focus group's CLiveTrackRender writes) in clones at the game's size, not
+// focus's: the map is read by screen UV. A change makes the clones again at the next frame start.
+void SetLiveTrackFull(bool on);
+bool GetLiveTrackFull();
+// A focus group's CLiveTrackRender starts (true) or ends: its writes are noted as the map's.
+void LiveTrackTask(bool running);
 // O1: PSSetShaderResources calls on the immediate context that reach slot kPsWatchSlot or above (any caller, the
 // proxy's own too), counted: mvr_pass binds its t21..t26 (mvrps::kTexBase) again only when they may have changed.
 constexpr UINT kPsWatchSlot = 21;

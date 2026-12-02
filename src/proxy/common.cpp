@@ -2,6 +2,7 @@
 
 #include "presets.h"
 #include "fps_hud.h"
+#include "live_cfg.h"
 
 #include <algorithm>
 #include <chrono>
@@ -289,9 +290,11 @@ Config ReadConfig(const fs::path& ini) {
     c.fpsHud.enabled = IniInt(ini, L"fps_hud", L"enabled", 0) != 0;
     c.fpsHud.details = IniInt(ini, L"fps_hud", L"details", 1) != 0;
     c.fpsHud.hotkey = IniInt(ini, L"fps_hud", L"hotkey", 1) != 0;
+    c.fpsHud.modifier = IniInt(ini, L"fps_hud", L"modifier", c.fpsHud.modifier);
+    c.fpsHud.key = IniInt(ini, L"fps_hud", L"key", c.fpsHud.key);
     c.fpsHud.scale = IniFloat(ini, L"fps_hud", L"scale", 1);
-    c.fpsHud.xDegrees = IniFloat(ini, L"fps_hud", L"horizontal", -18);
-    c.fpsHud.yDegrees = IniFloat(ini, L"fps_hud", L"vertical", 12);
+    c.fpsHud.position = hud::PositionOf(IniString(ini, L"fps_hud", L"position", L"bottom").c_str());
+    c.fpsHud.gazeFade = IniInt(ini, L"fps_hud", L"gaze_fade", 0) != 0;
     c.fpsHud = hud::Sanitize(c.fpsHud);
     c.wrap = IniInt(ini, L"proxy", L"wrap", 1) != 0;
     c.firstCalls = IniInt(ini, L"log", L"first_calls", c.firstCalls);
@@ -439,6 +442,8 @@ Config ReadConfig(const fs::path& ini) {
     if (c.srProbeKey || !c.srCbFix || c.srCbFixKey)
         Log("Settings: [debug] sr_probe_modifier=0x%X sr_probe_key=0x%X sr_cb_fix=%d sr_cb_fix_key=0x%X", c.srProbeKeyMod,
             c.srProbeKey, c.srCbFix, c.srCbFixKey);
+    c.samplerLog = IniInt(ini, L"debug", L"sampler_log", 1) != 0;
+    if (!c.samplerLog) Log("Settings: [debug] sampler_log=0");
     c.mvrShotCompare = IniInt(ini, L"debug", L"mvr_shot_compare", 0) != 0;
     c.mvrForwardTest = IniInt(ini, L"debug", L"mvr_forward_test", 0) != 0;
     c.mvrForward = IniInt(ini, L"debug", L"mvr_forward", 1) != 0;
@@ -463,6 +468,8 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrMsColorSkip = IniInt(ini, L"debug", L"mvr_ms_color_skip", 1) != 0;
     c.mvrMsColorSkipKey = IniInt(ini, L"debug", L"mvr_ms_color_skip_key", c.mvrMsColorSkipKey);
     c.mvrMsSlices = IniInt(ini, L"debug", L"mvr_ms_slices", 1) != 0;
+    c.mvrForwardOther = IniInt(ini, L"debug", L"mvr_forward_other", 1) != 0;
+    c.mvrGbufferWithForward = IniInt(ini, L"debug", L"mvr_gbuffer_with_forward", 1) != 0;
     c.mvrGbufferSlices = IniInt(ini, L"debug", L"mvr_gbuffer_slices", 1) != 0;
     c.mvrPsDump = IniInt(ini, L"debug", L"mvr_ps_dump", 0) != 0;
     c.mvrLiveTrackSkip = IniInt(ini, L"debug", L"mvr_livetrack_skip", 1) != 0;
@@ -483,7 +490,7 @@ Config ReadConfig(const fs::path& ini) {
             "mvr_forward=%d mvr_forward_key=0x%X mvr_forward_depth=%d mvr_forward_depth_key=0x%X mvr_velocity=%d "
             "mvr_velocity_key=0x%X mvr_velocity_skip=%d mvr_velocity_skip_key=0x%X mvr_gbuffer_ps=%d "
             "mvr_gbuffer_ps_key=0x%X mvr_direct_extract=%d mvr_direct_extract_key=0x%X mvr_native_targets=%d "
-            "mvr_native_key=0x%X mvr_ms_color_skip=%d mvr_ms_color_skip_key=0x%X mvr_ms_slices=%d "
+            "mvr_native_key=0x%X mvr_ms_color_skip=%d mvr_ms_color_skip_key=0x%X mvr_ms_slices=%d mvr_forward_other=%d mvr_gbuffer_with_forward=%d "
             "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
             c.overlay, c.overlayKeyMod, c.overlayKey, c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey,
             c.gazeKeyMod, c.gazeKey, c.clones, c.clonesKeyMod, c.clonesKey, c.clonesViewportFix, c.clonesBindFix,
@@ -494,7 +501,7 @@ Config ReadConfig(const fs::path& ini) {
             c.mvrForwardKey, c.mvrForwardDepth, c.mvrForwardDepthKey, c.mvrVelocity, c.mvrVelocityKey,
             c.mvrVelocitySkip, c.mvrVelocitySkipKey, c.mvrGbufferPs, c.mvrGbufferPsKey, c.mvrDirectExtract,
             c.mvrDirectExtractKey, c.mvrNativeTargets, c.mvrNativeKey, c.mvrMsColorSkip, c.mvrMsColorSkipKey, c.mvrMsSlices,
-            c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
+            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
     const std::string dlaa = IniString(ini, L"dlaa", L"mode", L"off");
     c.dlaa = dlaa == "dlaa" || dlaa == "dlss";
     c.dlaaSr = dlaa == "dlss";
@@ -505,9 +512,10 @@ Config ReadConfig(const fs::path& ini) {
         std::clamp(IniFloat(ini, L"dlaa", L"outer_render_scale", c.dlaaRenderScale), 0.33f, 1.0f);
     c.dlaaFocusRenderScale =
         std::clamp(IniFloat(ini, L"dlaa", L"focus_render_scale", c.dlaaRenderScale), 0.33f, 1.0f);
-    // K: NVIDIA's DLAA default and far cheaper than M in quad views (benchmark 2026-11-18: 9.7 against 17.1 ms of GPU
-    // time per frame). M has the least ghosting on thin parts but takes no fixed exposure (DLSS Programming Guide 3.9:
-    // only J and K do).
+    if (c.dlaa && !c.dlaaSr) c.dlaaRenderScale = c.dlaaOuterRenderScale = c.dlaaFocusRenderScale = 1.0f;  // DLAA
+    // K: NVIDIA's DLAA default and far cheaper than M in quad views (benchmark: 9.7 against 17.1 ms of GPU time per
+    // frame). F is outer's default: about half of K's evaluation time.
+    constexpr int kOuterDefaultPreset = 6;  // F
     const auto presetValue = [](const char* key, const std::string& v, int fallback) {
         if (v == "default") return 0;
         if (v.size() == 1 && v[0] >= 'a' && v[0] <= 'o') return v[0] - 'a' + 1;  // NVSDK_NGX_DLSS_Hint_Render_Preset: A = 1 ... K = 11
@@ -516,41 +524,43 @@ Config ReadConfig(const fs::path& ini) {
     };
     const std::string preset = IniString(ini, L"dlaa", L"preset", L"k");
     c.dlaaPreset = presetValue("preset", preset, c.dlaaPreset);
-    // Quad views: each kind of view can have its own model; an absent or empty key follows preset.
+    // Quad views: each kind of view can have its own model; an absent or empty key gives F for outer and follows preset
+    // for focus.
     const std::string outerPreset = IniString(ini, L"dlaa", L"outer_preset", L"");
     const std::string focusPreset = IniString(ini, L"dlaa", L"focus_preset", L"");
-    c.dlaaOuterPreset = outerPreset.empty() ? c.dlaaPreset : presetValue("outer_preset", outerPreset, c.dlaaPreset);
+    c.dlaaOuterPreset = outerPreset.empty() ? kOuterDefaultPreset : presetValue("outer_preset", outerPreset, kOuterDefaultPreset);
     c.dlaaFocusPreset = focusPreset.empty() ? c.dlaaPreset : presetValue("focus_preset", focusPreset, c.dlaaPreset);
     c.dlaaJitterScaleX = IniFloat(ini, L"dlaa", L"jitter_scale_x", c.dlaaJitterScaleX);
     c.dlaaJitterScaleY = IniFloat(ini, L"dlaa", L"jitter_scale_y", c.dlaaJitterScaleY);
     c.dlaaMvJittered = IniInt(ini, L"dlaa", L"mv_jittered", 0) != 0;
-    c.dlaaAutoExposure = IniInt(ini, L"dlaa", L"auto_exposure", c.dlaaAutoExposure ? 1 : 0) != 0;
+    c.dlaaJitter = std::clamp(IniInt(ini, L"dlaa", L"jitter", c.dlaaJitter), 0, 2);
+    c.dlaaMipBias = IniInt(ini, L"dlaa", L"mip_bias", 1) != 0;
+    c.dlaaMipBiasOffset = std::clamp(IniFloat(ini, L"dlaa", L"mip_bias_offset", 0.0f), -1.0f, 1.0f);
     c.dlaaSkipLocks = IniInt(ini, L"dlaa", L"skip_locks", 1) != 0;
-    c.dlaaExposure = IniFloat(ini, L"dlaa", L"exposure", c.dlaaExposure);
     c.dlaaExposureScale = IniFloat(ini, L"dlaa", L"exposure_scale", c.dlaaExposureScale);
     if (c.dlaaExposureScale <= 0) c.dlaaExposureScale = 1.0f;
     c.dlaaBiasMask = std::clamp(IniFloat(ini, L"dlaa", L"bias_mask", c.dlaaBiasMask), 0.0f, 1.0f);
     c.dlaaKeyMod = IniInt(ini, L"dlaa", L"modifier", c.dlaaKeyMod);
     c.dlaaKey = IniInt(ini, L"dlaa", L"key", c.dlaaKey);
-    c.dlaaExpKeyMod = IniInt(ini, L"dlaa", L"exposure_modifier", c.dlaaExpKeyMod);
-    c.dlaaExpKey = IniInt(ini, L"dlaa", L"exposure_key", c.dlaaExpKey);
     c.dlaaCockpitTaa = std::clamp(IniInt(ini, L"dlaa", L"cockpit_taa", c.dlaaCockpitTaa), 0, 2);
     c.dlaaDisplayPass = IniInt(ini, L"dlaa", L"display_pass", c.dlaaDisplayPass ? 1 : 0) != 0;
     c.dlaaOuterDisplayPass = IniInt(ini, L"dlaa", L"outer_display_pass", c.dlaaOuterDisplayPass ? 1 : 0) != 0;
     c.dlaaDisplayPassMinScale =
         std::clamp(IniFloat(ini, L"dlaa", L"display_pass_min_scale", c.dlaaDisplayPassMinScale), 0.0f, 1.0f);
+    c.dlaaDisplayEdge = std::clamp(IniInt(ini, L"dlaa", L"display_pass_edge", c.dlaaDisplayEdge), 0, 2);
+    c.windscreenDepth = std::clamp(IniInt(ini, L"dlaa", L"windscreen_depth", c.windscreenDepth), 0, 3);
+    Log("Settings: [dlaa] windscreen_depth=%d", c.windscreenDepth);
     if (c.dlaa)
         Log("Settings: [dlaa] mode=%s render_scale=%.3f outer_render_scale=%.3f focus_render_scale=%.3f preset=%s "
-            "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d "
-            "auto_exposure=%d exposure=%.4f exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X "
-            "exposure_key=0x%X cockpit_taa=%d display_pass=%d outer_display_pass=%d display_pass_min_scale=%.2f",
+            "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d jitter=%d "
+            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X cockpit_taa=%d display_pass=%d "
+            "outer_display_pass=%d display_pass_min_scale=%.2f display_pass_edge=%d mip_bias=%d mip_bias_offset=%.3f",
             c.dlaaSr ? "dlss" : "dlaa", c.dlaaRenderScale, c.dlaaOuterRenderScale, c.dlaaFocusRenderScale,
-            preset.c_str(), outerPreset.empty() ? preset.c_str() : outerPreset.c_str(),
+            preset.c_str(), outerPreset.empty() ? "f" : outerPreset.c_str(),
             focusPreset.empty() ? preset.c_str() : focusPreset.c_str(), c.dlaaJitterScaleX, c.dlaaJitterScaleY,
-            c.dlaaMvJittered, c.dlaaAutoExposure,
-            c.dlaaExposure, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod, c.dlaaKey,
-            c.dlaaExpKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
-            c.dlaaDisplayPassMinScale);
+            c.dlaaMvJittered, c.dlaaJitter, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod,
+            c.dlaaKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
+            c.dlaaDisplayPassMinScale, c.dlaaDisplayEdge, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
     const std::string nr = IniString(ini, L"nr", L"mode", L"off");
     c.nrMode = nr == "focus" ? 1 : nr == "final" ? 2 : 0;
     if (nr != "off" && nr != "focus" && nr != "final") Log("Settings: unknown [nr] mode=\"%s\", using off", nr.c_str());
@@ -635,9 +645,15 @@ bool g_testKeyDown = false;
 struct TestScenario {
     const char* name;
     void (*apply)(Config&);
+    const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
 const TestScenario kTestScenarios[] = {
     {"as in the ini", [](Config&) {}},
+    // DLSS modes picked while the game runs, in quad views in a game started with DLAA (the first one turns SR on).
+    {"periphery Performance", [](Config&) {}, "dlss_scale_outer=50"},
+    {"periphery Performance, focus Quality", [](Config&) {}, "dlss_scale_outer=50,dlss_scale_focus=67"},
+    {"periphery Ultra performance, focus DLAA", [](Config&) {}, "dlss_scale_outer=33,dlss_scale_focus=100"},
+    {"DLAA in both views", [](Config&) {}, "dlss_scale_outer=100,dlss_scale_focus=100"},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
@@ -650,6 +666,13 @@ void NoteIniTime() {
 }
 
 }  // namespace
+
+const Config& IniCfg() { return g_iniCfg; }
+
+void EditCfg(const std::function<void(Config&)>& edit) {
+    edit(g_cfg);
+    hud::Configure(g_cfg.fpsHud);
+}
 
 void LoadConfig() {
     std::error_code ec;
@@ -716,17 +739,17 @@ bool ReloadConfig(bool force) {
              n.fixedSectionX != c.fixedSectionX || n.fixedSectionY != c.fixedSectionY,
          "[quad] *_section");
     need(n.probeFrames != c.probeFrames || n.probeEngine != c.probeEngine || n.probeD3D != c.probeD3D, "[quad] probe_*");
-    // A game started with mode=dlss has DLSS SR's hooks: its render scales are live (quad.cpp, sr.cpp), and mode=dlaa
-    // there is a scale of 1. A game started without them needs a restart for SR.
-    need(n.dlaa != c.dlaa || (n.dlaaSr && !c.dlaaSr), "[dlaa] mode");
-    if (!c.dlaaSr) {
+    // Where the render scales are live, mode=dlaa is a scale of 1 (ReadConfig). dlaaSr stays as the game started.
+    const bool liveScales = livecfg::RenderScalesLive(c);
+    need(n.dlaa != c.dlaa || (n.dlaaSr && !c.dlaaSr && !liveScales), "[dlaa] mode");
+    if (!liveScales) {
         need(n.dlaaRenderScale != c.dlaaRenderScale || n.dlaaOuterRenderScale != c.dlaaOuterRenderScale ||
                  n.dlaaFocusRenderScale != c.dlaaFocusRenderScale,
              "[dlaa] *render_scale");
     } else if (n.dlaa) {
-        c.dlaaRenderScale = n.dlaaSr ? n.dlaaRenderScale : 1.0f;
-        c.dlaaOuterRenderScale = n.dlaaSr ? n.dlaaOuterRenderScale : 1.0f;
-        c.dlaaFocusRenderScale = n.dlaaSr ? n.dlaaFocusRenderScale : 1.0f;
+        c.dlaaRenderScale = n.dlaaRenderScale;
+        c.dlaaOuterRenderScale = n.dlaaOuterRenderScale;
+        c.dlaaFocusRenderScale = n.dlaaFocusRenderScale;
     }
     need(n.mvr != c.mvr, "[mvr] mode");
     need(n.mvrVsPatch != c.mvrVsPatch, "[debug] mvr_vs_patch");
@@ -740,19 +763,20 @@ bool ReloadConfig(bool force) {
     c.dlaaJitterScaleX = n.dlaaJitterScaleX;
     c.dlaaJitterScaleY = n.dlaaJitterScaleY;
     c.dlaaMvJittered = n.dlaaMvJittered;
-    c.dlaaAutoExposure = n.dlaaAutoExposure;
+    c.dlaaJitter = n.dlaaJitter;
+    c.dlaaMipBias = n.dlaaMipBias;
+    c.dlaaMipBiasOffset = n.dlaaMipBiasOffset;
     c.dlaaSkipLocks = n.dlaaSkipLocks;
-    c.dlaaExposure = n.dlaaExposure;
     c.dlaaBiasMask = n.dlaaBiasMask;
     c.dlaaKeyMod = n.dlaaKeyMod;
     c.dlaaKey = n.dlaaKey;
-    c.dlaaExpKeyMod = n.dlaaExpKeyMod;
-    c.dlaaExpKey = n.dlaaExpKey;
     c.dlaaExposureScale = n.dlaaExposureScale;
     c.dlaaCockpitTaa = n.dlaaCockpitTaa;
     c.dlaaDisplayPass = n.dlaaDisplayPass;
     c.dlaaOuterDisplayPass = n.dlaaOuterDisplayPass;
     c.dlaaDisplayPassMinScale = n.dlaaDisplayPassMinScale;
+    c.dlaaDisplayEdge = n.dlaaDisplayEdge;
+    c.windscreenDepth = n.windscreenDepth;
     c.nrMode = n.nrMode;
     c.nrKeyMod = n.nrKeyMod;
     c.nrKey = n.nrKey;
@@ -904,6 +928,10 @@ bool ReloadConfig(bool force) {
         c.cullKeyMod, c.cullKey, c.sunKeyMod, c.sunKey, c.taaViewsKeyMod, c.taaViewsKey, c.mvrKeyMod, c.mvrKey,
         restart.empty() ? "" : "; CHANGED BUT NEEDS A GAME RESTART: ", restart.c_str());
     g_iniCfg = c;
+    // The game keeps what it started with; the panel turns these off and on over it and compares with the file.
+    g_iniCfg.dlaa = n.dlaa;
+    g_iniCfg.mvr = n.mvr;
+    if (livecfg::Apply(c)) hud::Configure(c.fpsHud);  // the settings panel's values not saved yet stay
     if (g_testStep) {
         kTestScenarios[g_testStep].apply(c);
         Log("Test scenario %d of %d stays over the reloaded ini: %s", g_testStep, kTestScenarioCount - 1,
@@ -911,6 +939,9 @@ bool ReloadConfig(bool force) {
     }
     return true;
 }
+
+int TestScenarioStep() { return g_testStep; }
+const char* TestScenarioSwitches() { return kTestScenarios[g_testStep].switches; }
 
 void TestScenarioFrame() {
     const Config& c = g_cfg;
