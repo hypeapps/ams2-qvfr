@@ -643,7 +643,7 @@ struct Pass {
     // B9d: the live forward pass (every frame, either eye): its corners go into focus's clones at the end.
     bool live = false;
     // Outer's CLiveTrackRender with MVR (mvr_livetrack_mvr): a forward-like pass whose view 1 draws focus's live track
-    // map; at the end the corners of slice 1 go into focus's view-size clones (LtEnd).
+    // map; at the end slice 1 (view 1's part of it) goes into focus's map (LtEnd).
     bool lt = false;
     // B9d run 5: the live track map of outer read in the focus window into a focus-size texture for view 1 (once per
     // forward pass, at the first draw whose PS reads it).
@@ -2911,9 +2911,9 @@ ComPtr<ID3D11Resource> MainOf(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11
 }
 
 // Outer's CLiveTrackRender with MVR: why it cannot start on its first target `md` (null: it can). View 1 draws focus's
-// map at focus's view size in the corner of slice 1, so outer's map must be at least that large: with DLSS SR (outer's
-// map at its render size) or outer in its own clones the early run draws focus's map, as a stretched window of outer's
-// map gives blocks on the track.
+// map at its size (LtViewSize) in slice 1, so outer's map must be at least that large: with DLSS SR (outer's map at its
+// render size) or outer in its own clones the early run draws focus's map, as a stretched window of outer's map gives
+// blocks on the track.
 const char* LtStartWhy(const D3D11_TEXTURE2D_DESC& md, bool ok, const Win& win) {
     if (!ok) return "no 2D target in outer's live track pass";
     if (SrScene()) return "DLSS SR (outer's map at its render size)";
@@ -2923,6 +2923,17 @@ const char* LtStartWhy(const D3D11_TEXTURE2D_DESC& md, bool ok, const Win& win) 
     if (!g_sz.fw || !g_sz.fh) return "no focus view size";
     if (g_sz.fw > md.Width || g_sz.fh > md.Height) return "focus's view larger than outer's map";
     return nullptr;
+}
+
+// The size view 1 draws focus's map at: outer's map's (the whole slice 1) when focus's clone of `main` is that large
+// (focus's map at the game's size, clones::SetLiveTrackFull, or focus at the game's size), else focus's view size in
+// the corner of slice 1.
+void LtViewSize(ID3D11Resource* main, const D3D11_TEXTURE2D_DESC& md, UINT& w, UINT& h) {
+    D3D11_TEXTURE2D_DESC fd{};
+    if (ID3D11Texture2D* f = FocusViewTarget(main)) f->GetDesc(&fd);
+    const bool full = fd.Width == md.Width && fd.Height == md.Height;
+    w = full ? md.Width : g_sz.fw;
+    h = full ? md.Height : g_sz.fh;
 }
 
 // The MVR part of outer's pass starts on `main` (the depth of the first targets): null, or why the pass runs plain.
@@ -2979,10 +2990,8 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
         if (corner && forward && md.SampleDesc.Count != 1 && !outerSlice) WantCornerMs(main);  // the callers: the colors
         return why;
     }
-    if (lt) {  // view 1 at focus's view size (its depth may have no clone: the map's colors are what focus reads)
-        cd.Width = g_sz.fw;
-        cd.Height = g_sz.fh;
-    }
+    if (lt)  // view 1 at the size of focus's map (its depth may have no clone: the map's colors are what focus reads)
+        LtViewSize(main, md, cd.Width, cd.Height);
     p = Pass{};
     p.part = PartMvr;
     p.eye = e;
@@ -3741,8 +3750,8 @@ void LiveEnd(ID3D11DeviceContext* c) {
     p = Pass{};
 }
 
-// Outer's live track pass: the corners of slice 1 of its colors into focus's view-size clones (FocusViewTarget, where
-// the early run draws focus's map). The depth is not copied: only the pass itself tests against it.
+// Outer's live track pass: view 1's part of slice 1 of its colors (p.fw x p.fh, LtViewSize) into focus's map
+// (FocusViewTarget, where the early run draws it). The depth is not copied: only the pass itself tests against it.
 void LtToClones(ID3D11DeviceContext* c) {
     Pass& p = g_p;
     struct Target {
@@ -3764,9 +3773,9 @@ void LtToClones(ID3D11DeviceContext* c) {
         if (!clone) return PassFailed(p, "a live track target without a focus clone");
         D3D11_TEXTURE2D_DESC cd{};
         clone->GetDesc(&cd);
-        if (cd.Width != p.fw || cd.Height != p.fh || cd.Width != g_sz.fw || cd.Height != g_sz.fh ||
-            cd.Format != cp.desc.Format || cd.SampleDesc.Count != 1 || cd.ArraySize != 1 || cd.MipLevels != 1)
-            return PassFailed(p, "a live track target's focus clone not at focus's view size or of another format");
+        if (cd.Width != p.fw || cd.Height != p.fh || cd.Format != cp.desc.Format || cd.SampleDesc.Count != 1 ||
+            cd.ArraySize != 1 || cd.MipLevels != 1)
+            return PassFailed(p, "a live track target's focus clone not at view 1's size or of another format");
         if (n < kMaxCopies) ts[n++] = {&cp, clone};
     }
     if (!n) return PassFailed(p, "no outer-size live track color");

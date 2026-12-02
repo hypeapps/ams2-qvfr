@@ -270,9 +270,10 @@ bool GetLiveTrackSkip();
 // without their Finish -> outer's back -> EarlyMapEnd(eye, ...). View 1 then reads a view of focus's target (else
 // outer's window); the focus group skips both tasks.
 // [debug] mvr_livetrack_mvr (live, with mvr_livetrack_early): outer's own CLiveTrackRender draws focus's map too, as
-// view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 in the corner of slice 1 at focus's view
-// size, each copy filled at its first bind unless cleared); at its end the corners of the colors go into focus's
-// view-size clones (where the early run draws), and EarlyMapWanted skips the eye's early run. Not with DLSS SR or outer
+// view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 at the size of focus's map: the whole
+// slice 1 with the map at the game's size, clones_lt_full, else the corner at focus's view size; each copy filled at its
+// first bind unless cleared); at its end view 1's part of the colors goes into focus's map (where the early run draws),
+// and EarlyMapWanted skips the eye's early run. Not with DLSS SR or outer
 // in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
 // 2 (diagnosis): the pass writes scratch textures instead of focus's clones, the early run draws focus's map as before,
 // and every 5 s a shot (x64\qvfr\shots) holds both maps of each eye and colour target with their pixel differences.

@@ -390,8 +390,51 @@ struct MsSet {
 };
 MsSet g_msGame, g_msFocus;
 
+// mvr_livetrack_mvr with focus's map at the game's size (clones_lt_full): the game's color and depth get these
+// game-size clones in place of focus's set while g_ltFullOn.
+struct FullClones {
+    ComPtr<ID3D11Texture2D> color, depth;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11DepthStencilView> dsv;
+};
+FullClones g_ltFull;
+bool g_ltFullOn = false;
+
+// Their start as focus's set's in MakeStart, at the game's size: focus's color, the occluder in the top left quarter.
+bool MakeFullStart() {
+    ID3D11Device* dev = g_s.dev;
+    FullClones& f = g_ltFull;
+    if (!f.color) {
+        f.color = Tex(kW, kH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        f.depth = Tex(kW, kH, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+        dv.Format = DXGI_FORMAT_D32_FLOAT;
+        dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        if (!f.color || !f.depth || FAILED(dev->CreateRenderTargetView(f.color.Get(), nullptr, &f.rtv)) ||
+            FAILED(dev->CreateDepthStencilView(f.depth.Get(), &dv, &f.dsv)))
+            return false;
+    }
+    ID3D11DeviceContext* c = g_s.ctx;
+    c->ClearRenderTargetView(f.rtv.Get(), kFocusColor);
+    c->ClearDepthStencilView(f.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+    c->OMSetRenderTargets(0, nullptr, f.dsv.Get());
+    D3D11_VIEWPORT vp{0, 0, (float)kW, (float)kH, 0, 1};
+    c->RSSetViewports(1, &vp);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    c->IASetInputLayout(nullptr);
+    c->OMSetDepthStencilState(g_s.ds.Get(), 0);
+    c->RSSetState(g_s.rs.Get());
+    c->VSSetShader(g_s.vsOcc.Get(), nullptr, 0);
+    c->PSSetShader(nullptr, nullptr, 0);
+    c->Draw(4, 0);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+    return true;
+}
+
 // The fake clones module.
 ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
+    if (g_ltFullOn && r && r == g_s.game.color.Get()) return g_ltFull.color.Get();
+    if (g_ltFullOn && r && r == g_s.game.depth.Get()) return g_ltFull.depth.Get();
     if (r && r == g_msGame.color.Get()) return g_msFocus.color.Get();
     if (r && r == g_msGame.depth.Get()) return g_msFocus.depth.Get();
     if (r == g_s.game.color.Get()) return g_s.focus.color.Get();
@@ -1523,6 +1566,46 @@ int RunMvrForward() {
     const std::vector<uint64_t> mC = Read(g_s.focus.color.Get()), mD = Read(g_s.focus.depth.Get());
     const std::vector<uint64_t> ltStartFD = Read(g_s.init[3].Get());
     qvfr::mvrpass::TestEnd();
+    // The same with focus's map at the game's size (clones_lt_full): view 1 fills slice 1 and all of it goes into the
+    // game-size clone, which the grid covers in the same share as the corner above (the same focus window and occluder),
+    // also outside the corner; its depth stays, outer's targets as before.
+    Restore();
+    const bool ltFullMade = MakeFullStart();
+    const std::vector<uint64_t> fStart = ltFullMade ? Read(g_ltFull.color.Get()) : std::vector<uint64_t>{};
+    const std::vector<uint64_t> fStartD = ltFullMade ? Read(g_ltFull.depth.Get()) : std::vector<uint64_t>{};
+    g_ltFullOn = ltFullMade;
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+    FakeTask ltFull{g_vtLtOuter};
+    const bool ltFullSkip = qvfr::mvrpass::BeforeTask((uint8_t*)&ltFull, 0);
+    if (!ltFullSkip) RunTask(ltFull);
+    qvfr::mvrpass::AfterTask((uint8_t*)&ltFull);
+    const qvfr::mvrpass::TestLtState ltf = qvfr::mvrpass::TestLtGet();
+    const bool ltFullEarlySkipped = !qvfr::mvrpass::EarlyMapWanted(0);
+    const std::vector<uint64_t> fC = ltFullMade ? Read(g_ltFull.color.Get()) : std::vector<uint64_t>{};
+    const std::vector<uint64_t> fD = ltFullMade ? Read(g_ltFull.depth.Get()) : std::vector<uint64_t>{};
+    const std::vector<uint64_t> fgC = Read(g_s.game.color.Get()), fgD = Read(g_s.game.depth.Get());
+    g_ltFullOn = false;
+    qvfr::mvrpass::TestEnd();
+    double ltShareCorner = 0, ltShareFull = 0;
+    size_t ltOutside = 0;
+    {
+        const std::vector<uint64_t> cStart = Read(g_s.init[2].Get());
+        size_t n = 0;
+        for (size_t i = 0; i < mC.size() && i < cStart.size(); ++i) n += mC[i] != cStart[i];
+        ltShareCorner = mC.empty() ? 0 : (double)n / mC.size();
+        n = 0;
+        for (size_t i = 0; i < fC.size() && i < fStart.size(); ++i)
+            if (fC[i] != fStart[i]) {
+                ++n;
+                ltOutside += (i % kW) >= kFW || (i / kW) >= kFH;
+            }
+        ltShareFull = fC.empty() ? 0 : (double)n / fC.size();
+    }
+    const bool ltFullOk = ltFullMade && !ltFullSkip && ltf.ok == ltm.ok + 1 && ltf.copiedBack == 2 && ltf.draws == 2 &&
+                          fgC == lgC && fgD == lgD && fD == fStartD && ltFullEarlySkipped && ltOutside > 0 &&
+                          ltShareCorner > 0.05 && std::fabs(ltShareFull - ltShareCorner) < 0.05;
     // Mode 2 (diagnosis): the pass runs into its scratch textures, focus's clone keeps what it had and the early run
     // still goes.
     Restore();
@@ -1556,8 +1639,8 @@ int RunMvrForward() {
     qvfr::mvrpass::TestEnd();
     const bool ltMvrOk = !ltPassSkip && ltm.passes == ltm0.passes + 1 && ltm.ok == ltm0.ok + 1 && ltm.draws == 2 &&
                          ltm.copiedBack == 2 && mC == lC && mgC == lgC && mgD == lgD && mD == ltStartFD &&
-                         ltEarlySkipped && ltCmpState.passes == ltm.passes + 1 && ltCmpState.ok == ltm.ok + 1 &&
-                         ltCmpEarly && ltCmpClone && ltSrState.passes == ltCmpState.passes && ltSrEarly;
+                         ltEarlySkipped && ltCmpState.passes == ltf.passes + 1 && ltCmpState.ok == ltf.ok + 1 &&
+                         ltCmpEarly && ltCmpClone && ltSrState.passes == ltCmpState.passes && ltSrEarly && ltFullOk;
     // B17: the same live pass with outer's depth as the game's own two-slice array (the G-buffer's depth, which the
     // clones module makes one in the game; the color stays a single texture): no copy of the depth's slice 0 in or back,
     // outer's color and depth (slice 0) and focus's clones as in the live run above, bit for bit.
@@ -2052,13 +2135,17 @@ int RunMvrForward() {
            ltResumed ? "yes" : "NO", ltOk ? "OK" : "WRONG");
     printf("  mvr_livetrack_mvr: outer's live track pass with MVR: passes %u, into focus's clones %u (%s), draws %u, "
            "copied in %u, back %u; focus's color %s the live forward pass's, its depth %s, outer's color %s, depth %s; "
-           "early run skipped %s; compare mode: pass %s, focus's clone %s, early run wanted %s; with DLSS SR no pass %s, "
-           "early run wanted %s (%s)\n",
+           "early run skipped %s; focus's map at the game's size: %s (%s), draws %u, back %u, covered %.3f of it (the "
+           "corner %.3f), %zu px outside the corner, its depth %s, outer's %s, early run skipped %s; compare mode: pass "
+           "%s, focus's clone %s, early run wanted %s; with DLSS SR no pass %s, early run wanted %s (%s)\n",
            ltm.passes - ltm0.passes, ltm.ok - ltm0.ok, ltm.why.empty() ? "-" : ltm.why.c_str(), ltm.draws, ltm.copyIns,
            ltm.copiedBack, mC == lC ? "as" : "NOT AS", mD == ltStartFD ? "untouched" : "CHANGED",
            mgC == lgC ? "as before" : "CHANGED", mgD == lgD ? "as before" : "CHANGED", ltEarlySkipped ? "yes" : "NO",
-           ltCmpState.ok == ltm.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
-           ltSrState.passes == ltm.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
+           ltf.ok == ltm.ok + 1 ? "into the clone" : "FAILED", ltf.why.empty() ? "-" : ltf.why.c_str(), ltf.draws,
+           ltf.copiedBack, ltShareFull, ltShareCorner, ltOutside, fD == fStartD ? "untouched" : "CHANGED",
+           fgC == lgC && fgD == lgD ? "as before" : "CHANGED", ltFullEarlySkipped ? "yes" : "NO",
+           ltCmpState.ok == ltf.ok + 1 ? "ok" : "FAILED", ltCmpClone ? "untouched" : "WRITTEN", ltCmpEarly ? "yes" : "NO",
+           ltSrState.passes == ltCmpState.passes ? "yes" : "NO", ltSrEarly ? "yes" : "NO", ltMvrOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",
            nlv.ok ? "ok" : "FAILED", nlv.native, lv.native, nlv.copiedBack, lv.copiedBack, nOuter, nFocus,
