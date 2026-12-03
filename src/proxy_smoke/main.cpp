@@ -25,6 +25,9 @@
 //   --quad-compose                    without SteamVR and without the proxy DLL: the proxy's composition module on
 //                                     synthetic textures (pixels by region, also with the window in grid corners,
 //                                     pipeline state restored)
+//   --image-check                     without SteamVR and without the proxy DLL: the image check inside the composition
+//                                     (focus matching outer, moved, uniform outer, black focus; the WARNING after a
+//                                     mismatch in a row, the stats lines, the game's compute state restored)
 //   --focus-geometry                  without SteamVR: focus window placement for a gaze point (Dream Air frusta)
 //   --focus-cull                      without SteamVR: focus culling's frustum block math on a synthetic engine block
 //   --clones                          without SteamVR and without the proxy DLL: the proxy's clones module on fake engine
@@ -122,6 +125,7 @@ int RunPerfOverlay();  // perf_overlay_smoke.cpp
 #include "fwd_rec.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "image_check.h"
 #include "live_cfg.h"
 #include "shots.h"
 #include "xr_smoke.h"
@@ -757,6 +761,211 @@ int RunCompose() {
            (unsigned long long)innerBad, (unsigned long long)inner, (unsigned long long)outsideBad,
            (unsigned long long)outside, (unsigned long long)bandBad, (unsigned long long)band,
            overlayOk ? "ok" : "WRONG", debugLayer ? "on" : "not installed", warnings);
+    return ok ? 0 : 7;
+}
+
+// The image check inside the composition: outer and focus show one smooth pattern in grid pixels (outer at half
+// resolution, focus 1:1 in its window), then cases one after another, each until both eyes have several results:
+// focus matching outer, focus moved by 10% of the window (mismatch, WARNING), matching again, outer and focus
+// uniform (not compared), a black focus over the pattern (mismatch). Checks the results, the log lines and that the
+// compute state set before is back afterwards.
+int RunImageCheck(const fs::path& home) {
+    namespace ic = qvfr::imgcheck;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_DEBUG,
+                                                  nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx));
+    if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                                D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
+        printf("D3D11CreateDevice failed\n");
+        return 1;
+    }
+    ID3D11InfoQueue* info = nullptr;
+    if (debugLayer) dev->QueryInterface(__uuidof(ID3D11InfoQueue), (void**)&info);
+    qvfr::compose::Layout l;
+    l.gridW = 1024;
+    l.gridH = 768;
+    l.outerW = 512;
+    l.outerH = 384;
+    l.focusTexW = l.focusW = 256;
+    l.focusTexH = l.focusH = 192;
+    l.x0 = 400;
+    l.y0 = 300;
+    l.marginPx = 8;
+    l.smoothen = 0.2f;
+    auto pattern = [](double gx, double gy) {
+        return 0.45 + 0.2 * std::sin(gx / 9.0) * std::cos(gy / 7.0) + 0.15 * std::sin((gx * 0.6 + gy) / 13.0) +
+               0.1 * gx / 1024.0;
+    };
+    std::vector<uint32_t> px;
+    // Texture of w x h whose pixel (x, y) shows value(x, y) (0..1) as grey.
+    auto make = [&](uint32_t w, uint32_t h, auto value, ID3D11Texture2D** t) {
+        px.assign((size_t)w * h, 0);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                const uint32_t v = (uint32_t)std::lround(std::clamp(value(x, y), 0.0, 1.0) * 255);
+                px[(size_t)y * w + x] = v | v << 8 | v << 16 | 0xFF000000u;
+            }
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = w;
+        d.Height = h;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        D3D11_SUBRESOURCE_DATA init{px.data(), w * 4, 0};
+        return SUCCEEDED(dev->CreateTexture2D(&d, &init, t));
+    };
+    const double shift = 0.10 * l.focusW;
+    ID3D11Texture2D *outer = nullptr, *focus = nullptr, *moved = nullptr, *outerFlat = nullptr, *focusFlat = nullptr,
+                    *black = nullptr;
+    bool made =
+        make(512, 384, [&](uint32_t x, uint32_t y) { return pattern((x + 0.5) * 2, (y + 0.5) * 2); }, &outer) &&
+        make(256, 192, [&](uint32_t x, uint32_t y) { return pattern(l.x0 + x + 0.5, l.y0 + y + 0.5); }, &focus) &&
+        make(256, 192, [&](uint32_t x, uint32_t y) { return pattern(l.x0 + x + 0.5 + shift, l.y0 + y + 0.5); },
+             &moved) &&
+        make(512, 384, [](uint32_t, uint32_t) { return 0.3; }, &outerFlat) &&
+        make(256, 192, [](uint32_t, uint32_t) { return 0.3; }, &focusFlat) &&
+        make(256, 192, [](uint32_t, uint32_t) { return 0.0; }, &black);
+    // The "game's" compute state: a sampler, a constant buffer and a UAV in the slots the check uses.
+    ID3D11SamplerState* gameSampler = nullptr;
+    ID3D11Buffer *gameCb = nullptr, *gameBuf = nullptr;
+    ID3D11UnorderedAccessView* gameUav = nullptr;
+    {
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        made = made && SUCCEEDED(dev->CreateSamplerState(&sd, &gameSampler));
+        D3D11_BUFFER_DESC b{};
+        b.ByteWidth = 64;
+        b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        made = made && SUCCEEDED(dev->CreateBuffer(&b, nullptr, &gameCb));
+        b.ByteWidth = 256;
+        b.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        b.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+        made = made && SUCCEEDED(dev->CreateBuffer(&b, nullptr, &gameBuf));
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.Format = DXGI_FORMAT_R32_TYPELESS;
+        u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        u.Buffer.NumElements = 64;
+        u.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+        made = made && SUCCEEDED(dev->CreateUnorderedAccessView(gameBuf, &u, &gameUav));
+    }
+    if (!made) {
+        printf("Cannot create the image check test textures\n");
+        return 1;
+    }
+    ctx->CSSetSamplers(0, 1, &gameSampler);
+    ctx->CSSetConstantBuffers(0, 1, &gameCb);
+    ctx->CSSetUnorderedAccessViews(0, 1, &gameUav, nullptr);
+
+    ic::SetIntervalMs(0);  // every composition measures (while a readback buffer is free)
+    // Composes both eyes until each has `want` new results; in-flight measurements of the previous case are dropped.
+    auto run = [&](ID3D11Texture2D* o, ID3D11Texture2D* f, uint64_t want) {
+        ic::Release();
+        const ic::Counts before = ic::GetCounts();
+        for (int frame = 0; frame < 2000; ++frame) {
+            for (int e = 0; e < 2; ++e) qvfr::compose::Draw(ctx, e, o, f, l);
+            ctx->Flush();
+            Sleep(1);
+            const ic::Counts c = ic::GetCounts();
+            if (c.measured[0] - before.measured[0] >= want && c.measured[1] - before.measured[1] >= want) break;
+        }
+        ic::Counts c = ic::GetCounts();
+        for (int e = 0; e < 2; ++e) c.measured[e] -= before.measured[e];
+        c.compared -= before.compared;
+        c.flat -= before.flat;
+        c.bad -= before.bad;
+        c.warnings -= before.warnings;
+        return c;
+    };
+    static const char* const kinds[] = {"match", "mismatch", "uniform focus", "uniform outer"};
+    int bad = 0;
+    // Results arrive in bursts (up to one per readback buffer in one composition), so an eye may get a few more.
+    auto expect = [&](const char* name, uint64_t want, ic::Kind kind, uint64_t warnings) {
+        const ic::Counts c = run(kind == ic::Kind::Flat ? outerFlat : outer,
+                                 kind == ic::Kind::Flat       ? focusFlat
+                                 : kind == ic::Kind::FocusFlat ? black
+                                 : kind == ic::Kind::Mismatch  ? moved
+                                                               : focus,
+                                 want);
+        bool ok = c.measured[0] >= want && c.measured[1] >= want && c.warnings == warnings;
+        for (int e = 0; e < 2; ++e) ok &= c.last[e].kind == kind;
+        if (kind == ic::Kind::Match) ok &= c.last[0].rd > 0.95f && c.last[1].rd > 0.95f && c.bad == 0;
+        if (kind == ic::Kind::Mismatch) ok &= c.last[0].rd < ic::kBadRd && c.last[1].rd < ic::kBadRd;
+        if (kind == ic::Kind::Flat) ok &= c.compared == 0;
+        printf("Image check %-14s %s: measured L %llu R %llu, last L %s (structure %.3f, means %.3f, mean abs error "
+               "%.3f, deviation outer %.3f focus %.3f) R %s (structure %.3f), warnings %llu\n",
+               name, ok ? "ok" : "WRONG", (unsigned long long)c.measured[0], (unsigned long long)c.measured[1],
+               kinds[(int)c.last[0].kind], c.last[0].rd, c.last[0].r, c.last[0].mae, c.last[0].sdOuter,
+               c.last[0].sdFocus, kinds[(int)c.last[1].kind], c.last[1].rd, (unsigned long long)c.warnings);
+        bad += !ok;
+    };
+    expect("match", 4, ic::Kind::Match, 0);
+    expect("moved 10%", ic::kWarnRun + 1, ic::Kind::Mismatch, 2);
+    expect("match again", 2, ic::Kind::Match, 0);
+    expect("uniform", 4, ic::Kind::Flat, 0);
+    expect("black focus", 2, ic::Kind::FocusFlat, 0);  // fewer than kWarnRun: no WARNING
+    ic::LogStats(false);
+    ic::LogStats(true);
+
+    ID3D11SamplerState* samplerAfter = nullptr;
+    ID3D11Buffer* cbAfter = nullptr;
+    ID3D11UnorderedAccessView* uavAfter = nullptr;
+    ID3D11ComputeShader* csAfter = nullptr;
+    ctx->CSGetSamplers(0, 1, &samplerAfter);
+    ctx->CSGetConstantBuffers(0, 1, &cbAfter);
+    ctx->CSGetUnorderedAccessViews(0, 1, &uavAfter);
+    ctx->CSGetShader(&csAfter, nullptr, nullptr);
+    const bool stateOk = samplerAfter == gameSampler && cbAfter == gameCb && uavAfter == gameUav && !csAfter;
+    for (IUnknown* u : {(IUnknown*)samplerAfter, (IUnknown*)cbAfter, (IUnknown*)uavAfter, (IUnknown*)csAfter})
+        if (u) u->Release();
+    qvfr::compose::Release();
+    int warnings = 0;
+    if (info) {
+        for (UINT64 i = 0, n = info->GetNumStoredMessages(); i < n; ++i) {
+            SIZE_T size = 0;
+            info->GetMessage(i, nullptr, &size);
+            std::vector<char> buf(size);
+            auto* msg = (D3D11_MESSAGE*)buf.data();
+            if (FAILED(info->GetMessage(i, msg, &size)) || msg->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+            ++warnings;
+            printf("D3D11 debug layer: %.*s\n", (int)msg->DescriptionByteLength, msg->pDescription);
+        }
+        info->Release();
+    }
+    ctx->ClearState();
+    for (IUnknown* u : {(IUnknown*)outer, (IUnknown*)focus, (IUnknown*)moved, (IUnknown*)outerFlat,
+                        (IUnknown*)focusFlat, (IUnknown*)black, (IUnknown*)gameSampler, (IUnknown*)gameCb,
+                        (IUnknown*)gameBuf, (IUnknown*)gameUav})
+        u->Release();
+    ctx->Release();
+    dev->Release();
+
+    std::ifstream in(NewestLog(home / L"logs"));
+    std::string line;
+    int warnL = 0, warnR = 0, again = 0, ready = 0, first = 0, window = 0, total = 0, histogram = 0;
+    while (std::getline(in, line)) {
+        if (line.find("Image check: WARNING: focus image does not match outer (") != std::string::npos) {
+            warnL += line.find("(left eye, 5 measurements in a row") != std::string::npos;
+            warnR += line.find("(right eye, 5 measurements in a row") != std::string::npos;
+        }
+        again += line.find("Image check: focus image matches outer again") != std::string::npos;
+        ready += line.find("Image check: ready") != std::string::npos;
+        first += line.find("Image check: first ") != std::string::npos;
+        window += line.find("Image check: measured L ") != std::string::npos;
+        total += line.find("Image check (session total): measured L ") != std::string::npos;
+        histogram += line.find("Image check (session total): structure histogram >= 0.98: ") != std::string::npos;
+    }
+    const bool logOk = warnL == 1 && warnR == 1 && again == 2 && ready >= 1 && first == 2 && window == 1 &&
+                       total == 1 && histogram == 1;
+    const bool ok = !bad && stateOk && logOk && !warnings;
+    printf("Image check %s: cases wrong %d, compute state restored %d, log lines: WARNING L %d R %d, matches again %d, "
+           "ready %d, first %d, stats %d, session total %d, histogram %d; debug layer %s, %d warnings\n",
+           ok ? "OK" : "FAILED", bad, stateOk, warnL, warnR, again, ready, first, window, total, histogram,
+           debugLayer ? "on" : "not installed", warnings);
     return ok ? 0 : 7;
 }
 
@@ -2673,6 +2882,7 @@ int main(int argc, char** argv) {
     bool samplersTest = false;
     bool shotsTest = false;
     bool composeTest = false;
+    bool imageCheckTest = false;
     bool clonesTest = false, dlssModesTest = false;
     bool sunFxTest = false;
     bool mvrVsTest = false;
@@ -2697,6 +2907,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--dlaa")) dlaa = true;
         else if (!strcmp(argv[i], "--shots")) shotsTest = true;
         else if (!strcmp(argv[i], "--quad-compose")) composeTest = true;
+        else if (!strcmp(argv[i], "--image-check")) imageCheckTest = true;
         else if (!strcmp(argv[i], "--focus-geometry")) return RunGeometry();
         else if (!strcmp(argv[i], "--focus-cull")) return RunFocusCull();
         else if (!strcmp(argv[i], "--fwd-rec")) {
@@ -2745,6 +2956,7 @@ int main(int argc, char** argv) {
     SetEnvironmentVariableW(L"QVFR_HOME", home.c_str());
     if (shotsTest) return RunShots(home);
     if (composeTest) return RunCompose();
+    if (imageCheckTest) return RunImageCheck(home);
     if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.

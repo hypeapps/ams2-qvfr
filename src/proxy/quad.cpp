@@ -27,6 +27,7 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "image_check.h"
 #include "live_cfg.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
@@ -391,6 +392,7 @@ struct EyeTasks {
     uint8_t* ltRender = nullptr;  // CLiveTrackRender
 };
 EyeTasks g_eyeTasks[kGroups];  // under g_m, from BuildProfileLocked
+int g_focusBreak = 0;  // test switch focus_break (ProjectionWindowLocked)
 // Crepuscular rays and lens flares of the focus views from outer (sun_fx.h): setting and hotkey.
 bool g_sunOn = true;
 bool g_sunCfg = true;
@@ -1436,6 +1438,34 @@ const focus::Eye& WindowEyeLocked(int i) {
     return g_window.frame && g_window.frame == g_frameNo ? g_window.eye[i] : g_focus.geo.eye[i];
 }
 
+// The window the focus projection is made from. Test switch focus_break spoils it while the composition still places
+// the focus image at the window's grid position (x0, y0), so the image check must see a mismatch: 1 moved right by 10%
+// of the window width, 2 enlarged 1.25x around its center, 3 moved right by 3%.
+focus::Eye ProjectionWindowLocked(int i) {
+    focus::Eye e = WindowEyeLocked(i);
+    const float w = e.fr - e.fl, h = e.fb - e.ft;
+    switch (g_focusBreak) {
+        case 1:
+        case 3: {
+            const float dx = (g_focusBreak == 1 ? 0.10f : 0.03f) * w;
+            e.fl += dx;
+            e.fr += dx;
+            break;
+        }
+        case 2: {
+            const float cx = (e.fl + e.fr) * 0.5f, cy = (e.ft + e.fb) * 0.5f;
+            e.fl = cx - 0.625f * w;
+            e.fr = cx + 0.625f * w;
+            e.ft = cy - 0.625f * h;
+            e.fb = cy + 0.625f * h;
+            break;
+        }
+        default:
+            break;
+    }
+    return e;
+}
+
 // Window center tangents of eye i (0 = left) as in the mbucchia layer: the gaze (NDC of the full projection, null =
 // none) plus the focus offsets, or straight ahead (plus the pre-M7 center_x/center_y tangents) plus the fixed offsets.
 // Offsets are NDC; the horizontal one is negated for the left eye, so + moves both windows away from the nose.
@@ -1561,7 +1591,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
     } else if (g_focus.on && !g_focus.projFailed) {
         char why[256] = "";
         uint8_t* cam = *(uint8_t**)(ctx + kCtxSlots + kFocusView * kSlotSize);
-        const focus::Eye& win = WindowEyeLocked(src - 1);
+        const focus::Eye win = ProjectionWindowLocked(src - 1);
         proj = CameraReady(cam, srcEye, why, sizeof(why)) && FocusEyeData(srcEye, win, data, why, sizeof(why));
         run.x0 = win.x0;
         run.y0 = win.y0;
@@ -1607,7 +1637,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
 void MvrWindowLocked(int i) {
     if (!mvrpass::On()) return;
     const bool valid = g_focus.on && !g_focus.projFailed;
-    const focus::Eye& e = WindowEyeLocked(i);
+    const focus::Eye e = ProjectionWindowLocked(i);
     if (!valid || e.fr == e.fl || e.fb == e.ft) {
         mvrpass::SetWindow(i, false, 1, 0, 1, 0, 0, 0);
         return;
@@ -3556,6 +3586,7 @@ void LogStats(bool totals) {
         mvrpass::LogStats(totals);
         taaviews::LogStats(totals);
         windscreen::LogStats();
+        imgcheck::LogStats(totals);
     });
 }
 
@@ -3580,6 +3611,8 @@ const Switch kSwitches[] = {
     {"mvr", true, 0, 1, [] { return (int)g_mvrOn; }, [](int v) { g_mvrOn = v != 0; }},
     {"focus_cull", false, 0, 1, [] { return (int)g_cullOn; }, [](int v) { g_cullOn = v != 0; }},
     {"sun_effects", false, 0, 1, [] { return (int)g_sunOn; }, [](int v) { g_sunOn = v != 0; }},
+    // Image check test: the focus projection from a spoiled window (ProjectionWindowLocked).
+    {"focus_break", false, 0, 3, [] { return g_focusBreak; }, [](int v) { g_focusBreak = v; }},
     {"taa_views", false, 0, 1, [] { return (int)g_taaOn; }, [](int v) { g_taaOn = v != 0; }},
     {"taa_motion_fix", false, 0, 1, [] { return (int)taaviews::GetMotionFix(); },
      [](int v) { taaviews::SetMotionFix(v != 0); }},

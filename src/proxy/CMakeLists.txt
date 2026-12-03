@@ -125,6 +125,15 @@ add_custom_command(
   DEPENDS ${QVFR_WINDSCREEN_HLSL}
   COMMENT "fxc windscreen.hlsl"
   VERBATIM)
+set(QVFR_IMAGECHECK_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/image_check.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/image_check_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSTiles /Vn kImageCheckCS
+          /Fh ${QVFR_SHADER_OUT}/image_check_cs.h ${QVFR_IMAGECHECK_HLSL}
+  DEPENDS ${QVFR_IMAGECHECK_HLSL}
+  COMMENT "fxc image_check.hlsl"
+  VERBATIM)
 # Linking this target gives the include directory and builds the headers first (proxy and smoke test).
 add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER_OUT}/compose_ps.h
             ${QVFR_SHADER_OUT}/sun_fx_vs.h ${QVFR_SHADER_OUT}/sun_fx_ps.h ${QVFR_SHADER_OUT}/dlaa_mask_cs.h
@@ -138,7 +147,7 @@ add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER
             ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h
             ${QVFR_SHADER_OUT}/nr_depth_cs.h ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h
             ${QVFR_SHADER_OUT}/nr_unpack_region_cs.h ${QVFR_SHADER_OUT}/nr_upedit_cs.h
-            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h)
+            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h)
 target_include_directories(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 enable_language(ASM_MASM)  # export thunks (generated/thunks.asm)
@@ -161,6 +170,7 @@ add_library(qvfr_proxy SHARED
   focus_cull.cpp
   fwd_rec.cpp
   compose.cpp
+  image_check.cpp
   gpu.cpp
   callers.cpp
   clones.cpp

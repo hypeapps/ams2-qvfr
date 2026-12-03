@@ -651,11 +651,13 @@ struct TestScenario {
 };
 const TestScenario kTestScenarios[] = {
     {"as in the ini", [](Config&) {}},
-    // DLSS modes picked while the game runs, in quad views in a game started with DLAA (the first one turns SR on).
-    {"periphery Performance", [](Config&) {}, "dlss_scale_outer=50"},
-    {"periphery Performance, focus Quality", [](Config&) {}, "dlss_scale_outer=50,dlss_scale_focus=67"},
-    {"periphery Ultra performance, focus DLAA", [](Config&) {}, "dlss_scale_outer=33,dlss_scale_focus=100"},
-    {"DLAA in both views", [](Config&) {}, "dlss_scale_outer=100,dlss_scale_focus=100"},
+    // Image check: the focus projection made from a spoiled window, the focus image still placed at the true one. A
+    // step as in the ini after each, so every spoiled step starts a new run of mismatches (and its own WARNING).
+    {"focus projection moved by 10% (image check must warn)", [](Config&) {}, "focus_break=1"},
+    {"as in the ini (image check matches again)", [](Config&) {}},
+    {"focus projection 1.25x larger (image check must warn)", [](Config&) {}, "focus_break=2"},
+    {"as in the ini (image check matches again)", [](Config&) {}},
+    {"focus projection moved by 3% (image check structure drops)", [](Config&) {}, "focus_break=3"},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
