@@ -20,7 +20,7 @@ namespace qvfr::sr {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
 
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_fault{false};
@@ -221,11 +221,11 @@ void Install() {
         return;
     }
     Guard("Install", [&] {
-        bool ok = hooks::Create(Anchor::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
-        ok &= hooks::Create(Anchor::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
-        ok &= hooks::Create(Anchor::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
-        ok &= hooks::Create(Anchor::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
-        ok &= hooks::Create(Anchor::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
+        bool ok = hooks::Create(Id::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
+        ok &= hooks::Create(Id::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
+        ok &= hooks::Create(Id::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
+        ok &= hooks::Create(Id::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
+        ok &= hooks::Create(Id::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
         // The factory hooks must be in place before the engine creates its render target pool.
         ok = ok && clones::InstallEngineHooks();
         if (!ok) {

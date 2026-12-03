@@ -22,16 +22,17 @@
 namespace qvfr::taaviews {
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
 
-// CTAAControl (docs/ams2-renderer.md, "TAA i bufor prędkości"). The exe hash check makes these offsets valid.
-constexpr uintptr_t kTaaVtableRva = 0x21163c8;
-constexpr size_t kDevTaa = 0xe450;  // engine device -> CTAAControl
+// CTAAControl (docs/ams2-renderer.md, "TAA i bufor prędkości"). The vtable, the device field and the first arrays come
+// from the resolver; the rest of the layout is the same on every build checked so far.
 constexpr int kSlot = 2;            // view slot of outer R and of both focus groups
 constexpr int kArrays = 6;
-// Per-view target arrays (3 slots each): render target objects and, in the same order, their textures.
-constexpr size_t kRtArr[kArrays] = {0x68, 0x80, 0x98, 0xb0, 0xc8, 0xe0};
-constexpr size_t kTexArr[kArrays] = {0x150, 0x168, 0x180, 0x198, 0x1b0, 0x1c8};
+// Per-view target arrays (3 slots each): render target objects and, in the same order, their textures; set in Install
+// from the first array of each (0x68 and 0x150 on the builds checked so far).
+constexpr size_t kArrStride = 3 * 8;
+size_t g_rtArr[kArrays] = {};
+size_t g_texArr[kArrays] = {};
 constexpr const char* kArrName[kArrays] = {"history A", "history B", "velocity", "previous depth", "locks A",
                                            "locks B"};
 // Previous camera matrices per view slot (64 B each), written at the end of the resolve.
@@ -169,9 +170,9 @@ uint8_t* CurrentTaa() {
     void* dev = nullptr;
     if (!g_devGlobal || !hooks::TryRead(g_devGlobal, &dev, sizeof(dev)) || !dev) return nullptr;
     uint8_t* taa = nullptr;
-    if (!hooks::TryRead((uint8_t*)dev + kDevTaa, &taa, sizeof(taa)) || !taa) return nullptr;
+    if (!hooks::TryRead((uint8_t*)dev + hooks::Value(Id::DeviceTaa), &taa, sizeof(taa)) || !taa) return nullptr;
     uintptr_t vt = 0;
-    if (!hooks::TryRead(taa, &vt, sizeof(vt)) || vt != hooks::ExeBase() + kTaaVtableRva) return nullptr;
+    if (!hooks::TryRead(taa, &vt, sizeof(vt)) || vt != hooks::Address(Id::TaaVtable)) return nullptr;
     return taa;
 }
 
@@ -179,7 +180,7 @@ uint8_t* CurrentTaa() {
 int SlotArray(void* taa, void** rt, void** tex) {
     uint8_t* t = (uint8_t*)taa;
     for (int k = 0; k < kArrays; ++k)
-        if ((uint8_t*)rt == t + kRtArr[k] + kSlot * 8 && (uint8_t*)tex == t + kTexArr[k] + kSlot * 8) return k;
+        if ((uint8_t*)rt == t + g_rtArr[k] + kSlot * 8 && (uint8_t*)tex == t + g_texArr[k] + kSlot * 8) return k;
     return -1;
 }
 
@@ -204,10 +205,10 @@ void RestoreLocked() {
     const int e = g_sw.eye;
     int changed = 0;
     for (int k = 0; k < kArrays; ++k) {
-        changed += *Field(taa, kRtArr[k]) != g_c.rt[e][k][0];
-        changed += *Field(taa, kTexArr[k]) != g_c.tex[e][k][0];
-        *Field(taa, kRtArr[k]) = g_sw.rt[k];
-        *Field(taa, kTexArr[k]) = g_sw.tex[k];
+        changed += *Field(taa, g_rtArr[k]) != g_c.rt[e][k][0];
+        changed += *Field(taa, g_texArr[k]) != g_c.tex[e][k][0];
+        *Field(taa, g_rtArr[k]) = g_sw.rt[k];
+        *Field(taa, g_texArr[k]) = g_sw.tex[k];
     }
     bool resolved = false;
     for (int m = 0; m < kMats; ++m) {
@@ -318,17 +319,15 @@ bool Install() {
     if (g_installed) return true;
     if (!hooks::EngineAvailable()) return false;
     Protect("Install", [&] {
-        const uint8_t* load = (const uint8_t*)hooks::Address(Anchor::TaaResolveDeviceLoad);
-        if (!load || load[0] != 0x48 || load[1] != 0x8B || load[2] != 0x0D) {
-            Log("TAA views: device load does not match; the focus views share outer R's TAA state");
-            SetState("off: device load does not match");
-            return;
+        g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
+        for (int k = 0; k < kArrays; ++k) {
+            g_rtArr[k] = hooks::Value(Id::TaaFirstTargets) + k * kArrStride;
+            g_texArr[k] = hooks::Value(Id::TaaFirstTextures) + k * kArrStride;
         }
-        g_devGlobal = (void**)(load + 7 + *(const int32_t*)(load + 3));
-        g_releaseArray = (ReleaseArrayFn)hooks::Address(Anchor::TaaReleaseArray);
+        g_releaseArray = (ReleaseArrayFn)hooks::Address(Id::TaaReleaseArray);
         bool ok = g_releaseArray != nullptr;
-        ok = ok && hooks::Create(Anchor::TaaCreateTarget, (void*)D_Create, (void**)&o_create);
-        ok = ok && hooks::Create(Anchor::TaaReleaseTargets, (void*)D_ReleaseAll, (void**)&o_releaseAll);
+        ok = ok && hooks::Create(Id::TaaCreateTarget, (void*)D_Create, (void**)&o_create);
+        ok = ok && hooks::Create(Id::TaaReleaseTargets, (void*)D_ReleaseAll, (void**)&o_releaseAll);
         g_installed = ok;
         Log("TAA views: engine hooks %s (CTAAControl target helper and release)",
             ok ? "installed" : "INCOMPLETE; the focus views share outer R's TAA state");
@@ -376,8 +375,8 @@ void BeginGroup(int group) {
         void* rt[kArrays];
         void* tex[kArrays];
         for (int k = 0; k < kArrays; ++k) {
-            rt[k] = *Field(taa, kRtArr[k]);
-            tex[k] = *Field(taa, kTexArr[k]);
+            rt[k] = *Field(taa, g_rtArr[k]);
+            tex[k] = *Field(taa, g_texArr[k]);
             if (!rt[k] || !tex[k]) return;  // no slot 2 state
         }
         if (taa != g_c.taa || g_c.made != 2 * kArrays) {
@@ -397,8 +396,8 @@ void BeginGroup(int group) {
         for (int k = 0; k < kArrays; ++k) {
             s.rt[k] = rt[k];
             s.tex[k] = tex[k];
-            *Field(taa, kRtArr[k]) = g_c.rt[e][k][0];
-            *Field(taa, kTexArr[k]) = g_c.tex[e][k][0];
+            *Field(taa, g_rtArr[k]) = g_c.rt[e][k][0];
+            *Field(taa, g_texArr[k]) = g_c.tex[e][k][0];
         }
         for (int m = 0; m < kMats; ++m) {
             memcpy(s.mat[m], Mat(taa, m), kMatSize);

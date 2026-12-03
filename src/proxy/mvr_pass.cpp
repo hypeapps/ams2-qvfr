@@ -42,19 +42,10 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// Engine layout (docs/mvr.md B5, B8), AMS2AVX.exe build aa43bd68.
-constexpr uintptr_t kPhase1Vtable = 0x204adc8;  // CPhase1Render (RVA)
-constexpr uintptr_t kPhase1Execute = 0x9c96c0;
-constexpr uintptr_t kBuildVtable = 0x204ae20;   // CPhase1BuildCommandThread
-constexpr uintptr_t kBuildExecute = 0x9c9310;
-constexpr uintptr_t kTaskFinish = 0xcde260;     // +0x38 of both (and of the tasks below)
-// MVR forward step 1 (B9a, Ghidra): the eye group's SSAO, lights and forward tasks.
-constexpr uintptr_t kSsaoVtable = 0x204c618;    // CSSAORender
-constexpr uintptr_t kSsaoExecute = 0x9d6580;
-constexpr uintptr_t kPhase2Vtable = 0x204bef8;  // CPhase2Render (deferred lights)
-constexpr uintptr_t kPhase2Execute = 0x9ce9c0;
-constexpr uintptr_t kPhase3Vtable = 0x204af30;  // CPhase3Render (opaque forward)
-constexpr uintptr_t kPhase3Execute = 0x9cac80;
+// Engine layout (docs/mvr.md B5, B8): the task vtables (CPhase1Render, CPhase1BuildCommandThread; for MVR forward
+// step 1 the eye group's CSSAORender, CPhase2Render and CPhase3Render) and their Execute and Finish come from the
+// resolver.
+using hooks::Id;
 constexpr int kExecuteSlot = 0x48 / 8, kFinishSlot = 0x38 / 8;
 constexpr int kVtSlots = 16;
 constexpr int kOuterL = 0, kOuterR = 1, kFocusL = 2, kFocusR = 3;
@@ -4604,16 +4595,19 @@ void STDMETHODCALLTYPE D_DrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buf
     o_dii2(c, b, o);
 }
 
-bool CheckVtable(uintptr_t base, uintptr_t vt, uintptr_t exec, const char* name, bool fatal = true) {
+bool CheckVtable(Id vtId, Id execId, const char* name, bool fatal = true) {
+    const uintptr_t base = hooks::ExeBase(), vt = hooks::Address(vtId), exec = hooks::Address(execId),
+                    finish = hooks::Address(Id::TaskFinish);
     uintptr_t e = 0, f = 0;
-    if (hooks::Readable((void*)(base + vt), kVtSlots * 8) &&
-        hooks::TryRead((void*)(base + vt + kExecuteSlot * 8), &e, 8) &&
-        hooks::TryRead((void*)(base + vt + kFinishSlot * 8), &f, 8) && e == base + exec && f == base + kTaskFinish)
+    if (vt && exec && finish && hooks::Readable((void*)vt, kVtSlots * 8) &&
+        hooks::TryRead((void*)(vt + kExecuteSlot * 8), &e, 8) && hooks::TryRead((void*)(vt + kFinishSlot * 8), &f, 8) &&
+        e == exec && f == finish)
         return true;
     Log("MVR G-buffer: %s vtable does not match (Execute at AMS2AVX.exe+0x%llX, Finish +0x%llX; expected +0x%llX, "
         "+0x%llX); %s",
-        name, (unsigned long long)(e ? e - base : 0), (unsigned long long)(f ? f - base : 0), (unsigned long long)exec,
-        (unsigned long long)kTaskFinish, fatal ? "off" : "no early SSAO and lights (mvr_early)");
+        name, (unsigned long long)(e ? e - base : 0), (unsigned long long)(f ? f - base : 0),
+        (unsigned long long)(exec ? exec - base : 0), (unsigned long long)(finish ? finish - base : 0),
+        fatal ? "off" : "no early SSAO and lights (mvr_early)");
     return false;
 }
 
@@ -4622,18 +4616,17 @@ bool CheckVtable(uintptr_t base, uintptr_t vt, uintptr_t exec, const char* name,
 bool Install() {
     if (g_installed) return true;
     Protect("Install", [&] {
-        const uintptr_t base = hooks::ExeBase();
-        if (!base || !CheckVtable(base, kPhase1Vtable, kPhase1Execute, "CPhase1Render") ||
-            !CheckVtable(base, kBuildVtable, kBuildExecute, "CPhase1BuildCommandThread"))
+        if (!CheckVtable(Id::VtPhase1, Id::Phase1Execute, "CPhase1Render") ||
+            !CheckVtable(Id::VtBuild, Id::BuildExecute, "CPhase1BuildCommandThread"))
             return;
-        g_phase1Vt = base + kPhase1Vtable;
-        g_buildVt = base + kBuildVtable;
-        if (CheckVtable(base, kSsaoVtable, kSsaoExecute, "CSSAORender", false) &&
-            CheckVtable(base, kPhase2Vtable, kPhase2Execute, "CPhase2Render", false) &&
-            CheckVtable(base, kPhase3Vtable, kPhase3Execute, "CPhase3Render", false)) {
-            g_ssaoVt = base + kSsaoVtable;
-            g_phase2Vt = base + kPhase2Vtable;
-            g_phase3Vt = base + kPhase3Vtable;
+        g_phase1Vt = hooks::Address(Id::VtPhase1);
+        g_buildVt = hooks::Address(Id::VtBuild);
+        if (CheckVtable(Id::VtSsao, Id::SsaoExecute, "CSSAORender", false) &&
+            CheckVtable(Id::VtPhase2, Id::Phase2Execute, "CPhase2Render", false) &&
+            CheckVtable(Id::VtPhase3, Id::Phase3Execute, "CPhase3Render", false)) {
+            g_ssaoVt = hooks::Address(Id::VtSsao);
+            g_phase2Vt = hooks::Address(Id::VtPhase2);
+            g_phase3Vt = hooks::Address(Id::VtPhase3);
         }
         g_early = Cfg().mvrEarly;
         g_forwardOn = Cfg().mvrForward && g_phase3Vt;

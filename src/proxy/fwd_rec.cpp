@@ -11,12 +11,10 @@ namespace qvfr::fwdrec {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
 
-// Engine layout (Ghidra, AMS2AVX.exe aa43bd68, docs/mvr_optimizations.md O2 step 3).
-constexpr uintptr_t kEngineDevice = 0x2684ea0;            // DAT_142684ea0: the engine device
-constexpr uintptr_t kVelPassKeyA = 0x2670870, kVelPassKeyB = 0x2670868;  // the velocity sub-passes' pass keys
-constexpr size_t kCtxView = 0x27b04;                       // render context: the view being drawn
+// Engine layout (Ghidra, AMS2AVX.exe aa43bd68, docs/mvr_optimizations.md O2 step 3). The engine device, the velocity
+// sub-passes' pass keys and the render context's view field come from the resolver.
 constexpr int kFocusView = 2;
 constexpr size_t kPassCtx = 0x48;                          // pass state: recording context index
 constexpr size_t kDevPassCount = 0xe290, kDevPassCur = 0xe294, kDevPassTable = 0xe2b8;  // 16 B entries, key at +0
@@ -40,7 +38,7 @@ thread_local uint32_t t_kept = 0, t_skipped = 0, t_drewCount = 0;
 void __fastcall D_ForwardDraw(uint32_t recCtx, uint8_t* ctx, void* a3, void* a4) {
     const int eye = g_armed.load(std::memory_order_acquire);
     int view = -1;
-    if (eye >= 0 && ctx && hooks::TryRead(ctx + kCtxView, &view, 4) && view == kFocusView && t_rec < 0) {
+    if (eye >= 0 && ctx && hooks::TryRead(ctx + hooks::Value(Id::CtxView), &view, 4) && view == kFocusView && t_rec < 0) {
         t_rec = eye;
         t_drew = false;
         t_kept = t_skipped = t_drewCount = 0;
@@ -90,8 +88,8 @@ uint64_t __fastcall D_Submit(uint8_t* dev, uint8_t* pass, uint32_t layer, void* 
 bool Install() {
     if (g_installed) return true;
     if (!hooks::EngineAvailable()) return false;
-    void* fwd = (void*)hooks::Address(Anchor::ForwardDraw);
-    void* sub = (void*)hooks::Address(Anchor::DeviceSubmit);
+    void* fwd = (void*)hooks::Address(Id::ForwardDraw);
+    void* sub = (void*)hooks::Address(Id::DeviceSubmit);
     if (!fwd || !sub) {
         Log("Focus forward recording: anchors not found; its velocity sub-passes stay as they are");
         return false;
@@ -140,7 +138,8 @@ bool SelfTest(char* out, size_t n) {
     const SubmitFn saveSub = o_submit;
     o_forwardDraw = &FakeForward;
     o_submit = &FakeSubmit;
-    std::vector<uint8_t> dev(0xe300), pass(0x50), ctx(kCtxView + 4);
+    const size_t ctxView = hooks::Value(Id::CtxView);
+    std::vector<uint8_t> dev(0xe300), pass(0x50), ctx(ctxView + 4);
     const uint64_t table[3][2] = {{111, 0}, {222, 0}, {333, 0}};
     *(uint32_t*)(dev.data() + kDevPassCount) = 3;
     *(const void**)(dev.data() + kDevPassTable) = table;
@@ -156,7 +155,7 @@ bool SelfTest(char* out, size_t n) {
         g_seen = false;
         g_kept = g_skipped = g_drew = 0;
         if (arm) g_armed = 0;
-        *(int*)(ctx.data() + kCtxView) = view;
+        *(int*)(ctx.data() + ctxView) = view;
         g_tCalls = 0;
         D_ForwardDraw(0, ctx.data(), nullptr, nullptr);
         return Disarm();
@@ -188,13 +187,13 @@ bool Arm(int eye, const char** why) {
         *why = "hooks not installed";
         return false;
     }
-    const uintptr_t base = hooks::ExeBase();
     uint8_t* dev = nullptr;
     uint64_t a = 0, b = 0;
     uint32_t n = 0;
     uint8_t* table = nullptr;
-    if (!hooks::TryRead((void*)(base + kEngineDevice), &dev, 8) || !dev ||
-        !hooks::TryRead((void*)(base + kVelPassKeyA), &a, 8) || !hooks::TryRead((void*)(base + kVelPassKeyB), &b, 8) ||
+    if (!hooks::TryRead((void*)hooks::Address(Id::EngineDevice), &dev, 8) || !dev ||
+        !hooks::TryRead((void*)hooks::Address(Id::VelPassKeyA), &a, 8) ||
+        !hooks::TryRead((void*)hooks::Address(Id::VelPassKeyB), &b, 8) ||
         !hooks::TryRead(dev + kDevPassCount, &n, 4) || !hooks::TryRead(dev + kDevPassTable, &table, 8)) {
         *why = "engine device or pass keys unreadable";
         return false;

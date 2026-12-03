@@ -24,7 +24,7 @@ namespace qvfr::clones {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
 
 // Engine object layout, AMS2AVX.exe build aa43bd68 (M7.1, M7.3 and M7.4, docs/ams2-renderer.md).
 // Texture object (0x108 B, vtable 0x21192f8, ctor 0x1699170, dtor 0x169c280): the D3D11 texture at +0x58, its views
@@ -3135,12 +3135,12 @@ void LogProofLocked(Set si) {
 
 bool InstallEngineHooks() {
     bool ok = true;
-    ok &= hooks::Create(Anchor::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
-    ok &= hooks::Create(Anchor::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
+    ok &= hooks::Create(Id::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
+    ok &= hooks::Create(Id::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
     // Without both destructors an object could be freed with the clones in it: no factory hooks then.
     if (ok) {
-        ok &= hooks::Create(Anchor::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
-        ok &= hooks::Create(Anchor::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
+        ok &= hooks::Create(Id::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
+        ok &= hooks::Create(Id::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
     }
     std::lock_guard lock(g_cm);
     g_installed = ok;

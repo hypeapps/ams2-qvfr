@@ -165,6 +165,7 @@ add_library(qvfr_proxy SHARED
   callers.cpp
   clones.cpp
   hooks.cpp
+  resolve.cpp
   hook_prof.cpp
   probe.cpp
   quad.cpp

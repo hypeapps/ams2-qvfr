@@ -43,7 +43,7 @@ namespace qvfr::dlaa {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
 
 // CTAAControl resolve and locks (vtable slots 8 and 7): this, source color, normal/stencil, render context, camera,
 // an 8-byte argument, view slot. They record into the engine's command buffers; the D3D11 draw comes at replay.
@@ -54,7 +54,6 @@ TaaFn o_resolve = nullptr;
 TaaFn o_locks = nullptr;
 DrawIndexedFn o_drawIndexed = nullptr;
 
-constexpr size_t kJitterOffset = 0x1e50;  // engine device: float2 projection offset per render context (SetJitter)
 constexpr uint32_t kMaxCtx = 16;
 constexpr int kMaxEvalFails = 20;  // consecutive failed evaluations before the game's TAA takes over for the session
 enum { kNotTaa, kDone, kFailed };  // what a DrawIndexed(6) turned out to be
@@ -1590,7 +1589,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 j[0] = g_jit[0];
                 j[1] = g_jit[1];
             } else if (ctx < kMaxCtx) {
-                hooks::TryRead((const uint8_t*)dev + kJitterOffset + ctx * 8, j, sizeof(j));
+                hooks::TryRead((const uint8_t*)dev + hooks::Value(Id::JitterOffset) + ctx * 8, j, sizeof(j));
             }
         }
         if (g_diagLogs < 12 && dev) {
@@ -2097,17 +2096,12 @@ void Install() {
         return;
     }
     Protect("Install", [&] {
-        const uint8_t* load = (const uint8_t*)hooks::Address(Anchor::TaaResolveDeviceLoad);
-        if (!load || load[0] != 0x48 || load[1] != 0x8B || load[2] != 0x0D) {
-            Log("DLAA: device load does not match; no DLAA");
-            return;
-        }
-        g_devGlobal = (void**)(load + 7 + *(const int32_t*)(load + 3));
-        bool ok = hooks::Create(Anchor::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
-        ok &= hooks::Create(Anchor::TaaLocks, (void*)D_Locks, (void**)&o_locks);
-        ok &= hooks::Create(Anchor::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
+        g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
+        bool ok = hooks::Create(Id::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
+        ok &= hooks::Create(Id::TaaLocks, (void*)D_Locks, (void**)&o_locks);
+        ok &= hooks::Create(Id::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
         // Optional: without it the game's jitter stays and DLSS still runs.
-        g_getJitterHooked = ok && hooks::Create(Anchor::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
+        g_getJitterHooked = ok && hooks::Create(Id::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
         if (ok && !g_getJitterHooked) Log("DLAA: GetJitter hook failed; the game's jitter stays ([dlaa] jitter ignored)");
         g_installed = ok;
         g_on = ok;
