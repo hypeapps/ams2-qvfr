@@ -56,7 +56,9 @@ struct TestScenario {
 const TestScenario kTestScenarios[] = {
     {"unverified build: every value from the scan, all modules on", ""},
     {"SceneProcess fails: only focus culling off", "SceneProcess"},
-    {"TaaResolveDeviceLoad fails: DLAA, TAA views and MVR off, quad views on", "TaaResolveDeviceLoad"},
+    {"CmdBufVtable fails: only MVR off, quad views and DLAA on", "CmdBufVtable"},
+    {"TaaResolveDeviceLoad fails: with the game's TAA on, quad views off, stereo at the SteamVR size",
+     "TaaResolveDeviceLoad"},
     {"BuilderLoopCmp fails: quad views off, the game renders stereo at the SteamVR size", "BuilderLoopCmp"},
     {"the camera check fails in the game: outer only after a few seconds, remembered for the next start",
      "camera_check"},
@@ -141,6 +143,21 @@ void ComputeModules() {
         if (n > 4) lacks += " and " + std::to_string(n - 4) + " more";
         g_ready[m] = n == 0;
         g_lacks[m] = n ? "the scan did not find " + lacks : "";
+    }
+    // With the game's TAA on, the focus views need their own TAA history (taa_views): with outer R's, focus L gets the
+    // right eye's history and the two eyes no longer match.
+    const int core = (int)Module::Core, taa = (int)Module::Taa;
+    if (g_ready[core] && !g_ready[taa] && Cfg().taaViews && sysinfo::GameSetting("temporalantialiasenabled") == "1") {
+        const std::string why = "the game's TAA is on and the focus views' own TAA is not available: " + g_lacks[taa];
+        for (int m = 0; m < resolve::kModules; ++m) {
+            if ((Module)m == Module::Check || (Module)m == Module::Taa || !g_ready[m]) continue;
+            bool needsCore = (Module)m == Module::Core;
+            for (size_t i = 0; i < resolve::kCount && !needsCore; ++i)
+                needsCore = resolve::ModuleOf((Id)i) == Module::Core && resolve::Needs((Module)m, (Id)i);
+            if (!needsCore) continue;
+            g_ready[m] = false;
+            g_lacks[m] = why;
+        }
     }
 }
 
@@ -239,6 +256,8 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
                 bool clearState) {
     g_unverified = true;
     const std::string build = file + ", unverified build (SHA256 " + g_sha.substr(0, 8) + "...)";
+    const char* why = known ? "(a test of the mod's scan: [debug] resolve_table=0, resolve_fail or resolve_test)"
+                            : "(probably after a game update)";
     Log("Resolve: %s; the values come from the scan of the game in memory",
         known ? "the mod's table of this build is not used ([debug] resolve_table=0, resolve_fail or resolve_test)"
               : "unverified build: not in the mod's table");
@@ -248,10 +267,9 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
         Log("Hooks: %s; engine hooks off", g_offWhy.c_str());
         diag::Set("Game", build + ": quad views off, the scan did not run");
         diag::Report(diag::Level::Serious, "exe-build",
-                     "This %s build is not one the mod was checked on (probably after a game update), and the mod "
-                     "could not scan it. Quad views are off and the game renders as without the mod; look for a mod "
-                     "update.",
-                     file.c_str());
+                     "This %s build is not one the mod was checked on %s, and the mod could not scan it. Quad "
+                     "views are off and the game renders as without the mod; look for a mod update.",
+                     file.c_str(), why);
         return;
     }
     int byStatus[6] = {};
@@ -309,13 +327,12 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
     Log("Resolve: modules: %s", ModulesText(false).c_str());
     const std::string off = ModulesText(true);
     if (!g_ready[(int)Module::Core]) {
-        Log("Hooks: the scan did not find every value quad views need; the game renders stereo as usual");
-        diag::Set("Game", build + ": quad views off, the scan did not find everything they need");
+        Log("Hooks: quad views off (%s); the game renders stereo as usual", g_lacks[(int)Module::Core].c_str());
+        diag::Set("Game", build + ": quad views off");
         diag::Report(diag::Level::Serious, "exe-build",
-                     "This %s build is not one the mod was checked on (probably after a game update), and the mod "
-                     "did not find in it everything quad views need (%s). Quad views are off and the game renders as "
-                     "without the mod; look for a mod update.",
-                     file.c_str(), g_lacks[(int)Module::Core].c_str());
+                     "This %s build is not one the mod was checked on %s, and quad views cannot run on it (%s). Quad "
+                     "views are off and the game renders as without the mod; look for a mod update.",
+                     file.c_str(), why, g_lacks[(int)Module::Core].c_str());
         return;
     }
     StateSet(L"revision", revision);
@@ -323,10 +340,10 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
     g_pending = true;
     diag::Set("Game", build + ": the mod runs on its scan" + (off.empty() ? "" : "; off: " + off));
     diag::Report(diag::Level::Warning, "exe-unverified",
-                 "This %s build is not one the mod was checked on (probably after a game update). The mod found what "
-                 "it needs in the game and runs on its own scan%s%s. If the image looks wrong, set quad views to off "
-                 "and send the newest x64\\qvfr\\logs\\qvfr_*.log to the mod's author.",
-                 file.c_str(), off.empty() ? "" : "; off: ", off.c_str());
+                 "This %s build is not one the mod was checked on %s. The mod found what it needs in the game and "
+                 "runs on its own scan%s%s. If the image looks wrong, set quad views to off and send the newest "
+                 "x64\\qvfr\\logs\\qvfr_*.log to the mod's author.",
+                 file.c_str(), why, off.empty() ? "" : "; off: ", off.c_str());
 }
 
 void IdentifyExe() {
