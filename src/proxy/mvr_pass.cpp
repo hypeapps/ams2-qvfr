@@ -72,6 +72,10 @@ JitterFn g_jitterFn = nullptr;
 uint32_t g_gen = 0;
 uint64_t g_frame = 0;
 bool g_enabled = false;  // this frame
+// A game shader the patch refused because it declares a slot MVR binds (VS or PS constant buffer 3, PS t21..) drew in
+// an MVR pass: MVR stays off for the session (render thread).
+bool g_slotOff = false;
+uint64_t g_slotDraws = 0;
 
 ID3D11DeviceContext* Imm() { return g_testCtx ? g_testCtx : gpu::Context(); }
 
@@ -1101,6 +1105,18 @@ void ReleaseAll() {
     g_velOut = VelDepth{};
     ResetLiveTrack();
     g_g = Gpu{};
+}
+
+// Render thread, in a pass: a draw or VS set with a shader on MVR's slots (mvrvs::SlotClash, mvrps::Info::slotClash).
+// The pass in progress finishes; from the next frame start the focus groups run their own pass.
+void SlotClash(const char* what, const char* sum) {
+    ++g_slotDraws;
+    if (g_slotOff) return;
+    g_slotOff = true;
+    Log("MVR G-buffer: WARNING: the game's %s%s%s uses a slot MVR binds (VS and PS constant buffer %u, PS t%u..t%u) and "
+        "drew in an MVR pass (frame %llu); MVR off for this session (the focus groups run their own pass)",
+        what, sum && *sum ? " " : "", sum ? sum : "", mvrvs::kCbSlot, mvrps::kTexBase,
+        mvrps::kTexBase + mvrps::kTextures - 1, (unsigned long long)g_frame);
 }
 
 void Fail(const char* where, unsigned long code) {
@@ -2233,6 +2249,7 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         hookprof::SubScope prof(hookprof::SPsInfo);
         info = mvrps::InfoOfRt(ps);
     }
+    if (info.slotClash) SlotClash("pixel shader", nullptr);
     const bool psOk = info.kind == mvrps::Kind::Patched || info.kind == mvrps::Kind::NotNeeded;
     if (p.other) {
         ++p.otherDraws;
@@ -2294,6 +2311,7 @@ void GbufDraw(ID3D11DeviceContext* c) {
         hookprof::SubScope prof(hookprof::SPsInfo);
         info = mvrps::InfoOfRt(ps);
     }
+    if (info.slotClash) SlotClash("pixel shader", nullptr);
     if (info.kind != mvrps::Kind::Patched) return;
     if (!p.gbufPsBound) {
         c->PSGetConstantBuffers(mvrps::kCbSlot, 1, &p.psSlot3);
@@ -4445,6 +4463,8 @@ void OnVs(ID3D11DeviceContext* c, ID3D11VertexShader* vs) {
                 FillM(c);
             } else {
                 ++p.plainSets;
+                char sum[40];
+                if (mvrvs::SlotClash(vs, sum)) SlotClash("vertex shader", sum);
             }
             // B20 K4: in the corner layout an unpatched VS draws view 0 at outer's viewport (not while paused at
             // targets of another size, whose viewports stay the game's; the bind that ends the pause sets it).
@@ -4468,6 +4488,8 @@ void OnVs(ID3D11DeviceContext* c, ID3D11VertexShader* vs) {
             want = 2;
         } else {
             ++p.plainSets;
+            char clash[40];
+            if (mvrvs::SlotClash(vs, clash)) SlotClash("vertex shader", clash);
             if (shot) {
                 auto it = std::find_if(g_shot.plain.begin(), g_shot.plain.end(),
                                        [&](const auto& e) { return e.first == sum; });
@@ -4702,6 +4724,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
 void SetJitterSource(JitterFn fn) { g_jitterFn = fn; }
 
 bool On() { return g_on.load(std::memory_order_relaxed); }
+bool SlotOff() { return g_slotOff; }
 
 bool InstancedDrawHooks() { return g_instHooks; }
 
@@ -4747,7 +4770,7 @@ void OnFrameStart(bool enabled) {
         g_curFocus = -1;
         g_velBound.store(-1, std::memory_order_relaxed);
         g_ltWatch.store(-1, std::memory_order_relaxed);
-        const bool on = enabled && On();
+        const bool on = enabled && On() && !g_slotOff;
         if (on != g_enabled)
             Log("MVR G-buffer: %s (frame %llu)", on ? "ON" : "OFF (the focus groups run their own pass)",
                 (unsigned long long)g_frame);
@@ -6189,7 +6212,11 @@ std::string Describe() {
     char buf[256];
     snprintf(buf, sizeof(buf),
              "MVR G-buffer %s (focus pass from outer: L %llu, R %llu of %llu frames; forward from outer: L %llu, R %llu)",
-             g_dead ? "STOPPED" : !On() ? "off (hooks)" : g_enabled ? "on" : "off (hotkey)",
+             g_dead         ? "STOPPED"
+             : !On()        ? "off (hooks)"
+             : g_slotOff    ? "off (a game shader on its slots)"
+             : g_enabled    ? "on"
+                            : "off (hotkey)",
              (unsigned long long)g_tot.skipped[0], (unsigned long long)g_tot.skipped[1],
              (unsigned long long)g_tot.frames, (unsigned long long)g_ftot.skipped[0],
              (unsigned long long)g_ftot.skipped[1]);
@@ -6577,6 +6604,13 @@ TestLiveState TestLiveGet() {
 
 void TestSetForwardOther(bool on) { g_fwdOther = on; }
 void TestSetGbufferWithForward(bool on) { g_gbufWithFwd = on; }
+
+bool TestSlotOff() { return g_slotOff; }
+uint64_t TestSlotDraws() { return g_slotDraws; }
+void TestSlotReset() {
+    g_slotOff = false;
+    g_slotDraws = 0;
+}
 
 void TestEnd() {
     const bool faulted = g_test.faulted;

@@ -133,7 +133,8 @@ void LoadOriginal(const wchar_t* backend) noexcept {
 void LogHeader() {
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(g_self, self, MAX_PATH);
-    Log("ams2-qvfr openvr_api.dll proxy, build " __DATE__ " " __TIME__);
+    Log("ams2-qvfr openvr_api.dll proxy, build " __DATE__ " " __TIME__ "%s",
+        kDiagBuild ? ", diagnostic build (test hotkey right Ctrl + F7 unless [debug] test_key says otherwise)" : "");
     Log("Proxy: %s", Narrow(self).c_str());
     Log("Mod folder (qvfr.ini, logs, CSV, shots): %s%s", Narrow(BaseDir().wstring()).c_str(),
         BaseDirIsFallback() ? " (x64\\qvfr is not writable, so the temporary folder is used)" : "");

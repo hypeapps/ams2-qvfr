@@ -345,7 +345,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         }
         if (op == kOpDclConstantBuffer) {
             if (len < 4) return refuse("bad constant buffer declaration");
-            if (in[pc + 2] == opt.cbSlot) return refuse("constant buffer slot already used");
+            if (in[pc + 2] == opt.cbSlot) return refuse(kSlotUsed);
             if (in[pc] & 0x800) {  // dynamically indexed: a screen constant there could be read by index (left as is)
                 const uint32_t point = in[pc + 2];
                 const size_t before = consts.size();
@@ -367,7 +367,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
             if (len < 3 || ((in[pc + 1] >> 20) & 3) != 1) return refuse("unsupported resource declaration");
             const uint32_t reg = in[pc + 2];
             if (reg >= opt.texBase && reg < opt.texBase + opt.screenTextures.size())
-                return refuse("texture slot for the extra view already used");
+                return refuse(kTexSlotUsed);
             resourceDecls.emplace_back(pc, reg);
             lastResource = pc + len;
         } else if (op == kOpDclTemps) {

@@ -223,6 +223,11 @@ target_compile_definitions(qvfr_proxy PRIVATE VR_API_EXPORT)
 # so no mutex stays locked after a fault in our code. Directory scope: only this target is built here.
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 target_compile_options(qvfr_proxy PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/EHa>")
+# The diagnostic build for beta testers (CI's manual run, build.ps1 -Diagnostic): the test hotkey is on by default.
+option(QVFR_DIAG_BUILD "Diagnostic build for beta testers" OFF)
+if(QVFR_DIAG_BUILD)
+  target_compile_definitions(qvfr_proxy PRIVATE QVFR_DIAG_BUILD)
+endif()
 # DLAA prototype: the NVIDIA DLSS SDK is optional and stays out of git (its license allows distribution only as object
 # code), so the proxy builds DLSS in only when the SDK is unpacked locally in third_party/.
 set(QVFR_DLSS_SDK ${PROJECT_SOURCE_DIR}/third_party/dlss-310.9.16)

@@ -3610,6 +3610,7 @@ struct Switch {
 const Switch kSwitches[] = {
     {"mvr", true, 0, 1, [] { return (int)g_mvrOn; }, [](int v) { g_mvrOn = v != 0; }},
     {"focus_cull", false, 0, 1, [] { return (int)g_cullOn; }, [](int v) { g_cullOn = v != 0; }},
+    {"clones", false, 0, 1, [] { return (int)g_clonesOn; }, [](int v) { g_clonesOn = v != 0; }},
     {"sun_effects", false, 0, 1, [] { return (int)g_sunOn; }, [](int v) { g_sunOn = v != 0; }},
     // Image check test: the focus projection from a spoiled window (ProjectionWindowLocked).
     {"focus_break", false, 0, 3, [] { return g_focusBreak; }, [](int v) { g_focusBreak = v; }},
@@ -3793,7 +3794,7 @@ Info GetInfo() {
     Safe("GetInfo", [&] {
         std::lock_guard lock(g_m);
         i.on = g_on && g_focus.on;
-        i.mvr = g_mvrOn && mvrpass::On();
+        i.mvr = g_mvrOn && mvrpass::On() && !mvrpass::SlotOff();
         i.dfr = g_focus.dfr;
         i.outerW = g_focus.outerW;
         i.outerH = g_focus.outerH;

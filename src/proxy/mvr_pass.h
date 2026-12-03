@@ -65,6 +65,9 @@ void InstallD3DHooks(ID3D11DeviceContext* imm);
 // probe, so sr_cb does not hook them again (a second hook on a function fails).
 bool InstancedDrawHooks();
 bool On();  // installed and not stopped (cheap)
+// Render thread: a game shader on the slots MVR binds drew in an MVR pass (refused by the patch: it declares VS or PS
+// constant buffer 3 or a PS texture slot of the extra view); MVR stays off for the session, with one WARNING.
+bool SlotOff();
 
 // Render thread, every frame start before the shot is prepared: `enabled` = the setting and the hotkey. Reports the
 // shot comparison of the previous frame.
@@ -359,6 +362,10 @@ ID3D11Texture2D* TestArray(int k);
 // Overrides mvr_depth_bias, mvr_depth_slope and mvr_depth_dilate (steps < 0: the settings).
 void TestDepthBias(int steps, float slope, bool dilate);  // the two-slice copy of target k (not referenced), null when none
 void TestEnd();                     // the next frame start (counters of the frame reset)
+// qvfr_proxy_smoke --mvr-pass: SlotOff, the draws counted with shaders on MVR's slots, and back to none.
+bool TestSlotOff();
+uint64_t TestSlotDraws();
+void TestSlotReset();
 // qvfr_proxy_smoke --mvr-forward: after OnFrameStart and SetWindow, arms the forward test of this frame without shot
 // images, as if focus L's SSAO and lights had run early; `phase3Vtable` stands for CPhase3Render's.
 void TestForward(const void* phase3Vtable);

@@ -16,6 +16,8 @@ namespace {
 std::mutex g_settingsMutex;
 Settings g_configured, g_live;
 bool g_keyDown = false;
+std::wstring g_notice;  // ShowNotice, until g_noticeUntil (NowMs)
+double g_noticeUntil = -1;
 
 std::mutex g_pictureMutex;
 std::shared_ptr<const Picture> g_picture;
@@ -425,6 +427,19 @@ void PollHotkey() {
 
 Settings Current() { std::lock_guard lock(g_settingsMutex); return g_live; }
 
+void ShowNotice(const std::wstring& text, double ms) {
+    std::lock_guard lock(g_settingsMutex);
+    g_notice = text;
+    g_noticeUntil = NowMs() + ms;
+}
+
+Settings Shown() {
+    std::lock_guard lock(g_settingsMutex);
+    Settings s = g_live;
+    if (NowMs() < g_noticeUntil) s.enabled = true;
+    return s;
+}
+
 void SetEnabled(bool on) {
     std::lock_guard lock(g_settingsMutex);
     if (g_live.enabled == on) return;
@@ -438,10 +453,22 @@ std::vector<uint32_t> Render(const perf::Snapshot& value, const Settings& settin
     thread_local Canvas c;
     width = height = 0;
     if (!c.Ok()) return {};
+    std::wstring notice;
+    {
+        std::lock_guard lock(g_settingsMutex);
+        if (NowMs() < g_noticeUntil) notice = g_notice;
+    }
     c.Fill(0, 0, kWidth, kMaxHeight, kBg);
-    width = (uint32_t)Header(c, value, !settings.details);
-    const int bottom = settings.details ? Details(c, value) : (int)kCompactHeight;
-    height = (uint32_t)std::clamp(bottom, (int)kCompactHeight, (int)kMaxHeight);
+    if (!notice.empty()) {
+        width = (uint32_t)(std::min)((int)kWidth, c.Width(notice, c.big) + 2 * kPad);
+        height = kCompactHeight;
+        c.Fill(0, 0, (int)width, (int)height, kBar);
+        c.Text(notice, kPad, 42, c.big, kWhite);
+    } else {
+        width = (uint32_t)Header(c, value, !settings.details);
+        const int bottom = settings.details ? Details(c, value) : (int)kCompactHeight;
+        height = (uint32_t)std::clamp(bottom, (int)kCompactHeight, (int)kMaxHeight);
+    }
     GdiFlush();
     // GDI BGRA -> RGBA with straight alpha (the layer declares unpremultiplied): rounded corners, smooth at the edge,
     // and a thin border along it. Only the band along the edge needs the shape.
@@ -653,7 +680,7 @@ bool Overlay::Paint(const Picture& picture, float opacity) {
 
 bool Overlay::Prepare(const XrFrameEndInfo* input, XrFrameEndInfo& output, XrCompositionLayerQuad& quad,
                       std::vector<const XrCompositionLayerBaseHeader*>& layers, bool shouldRender) {
-    const Settings settings = Current();
+    const Settings settings = Shown();
     if (!settings.enabled || !shouldRender || !Scene(input) || failed_) return false;
     if (!device_ || !context_ || !space_ || !api_.Complete()) { Disable("requires OpenXR with D3D11 and VIEW space"); return false; }
     if (input->layerCount >= maxLayers_) return false;  // never exceed the runtime's layer limit

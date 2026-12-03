@@ -114,7 +114,7 @@ void Place(vr::IVROverlay* ov, const Settings& s) {
 
 void Tick() {
     vr::IVROverlay* ov = wrap::RealOverlay();
-    const Settings s = Current();
+    const Settings s = Shown();
     if (!s.enabled || g.failed || XrPresenting()) {
         Hide(ov);
         return;

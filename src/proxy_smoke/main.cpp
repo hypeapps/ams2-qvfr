@@ -17,7 +17,7 @@
 //                                     (engine hooks off on this exe, D3D11 hooks on, the copy into Submit found, clears
 //                                     counted). No Draw: an empty Draw costs several ms in the NVIDIA driver.
 //   --quad                            [quad] mode=quad; after VR_Shutdown checks that nothing was hooked or patched
-//                                     (this exe is not the supported AMS2AVX.exe)
+//                                     (the scan finds no engine values in this exe)
 //   --dlaa                            [dlaa] mode=dlaa; after VR_Shutdown checks that DLAA stayed off on this exe
 //                                     (no engine or draw hooks, no faults)
 //   --shots                           without SteamVR and without the proxy DLL: the proxy's shot module on synthetic
@@ -315,7 +315,7 @@ int CheckProbe(const fs::path& logDir) {
     return ok ? 0 : 4;
 }
 
-// Quad mode on a foreign exe: the supported-build check fails, so no engine hook and no builder patch.
+// Quad mode on a foreign exe: the scan finds no engine values, so no engine hook and no builder patch.
 int CheckQuad(const fs::path& logDir) {
     fs::path log = NewestLog(logDir);
     std::ifstream in(log);
@@ -329,7 +329,7 @@ int CheckQuad(const fs::path& logDir) {
     std::string line;
     while (std::getline(in, line)) {
         settings |= line.find("Settings: [quad] mode=quad") != std::string::npos;
-        notSupported |= line.find("Quad: exe not supported") != std::string::npos;
+        notSupported |= line.find("Quad: off on this game build") != std::string::npos;
         hooked |= line.find("Quad: engine hooks installed") != std::string::npos ||
                   line.find("builder patch applied") != std::string::npos;
         faults |= line.find("in quad mode") != std::string::npos;
@@ -339,14 +339,16 @@ int CheckQuad(const fs::path& logDir) {
                    line.find("size returned to the game") != std::string::npos;
         preset |= line.find("Settings: [quad] preset=balanced (peripheral_multiplier 0.50, focus section 0.35 x 0.35, "
                             "fixed section 0.50 x 0.45)") != std::string::npos;
-        exeWarning |= line.find("WARNING: The game runs as qvfr_proxy_smoke.exe") != std::string::npos;
+        exeWarning |= line.find("WARNING: This qvfr_proxy_smoke.exe build is not one the mod was checked on") !=
+                      std::string::npos;
         boxOff |= line.find("Warning box: off ([log] warning_box=0), 1 serious finding(s)") != std::string::npos;
         detected |= line.find("] Detected (") != std::string::npos;
-        detectedGame |= line.find("  Game: qvfr_proxy_smoke.exe (not AMS2AVX.exe): quad views off") != std::string::npos;
+        detectedGame |= line.find("  Game: qvfr_proxy_smoke.exe, unverified build") != std::string::npos &&
+                        line.find("quad views off") != std::string::npos;
     }
     bool ok = settings && notSupported && !hooked && !faults && size && !resized && preset && exeWarning && boxOff &&
               detected && detectedGame;
-    printf("Quad check %s: settings %d, exe not supported %d, hooks or patch %d, faults %d, size logged %d, size "
+    printf("Quad check %s: settings %d, off on this game build %d, hooks or patch %d, faults %d, size logged %d, size "
            "replaced %d, preset %d, exe warning %d, box off %d, Detected block %d with the game line %d (%ls)\n",
            ok ? "OK" : "FAILED", settings, notSupported, hooked, faults, size, resized, preset, exeWarning, boxOff,
            detected, detectedGame, log.filename().c_str());
@@ -365,7 +367,7 @@ int CheckDlaa(const fs::path& logDir) {
     while (std::getline(in, line)) {
         settings |= line.find("Settings: [dlaa] mode=dlaa") != std::string::npos;
         // A proxy without the DLSS SDK says so instead of checking the exe.
-        off |= line.find("DLAA: exe not supported") != std::string::npos ||
+        off |= line.find("DLAA: off on this game build") != std::string::npos ||
                line.find("DLAA: this proxy was built without the NVIDIA DLSS SDK") != std::string::npos;
         hooked |= line.find("DLAA: engine hooks installed") != std::string::npos ||
                   line.find("DLAA: D3D11 draw hooks") != std::string::npos;
