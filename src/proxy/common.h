@@ -147,6 +147,13 @@ struct Config {
     // more with DFR; alpha-tested leaves thinned out). The hotkey (taa_views_modifier + taa_motion_fix_key) switches.
     bool taaMotionFix = true;
     int taaMotionFixKey = 0;
+    // The scan of the game exe (hooks.h); a change needs a restart. resolve_table=0: the values come from the scan as
+    // on a build the mod was not checked on. resolve_fail: items, or the check "camera_check", that fail on purpose
+    // (also takes the values from the scan). resolve_test=1: each start of the game runs the next scenario of the
+    // scan test (hooks.cpp, kTestScenarios).
+    bool resolveTable = true;
+    std::string resolveFail;
+    bool resolveTest = false;
     // Execute time of every task of the eye groups, one log line per group with the stats (M9 step 4 diagnostics).
     bool taskProfile = false;
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats

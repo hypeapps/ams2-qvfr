@@ -8,6 +8,7 @@
 namespace qvfr::sysinfo {
 
 std::string HashFile(const fs::path& path, const wchar_t* algorithm);  // BCRYPT_SHA256_ALGORITHM, BCRYPT_MD5_ALGORITHM
+std::string Version(const fs::path& path);  // the file's VERSIONINFO as a.b.c.d ("" = none)
 
 void LogProcessInfo();               // exe, command line, working directory, Windows; the exe SHA256 is computed in the background
 void LogModules(const char* when);   // the full list the first time, then only new modules

@@ -44,6 +44,7 @@ namespace qvfr::dlaa {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // CTAAControl resolve and locks (vtable slots 8 and 7): this, source color, normal/stencil, render context, camera,
 // an 8-byte argument, view slot. They record into the engine's command buffers; the D3D11 draw comes at replay.
@@ -2078,9 +2079,12 @@ void Install() {
     if (Cfg().quadMode == QuadMode::Quad && !Cfg().taaViews)
         Log("DLAA: [debug] taa_views=0: the focus views share outer R's TAA targets and get motion vectors without the "
             "focus window's motion (smearing in the focus area)");
-    if (!hooks::EngineAvailable()) {
-        Log("DLAA: exe not supported (see the Hooks lines); the game's TAA stays");
-        SetState("off: unsupported game build");
+    // In quad mode DLAA runs on the quad views, so it needs them as well.
+    const Module need = !hooks::Ready(Module::Taa) || Cfg().quadMode != QuadMode::Quad ? Module::Taa : Module::Core;
+    if (!hooks::Ready(need)) {
+        Log("DLAA: off on this game build (%s%s; see the Resolve lines); the game's TAA stays",
+            need == Module::Core ? "quad views off: " : "", hooks::Lacks(need).c_str());
+        SetState("off: not available on this game build");
         return;
     }
     if (sysinfo::GameSetting("temporalantialiasenabled") != "1")

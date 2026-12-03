@@ -25,6 +25,7 @@ namespace qvfr::clones {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // Engine object layout, AMS2AVX.exe build aa43bd68 (M7.1, M7.3 and M7.4, docs/ams2-renderer.md).
 // Texture object (0x108 B, vtable 0x21192f8, ctor 0x1699170, dtor 0x169c280): the D3D11 texture at +0x58, its views
@@ -3134,6 +3135,13 @@ void LogProofLocked(Set si) {
 // ---------------------------------------------------------------- public
 
 bool InstallEngineHooks() {
+    if (!hooks::Ready(Module::Clones)) {
+        Log("Clones: off on this game build (%s; see the Resolve lines)", hooks::Lacks(Module::Clones).c_str());
+        std::lock_guard lock(g_cm);
+        g_failed = true;
+        g_phase = Failed;
+        return false;
+    }
     bool ok = true;
     ok &= hooks::Create(Id::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
     ok &= hooks::Create(Id::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);

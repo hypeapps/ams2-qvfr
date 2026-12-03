@@ -12,6 +12,7 @@ namespace qvfr::fwdrec {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // Engine layout (Ghidra, AMS2AVX.exe aa43bd68, docs/mvr_optimizations.md O2 step 3). The engine device, the velocity
 // sub-passes' pass keys and the render context's view field come from the resolver.
@@ -87,7 +88,12 @@ uint64_t __fastcall D_Submit(uint8_t* dev, uint8_t* pass, uint32_t layer, void* 
 
 bool Install() {
     if (g_installed) return true;
-    if (!hooks::EngineAvailable()) return false;
+    if (!hooks::Ready(Module::Fwd)) {
+        Log("Focus forward recording: off on this game build (%s; see the Resolve lines); its velocity sub-passes "
+            "stay as they are",
+            hooks::Lacks(Module::Fwd).c_str());
+        return false;
+    }
     void* fwd = (void*)hooks::Address(Id::ForwardDraw);
     void* sub = (void*)hooks::Address(Id::DeviceSubmit);
     if (!fwd || !sub) {

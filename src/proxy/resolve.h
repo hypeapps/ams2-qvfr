@@ -15,7 +15,14 @@ namespace qvfr::resolve {
 enum class Kind : uint8_t { Func, Code, Vtable, Global, Offset, Value };
 
 // The part of the mod that cannot work without the item. Check: only a consistency check, nothing depends on it.
-enum class Module : uint8_t { Core, Watchdog, Clones, Cull, Taa, Mvr, Fwd, Probe, Check };
+// Core: quad views; Watchdog: the quad <-> outer only switch; LiveTrack: MVR's early live track step; Probe: [quad]
+// mode=probe.
+enum class Module : uint8_t { Core, Watchdog, Clones, Cull, Taa, Mvr, Fwd, LiveTrack, Probe, Check };
+constexpr int kModules = (int)Module::Check + 1;
+
+// Raised when the items, the rules or a check in the game change: failures remembered on an unverified build count
+// only for the revision they were found with.
+constexpr int kSpecRevision = 1;
 
 enum class Id : int {
 #define QVFR_RESOLVE_ITEM(id, kind, module, desc) id,
@@ -60,7 +67,13 @@ struct Result {
     uint64_t Get(Id id) const { return items[(int)id].value; }
 };
 
-Result Run(const Image& image);
+// fail: items that fail as missing whatever the image holds (a test of what goes off without them); the items found
+// from them come out blocked.
+Result Run(const Image& image, const std::vector<Id>& fail = {});
+
+// Whether module m cannot work without item id: the module's own items and those of the modules it runs on.
+bool Needs(Module m, Id id);
+bool Find(const std::string& name, Id* out);
 
 const char* Name(Id id);
 const char* Describe(Id id);

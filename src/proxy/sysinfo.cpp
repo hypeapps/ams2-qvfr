@@ -82,6 +82,8 @@ fs::path GameDocsDir() {
 
 }  // namespace
 
+std::string Version(const fs::path& path) { return FileVersion(path.wstring()); }
+
 std::string HashFile(const fs::path& path, const wchar_t* algorithm) {
     std::string result;
     BCRYPT_ALG_HANDLE alg = nullptr;

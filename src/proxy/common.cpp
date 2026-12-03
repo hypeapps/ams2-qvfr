@@ -409,6 +409,9 @@ Config ReadConfig(const fs::path& ini) {
     c.taaViewsKey = IniInt(ini, L"debug", L"taa_views_key", c.taaViewsKey);
     c.taaMotionFix = IniInt(ini, L"debug", L"taa_motion_fix", 1) != 0;
     c.taaMotionFixKey = IniInt(ini, L"debug", L"taa_motion_fix_key", c.taaMotionFixKey);
+    c.resolveTable = IniInt(ini, L"debug", L"resolve_table", 1) != 0;
+    c.resolveFail = Narrow(IniPathValue(ini, L"debug", L"resolve_fail"));
+    c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;

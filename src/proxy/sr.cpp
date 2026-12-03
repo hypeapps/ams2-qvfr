@@ -21,6 +21,7 @@ namespace qvfr::sr {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_fault{false};
@@ -216,8 +217,11 @@ void Install() {
     Log("DLSS SR: this proxy was built without the NVIDIA DLSS SDK; the game renders as usual");
     return;
 #else
-    if (!hooks::EngineAvailable()) {
-        Log("DLSS SR: exe not supported (see the Hooks lines); the game renders as usual");
+    // DLSS in the TAA hooks scales the scene up; without them the scene would stay at the render size.
+    const Module need = hooks::Ready(Module::Clones) ? Module::Taa : Module::Clones;
+    if (!hooks::Ready(need)) {
+        Log("DLSS SR: off on this game build (%s; see the Resolve lines); the game renders as usual",
+            hooks::Lacks(need).c_str());
         return;
     }
     Guard("Install", [&] {

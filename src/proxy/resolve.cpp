@@ -417,7 +417,14 @@ private:
 
 class Runner {
 public:
-    Runner(const Pe& pe, Result& r) : pe_(pe), r_(r), last_(std::chrono::steady_clock::now()) {}
+    Runner(const Pe& pe, Result& r, const std::vector<Id>& fail)
+        : pe_(pe), r_(r), fail_(fail), last_(std::chrono::steady_clock::now()) {}
+
+    bool Forced(Id id) {
+        if (std::find(fail_.begin(), fail_.end(), id) == fail_.end()) return false;
+        Fail(id, Status::Missing, 0, "", "failed on purpose ([debug] resolve_fail)");
+        return true;
+    }
 
     void Stamp(Item& it) {
         const auto now = std::chrono::steady_clock::now();
@@ -430,6 +437,7 @@ public:
     uint64_t Get(Id id) const { return r_.items[(int)id].value; }
 
     void Set(Id id, uint64_t v, uint32_t hits, const std::string& how) {
+        if (Forced(id)) return;
         Item& it = At(id);
         Stamp(it);
         it.status = Status::Ok;
@@ -480,6 +488,7 @@ public:
 
     // Pattern search with the rule "exactly one hit". Returns the hit or nullopt after marking the item.
     bool One(Id id, const char* pattern, const std::vector<Range>& scope, Match& out, const char* how = nullptr) {
+        if (Forced(id)) return false;
         Pattern p(pattern);
         std::string h = how ? how : "pattern";
         if (!p.ok) {
@@ -563,6 +572,7 @@ public:
             Fail(id, Status::Missing, 0, how, "no candidate");
             return;
         }
+        if (Forced(id)) return;
         Item& it = At(id);
         Stamp(it);
         it.status = Status::Runtime;
@@ -592,6 +602,7 @@ public:
 
     const Pe& pe_;
     Result& r_;
+    const std::vector<Id>& fail_;
     std::chrono::steady_clock::time_point last_;
 };
 
@@ -941,17 +952,44 @@ void Spec(Runner& R) {
 
 }  // namespace
 
-Result Run(const Image& image) {
+Result Run(const Image& image, const std::vector<Id>& fail) {
     Result r;
     auto t0 = std::chrono::steady_clock::now();
     Pe pe;
     r.imageError = pe.Open(image);
     if (r.imageError.empty()) {
-        Runner run(pe, r);
+        Runner run(pe, r, fail);
         Spec(run);
     }
     r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return r;
+}
+
+bool Needs(Module m, Id id) {
+    const Module of = ModuleOf(id);
+    if (of == Module::Check) return false;
+    if (of == m) return true;
+    // MVR waits for the engine's workers through the device global; its passes run in the executor patch.
+    const bool mvr = of == Module::Core || of == Module::Watchdog || of == Module::Mvr || id == Id::EngineDevice;
+    switch (m) {
+    case Module::Watchdog:
+    case Module::Clones:
+    case Module::Cull: return of == Module::Core;
+    case Module::Mvr:
+    case Module::Fwd:
+    case Module::LiveTrack: return mvr;
+    case Module::Probe: return of == Module::Core || id == Id::CtxView;
+    default: return false;
+    }
+}
+
+bool Find(const std::string& name, Id* out) {
+    for (size_t i = 0; i < kCount; ++i)
+        if (_stricmp(name.c_str(), kDefs[i].name) == 0) {
+            *out = (Id)i;
+            return true;
+        }
+    return false;
 }
 
 const char* Name(Id id) { return (size_t)id < kCount ? kDefs[(int)id].name : "?"; }
@@ -980,6 +1018,7 @@ const char* Name(Module m) {
     case Module::Taa: return "taa";
     case Module::Mvr: return "mvr";
     case Module::Fwd: return "fwd";
+    case Module::LiveTrack: return "livetrack";
     case Module::Probe: return "probe";
     case Module::Check: return "check";
     }

@@ -23,6 +23,7 @@ namespace qvfr::taaviews {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // CTAAControl (docs/ams2-renderer.md, "TAA i bufor prędkości"). The vtable, the device field and the first arrays come
 // from the resolver; the rest of the layout is the same on every build checked so far.
@@ -317,7 +318,12 @@ void __fastcall D_ReleaseAll(void* taa) {
 
 bool Install() {
     if (g_installed) return true;
-    if (!hooks::EngineAvailable()) return false;
+    if (!hooks::Ready(Module::Taa)) {
+        Log("TAA views: off on this game build (%s; see the Resolve lines); the focus views share outer R's TAA state",
+            hooks::Lacks(Module::Taa).c_str());
+        SetState("off: not available on this game build");
+        return false;
+    }
     Protect("Install", [&] {
         g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
         for (int k = 0; k < kArrays; ++k) {

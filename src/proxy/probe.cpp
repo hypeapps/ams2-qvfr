@@ -17,6 +17,7 @@ namespace qvfr::probe {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // Engine layout from M3 (docs/ams2-renderer.md), AMS2AVX.exe build aa43bd68.
 constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}, stride 0x18
@@ -820,7 +821,7 @@ void Install() {
     Safe("Install", [&] {
         if (!Cfg().probeEngine) {
             Log("Probe: engine hooks off (probe_engine=0)");
-        } else if (hooks::EngineAvailable()) {
+        } else if (hooks::Ready(Module::Probe)) {
             bool ok = true;
             ok &= hooks::Create(Id::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
             ok &= hooks::Create(Id::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
@@ -834,7 +835,8 @@ void Install() {
             Log("Probe: engine hooks %s (builder, eye task ctors and Execute, CEndFrame, camera functor)",
                 ok ? "installed" : "INCOMPLETE");
         } else {
-            Log("Probe: engine hooks off (exe not supported, see the Hooks lines); D3D11 counters only");
+            Log("Probe: engine hooks off on this game build (%s; see the Resolve lines); D3D11 counters only",
+                hooks::Lacks(Module::Probe).c_str());
         }
         std::lock_guard lock(g_m);
         g_detailLeft = Cfg().probeFrames;

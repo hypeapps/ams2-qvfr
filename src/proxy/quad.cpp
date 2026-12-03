@@ -46,6 +46,7 @@ namespace qvfr::quad {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // DLSS SR in quad views, in a proxy built with the DLSS SDK. A game started with [dlaa] mode=dlss has it from the start;
 // one started with mode=dlaa turns it on at the first render scale below 1 (TurnSrOnLocked) and keeps it for the rest of
@@ -53,7 +54,8 @@ using hooks::Id;
 bool g_srOn = false;
 bool SrAtStart() {
 #ifdef QVFR_HAVE_DLSS
-    return Cfg().dlaa && Cfg().dlaaSr;
+    // DLSS in the TAA hooks scales the scene up; without them the scene would stay at the render size.
+    return Cfg().dlaa && Cfg().dlaaSr && hooks::Ready(Module::Taa);
 #else
     return false;
 #endif
@@ -279,6 +281,8 @@ struct Focus {
 // About one second of frames with both focus groups failing the check; one-off misses (a camera rebuilding its
 // projection right after the builder) only cost that frame's composition.
 constexpr int kProjMissLimit = 144;
+// Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
+constexpr uint64_t kConfirmFrames = 900;
 
 std::mutex g_m;
 Graph g_graph;
@@ -1228,6 +1232,7 @@ void BuildSkipSetLocked() {
         g_adds.size(), grp[0], grp[1], grp[2], grp[3], now[0], now[1], now[2], now[3]);
     if (why[0]) {
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     // Only tasks added to nothing but the focus sets are skipped: a task (or the focus group itself) that was also
@@ -1242,6 +1247,7 @@ void BuildSkipSetLocked() {
             snprintf(why, sizeof(why), "%s CBeginEye or CEndEye is also in another group", kGroupNames[FocusL + f]);
     if (why[0]) {
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     // Only leaf tasks are skipped. A group's Execute runs its children's scheduler and the executor waits for its
@@ -1268,6 +1274,7 @@ void BuildSkipSetLocked() {
     if (why[0]) {
         delete s;
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     Log("Quad: outer-only mode skips %zu leaf tasks (Execute replaced by Finish; focus L %zu, focus R %zu tasks; %zu also in "
@@ -1383,6 +1390,11 @@ bool FocusEyeData(const uint8_t* src, const focus::Eye& e, uint8_t* out, char* w
 // The camera of the view 2 slot gets the focus projection; it must be an engine camera that holds exactly the
 // source eye's matrix (the camera functor sets it every frame) and no pending rebuild from FOV.
 bool CameraReady(const uint8_t* cam, const uint8_t* srcEye, char* why, size_t whySize) {
+    static const bool forced = hooks::ForcedCheck("camera_check");
+    if (forced) {
+        snprintf(why, whySize, "camera check failed on purpose ([debug] resolve_fail=camera_check)");
+        return false;
+    }
     if (!cam) {
         snprintf(why, whySize, "no camera in the view 2 slot");
         return false;
@@ -1563,12 +1575,15 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
                 g_focus.projFailed = true;
                 Log("Quad: focus projection OFF until the next builder call (%s: %s); %s", kGroupNames[group], why,
                     g_execPatched ? "watchdog: outer only" : "the focus groups render the eye views");
+                hooks::CheckFailed("focus projection", why);
                 if (g_execPatched)
                     snprintf(g_autoOuter, sizeof(g_autoOuter), "focus projection check failed (%s)",
                              kGroupNames[group]);
             }
         } else {
             g_focus.projMisses = 0;
+            static uint64_t projected = 0;
+            if (group == FocusR && ++projected == kConfirmFrames) hooks::Confirm();
             if (!g_focus.logged[group]) {
                 g_focus.logged[group] = true;
                 LogFocusFirst(group, srcEye, data, cam);
@@ -2663,6 +2678,11 @@ bool g_ltCodeChecked = false, g_ltCodeOk = false;
 bool LiveTrackCodeOk(uint8_t* build, uint8_t* render) {
     if (g_ltCodeChecked) return g_ltCodeOk;
     g_ltCodeChecked = true;
+    if (!hooks::Ready(Module::LiveTrack)) {
+        Log("Quad: MVR live track early: off on this game build (%s; see the Resolve lines)",
+            hooks::Lacks(Module::LiveTrack).c_str());
+        return false;
+    }
     const uintptr_t base = hooks::ExeBase();
     uintptr_t bvt = 0, rvt = 0, bex = 0, rex = 0;
     g_ltCodeOk = hooks::TryRead(build, &bvt, 8) && hooks::TryRead(render, &rvt, 8) &&
@@ -3131,8 +3151,10 @@ void Install() {
         return;
     }
     first = false;
-    if (!hooks::EngineAvailable()) {
-        Log("Quad: exe not supported (see the Hooks lines); no engine hooks, the game renders stereo as usual");
+    if (!hooks::Ready(Module::Core)) {
+        Log("Quad: off on this game build (%s; see the Resolve lines); no engine hooks, the game renders stereo as "
+            "usual",
+            hooks::Lacks(Module::Core).c_str());
         return;
     }
     g_taskCtx = hooks::Value(Id::TaskCtx);
@@ -3179,10 +3201,14 @@ void Install() {
         }
         // Sun effects: the shader creation hook must be in place before the game makes its effect shaders.
         if (g_patched) sunfx::Install();
+        // The shader patches serve only the MVR passes, which need their engine values.
+        const bool mvrReady = hooks::Ready(Module::Mvr);
+        if (g_patched && !mvrReady && (Cfg().mvrVsPatch || Cfg().mvrPsPatch || Cfg().mvrGbuffer))
+            Log("MVR: off on this game build (%s; see the Resolve lines)", hooks::Lacks(Module::Mvr).c_str());
         // MVR gate B6: the vertex shader hook must be in place before the game makes its scene shaders.
-        const bool mvrVs = g_patched && Cfg().mvrVsPatch && mvrvs::Install();
+        const bool mvrVs = g_patched && mvrReady && Cfg().mvrVsPatch && mvrvs::Install();
         // MVR gate B9b: the pixel shader patch runs in the sun effects hook and needs NVAPI from mvr_vs.
-        if (g_patched && Cfg().mvrPsPatch) {
+        if (g_patched && mvrReady && Cfg().mvrPsPatch) {
             if (mvrVs)
                 mvrps::Install();
             else
@@ -3194,14 +3220,18 @@ void Install() {
             taaviews::Install();
         }
         // Quad <-> outer only needs the focus tasks from the builder's "add task" calls and the executor patch.
-        if (g_patched && hooks::Create(Id::TaskGroupAddTask, (void*)D_AddTask, (void**)&o_addTask))
+        const bool watchdog = hooks::Ready(Module::Watchdog);
+        if (g_patched && watchdog && hooks::Create(Id::TaskGroupAddTask, (void*)D_AddTask, (void**)&o_addTask))
             g_execPatched = PatchExecutor();
         if (g_execPatched) StartStallWatch();
+        else if (g_patched && !watchdog)
+            Log("Quad: no quad <-> outer only switch on this game build (%s; see the Resolve lines)",
+                hooks::Lacks(Module::Watchdog).c_str());
         else if (g_patched)
             Log("Quad: no add-task hook; no quad <-> outer only switch");
         // MVR gate B8: needs the patched VS (mvr_vs) and the executor thunk (it skips the focus groups' pass).
         // S2.2: with DLSS SR the G-buffer pass runs at the scene sets' render sizes (mvrpass::SetSceneSizes).
-        if (Cfg().mvrGbuffer && g_execPatched && Cfg().mvrVsPatch) {
+        if (Cfg().mvrGbuffer && g_execPatched && Cfg().mvrVsPatch && mvrReady) {
             mvrpass::SetJitterSource(&dlaa::FrameJitter);
             mvrpass::Install();
             fwdrec::Install();  // O2 step 3 (mvr_velocity_record_skip); logs it
@@ -3220,10 +3250,12 @@ void Install() {
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
-        else if (Cfg().mvrGbuffer)
+        else if (Cfg().mvrGbuffer && mvrReady)
             Log("MVR G-buffer: off (needs [debug] mvr_vs_patch=1 and the executor patch)");
-        Log("Quad: focus culling %s (scene gather, processor and queue copy %s)", Cfg().focusCull ? "on" : "off",
-            focus_cull::Available() ? "found" : "NOT FOUND: culling stays off");
+        const bool cullFound = focus_cull::Available();
+        Log("Quad: focus culling %s (scene gather, processor and queue copy %s%s%s)", Cfg().focusCull ? "on" : "off",
+            cullFound ? "found" : "NOT FOUND: culling stays off", cullFound ? "" : "; ",
+            cullFound ? "" : hooks::Lacks(Module::Cull).c_str());
     });
     g_overlay = g_overlayCfg = Cfg().overlay;
     g_follow = g_followCfg = Cfg().followGaze;

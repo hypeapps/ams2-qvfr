@@ -24,6 +24,7 @@
 #include "experiment.h"
 #include "frame.h"
 #include "gpu.h"
+#include "hooks.h"
 #include "panel.h"
 #include "perf.h"
 #include "fps_hud.h"
@@ -252,6 +253,7 @@ void VR_CALLTYPE VR_Shutdown() {
     Guarded("LogCallStats", [] { LogCallStats(true); });
     probe::Shutdown();
     quad::Shutdown();
+    hooks::SessionEnded();  // no crash: an unverified build keeps its chance
     sr::Shutdown();    // clones back before DLSS goes
     dlaa::Shutdown();  // before the device reference goes
     panel::Shutdown();

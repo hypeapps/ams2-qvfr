@@ -1,6 +1,8 @@
-// qvfr_resolve_test <exe> [--quiet]: runs the proxy's resolver on a game exe file without loading it (the file is read
-// and laid out by section RVAs by hand; nothing from the game folder runs). Prints every value with the way it was
-// found; on a known build compares each value with the known table and with the anchors the proxy checks today.
+// qvfr_resolve_test <exe> [--quiet] [--fail <item>,...]: runs the proxy's resolver on a game exe file without loading
+// it (the file is read and laid out by section RVAs by hand; nothing from the game folder runs). Prints every value
+// with the way it was found and which modules have all they need; on a known build compares each value with the known
+// table and with the anchors the proxy checks today. --fail makes the items fail as missing (as [debug] resolve_fail
+// does in the proxy), to see which modules go off.
 // Exit code: 0 when every value is found and, on a known build, equal to the table; 1 otherwise; 2 on a bad file.
 #include <windows.h>
 
@@ -102,10 +104,34 @@ std::string FileVersion(const wchar_t* path) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: qvfr_resolve_test <exe> [--quiet]\n");
+        fprintf(stderr, "usage: qvfr_resolve_test <exe> [--quiet] [--fail <item>,...]\n");
         return 2;
     }
-    const bool quiet = argc > 2 && !wcscmp(argv[2], L"--quiet");
+    bool quiet = false;
+    std::vector<Id> fail;
+    for (int a = 2; a < argc; ++a) {
+        if (!wcscmp(argv[a], L"--quiet")) {
+            quiet = true;
+        } else if (!wcscmp(argv[a], L"--fail") && a + 1 < argc) {
+            const std::wstring list = argv[++a];
+            for (size_t b = 0; b <= list.size();) {
+                size_t e = list.find(L',', b);
+                if (e == std::wstring::npos) e = list.size();
+                std::string name;
+                for (size_t k = b; k < e; ++k) name += (char)list[k];
+                Id id;
+                if (!name.empty() && !Find(name, &id)) {
+                    fprintf(stderr, "--fail: no item %s\n", name.c_str());
+                    return 2;
+                }
+                if (!name.empty()) fail.push_back(id);
+                b = e + 1;
+            }
+        } else {
+            fprintf(stderr, "unknown argument %ls\n", argv[a]);
+            return 2;
+        }
+    }
     std::vector<uint8_t> file, image;
     uint64_t imageBase = 0;
     uint32_t stamp = 0;
@@ -118,7 +144,7 @@ int wmain(int argc, wchar_t** argv) {
     printf("File: %ls\nSize %zu B, version %s, PE TimeDateStamp 0x%08X, SHA256 %s (%s)\n", argv[1], file.size(),
            FileVersion(argv[1]).c_str(), stamp, sha.c_str(), known ? "known build" : "unknown build");
 
-    Result r = Run({image.data(), image.size(), imageBase});
+    Result r = Run({image.data(), image.size(), imageBase}, fail);
     if (!r.imageError.empty()) {
         printf("Resolver: image not usable: %s\n", r.imageError.c_str());
         return 2;
@@ -126,16 +152,11 @@ int wmain(int argc, wchar_t** argv) {
 
     int bad = 0, differ = 0;
     int byStatus[6] = {};
-    bool moduleOk[9];
-    std::fill(std::begin(moduleOk), std::end(moduleOk), true);
     for (size_t i = 0; i < kCount; ++i) {
         const Id id = (Id)i;
         const Item& it = r.items[i];
         ++byStatus[(int)it.status];
-        if (it.status != Status::Ok && it.status != Status::Runtime) {
-            ++bad;
-            moduleOk[(int)ModuleOf(id)] = false;
-        }
+        if (it.status != Status::Ok && it.status != Status::Runtime) ++bad;
         std::string cmp;
         if (known) {
             const KnownValue* kv = nullptr;
@@ -184,9 +205,17 @@ int wmain(int argc, wchar_t** argv) {
     printf("\nResolver: %zu items in %.1f ms: %d ok, %d missing, %d ambiguous, %d mismatch, %d blocked, %d picked in the "
            "game\n",
            kCount, r.ms, byStatus[0], byStatus[1], byStatus[2], byStatus[3], byStatus[4], byStatus[5]);
-    printf("Modules:");
-    for (int m = 0; m < 9; ++m) printf(" %s %s", Name((Module)m), moduleOk[m] ? "complete" : "INCOMPLETE");
-    printf("\n");
+    printf("Modules:\n");
+    for (int m = 0; m < kModules; ++m) {
+        if ((Module)m == Module::Check) continue;
+        std::string lacks;
+        for (size_t i = 0; i < kCount; ++i) {
+            const Status st = r.items[i].status;
+            if (Needs((Module)m, (Id)i) && st != Status::Ok && st != Status::Runtime)
+                lacks += std::string(lacks.empty() ? "" : ", ") + Name((Id)i);
+        }
+        printf("  %-10s %s%s\n", Name((Module)m), lacks.empty() ? "complete" : "INCOMPLETE, needs ", lacks.c_str());
+    }
     if (known)
         printf("Known build: %d values differ from the table; anchors: %zu, %d differ, %d without an item\n", differ,
                std::size(kAnchors), anchorDiff, anchorMissing);

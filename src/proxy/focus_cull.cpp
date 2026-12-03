@@ -15,6 +15,7 @@ namespace qvfr::focus_cull {
 namespace {
 
 using hooks::Id;
+using hooks::Module;
 
 // Renderables set (gather result, 0x2f0 B, ctor 0xe21400). The gather stores its arguments here when it runs on a
 // worker (0xe216f0), which CMainSceneGather always asks for, so they can be read back for the inline run.
@@ -344,6 +345,7 @@ void Build(const uint8_t* eyeBlock, const Layout& l, const float* view, const fl
 }
 
 bool Available() {
+    if (!hooks::Ready(Module::Cull)) return false;
     Resolve();
     return g_gather && g_process && g_queueCopy;
 }
