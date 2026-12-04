@@ -1412,13 +1412,25 @@ void Bridge::HarvestTimed(ID3D11DeviceContext* c) {
     }
 }
 
+// NGX calls while the bridge goes: a fault in one skips that call; the D3D12 objects are released after it anyway.
+template <class F>
+void NgxStep(const char* what, F&& f) {
+    unsigned long code = 0;
+    __try {
+        f();
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        Log("NR bridge: exception 0x%08lX in %s while the bridge goes; skipped", code, what);
+    }
+}
+
 void Bridge::Release() {
     if (impl_) {
         Impl& m = *impl_;
         WaitIdle();  // the D3D12 queue finishes before anything it uses goes
-        ReleaseFeatures();
+        NgxStep("the NGX feature release", [&] { ReleaseFeatures(); });
 #ifdef QVFR_HAVE_NGX_HEADERS
-        if (m.coreInited && m.coreShutdown && m.dev12) m.coreShutdown(m.dev12);
+        if (m.coreInited && m.coreShutdown && m.dev12)
+            NgxStep("the NGX core D3D12 shutdown", [&] { m.coreShutdown(m.dev12); });
 #endif
         for (auto& s : m.slots) m.ReleaseSlot(s);
         for (auto& t : m.timed) {

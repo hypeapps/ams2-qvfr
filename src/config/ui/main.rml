@@ -455,7 +455,7 @@
                         NVIDIA DLSS cannot start without it, so the game's own TAA stays. Unpack the mod's zip again.
                     </div>
                     <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off">
-                        <span class="banner-title">TAA was off in the game at its last start ({{ log_when }}).</span>
+                        <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
                         NVIDIA DLSS replaces the game's TAA: choose TAA in the game's graphics options.
                     </div>
                     <div class="row">

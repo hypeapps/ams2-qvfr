@@ -16,8 +16,8 @@
 #include "common.h"
 #include "dxbc.h"
 #include "gpu.h"
+#include "diag.h"
 #include "hooks.h"
-#include "sysinfo.h"
 
 namespace qvfr::taaviews {
 namespace {
@@ -100,7 +100,7 @@ struct Stats {
 Stats g_st, g_tot;
 std::mutex g_m;
 char g_state[160] = "off";
-bool g_beforeLogged = false, g_offLogged = false;
+bool g_beforeLogged = false;
 
 // Diagnostics: in a shot frame the full-screen draws of outer R and focus L are logged with what is bound.
 constexpr int kDumpDraws = 160;
@@ -248,16 +248,9 @@ bool __fastcall D_Create(void* taa, uint32_t w, uint32_t h, const char* name, in
     Protect("TAA target helper", [&] {
         const int k = SlotArray(taa, rt, tex);
         if (k < 0) return;
-        // TAA off in the game: the copies would only take VRAM (an unknown setting counts as on).
-        if (sysinfo::GameSetting("temporalantialiasenabled") == "0") {
-            if (!g_offLogged) {
-                g_offLogged = true;
-                Log("TAA views: TAA is off in the game's settings at start; no focus copies of the TAA targets");
-            }
-            std::lock_guard lock(g_m);
-            SetState("off (TAA off in the game at start)");
-            return;
-        }
+        // The game makes these targets only with its TAA on (with MSAA never, also on the track), so this call is
+        // what says TAA is on: graphicsconfigopenvrdx11.xml can be stale or written by another build of the game.
+        diag::Set("Game TAA", diag::kGameTaaOn);
         {
             std::lock_guard lock(g_m);
             if (g_c.taa != taa) {
