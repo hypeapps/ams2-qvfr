@@ -38,6 +38,8 @@
 
 namespace qvfr::mvrpass {
 
+void LogOddViewport(ID3D11DeviceContext* c, const D3D11_VIEWPORT& v, void* caller);  // below
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -169,6 +171,7 @@ thread_local uint8_t* t_fillTask = nullptr;   // overwrite mode: a focus CPhase1
 thread_local int t_fillEye = -1;
 thread_local bool t_fillDepth = true;
 thread_local uint8_t* t_fwdFocusTask = nullptr;  // focus L's CPhase3Render in a forward test shot frame (B9c)
+thread_local const char* t_step = nullptr;       // the step of a pass's end running now (named in a fault's log line)
 
 void Fail(const char* where, unsigned long code);
 
@@ -179,6 +182,17 @@ void Protect(const char* where, F&& f) {
         f();
     } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
         Fail(where, code);
+    }
+}
+
+// A step whose fault only loses it (true: it ran to the end).
+template <class F>
+bool Guard(F&& f) {
+    __try {
+        f();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 }
 
@@ -581,6 +595,10 @@ struct Pass {
     // set to the slices' (vpFixes; the first ones logged with what set it).
     bool vpCheck = false;
     unsigned vpFixes = 0;
+    // The bound viewport's share of the slices (1, 1/2 or 1/4: the game's passes at a fraction of outer's size, as
+    // 298 x 250 of 597 x 501 with DLSS SR): set where the viewport is mapped. A patched PS's screen constants are at
+    // the full size, so it does not draw at a smaller share.
+    float vpScale = 1;
     bool diag = false;      // B20 K5a: this pass's draws are logged (the first corner passes of the session)
     unsigned diagDraws = 0, diagOdd = 0, diagSeen = 0;  // logged, logged with another viewport, all checked
     bool mFilled = false, jitterKnown = false;
@@ -632,6 +650,9 @@ struct Pass {
     ID3D11RenderTargetView* otherRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* otherDsv = nullptr;
     double otherA = 0, otherB = 0;
+    // In the corner layout (OtherWhy): outer's targets of another size (otherTw x otherTh, 1/2 or 1/4 of outer's size)
+    // get copies at the slices' same share (otherAw x otherAh) with outer in the corner of slice 0; view 1's rows stay.
+    UINT otherTw = 0, otherTh = 0, otherAw = 0, otherAh = 0;
     unsigned otherDraws = 0, otherMaps = 0, otherTargets = 0;
     std::string otherWhy;
     // B9d: the live forward pass (every frame, either eye): its corners go into focus's clones at the end.
@@ -649,6 +670,22 @@ Pass g_p;
 bool CornerKeyBound() { return t_pass && g_p.corner; }
 // B20 K5a: viewport sizes compared within half a pixel (the clones' viewport fix scales 2117 to 1996.0001).
 bool Near(float a, float b) { return std::fabs(a - b) < 0.5f; }
+// A viewport at (0, 0) of fw x fh times k (1, 1/2 or 1/4; the game's rounding down or up of each axis) becomes tw x th
+// times k with the same rounding. False: none of them (v as it was).
+bool MapScaled(D3D11_VIEWPORT& v, uint32_t fw, uint32_t fh, uint32_t tw, uint32_t th, float* scale) {
+    if (v.TopLeftX != 0 || v.TopLeftY != 0) return false;
+    for (const float k : {1.0f, 0.5f, 0.25f}) {
+        const float x = (float)fw * k, y = (float)fh * k;
+        const bool xDown = Near(v.Width, std::floor(x)), xUp = Near(v.Width, std::ceil(x));
+        const bool yDown = Near(v.Height, std::floor(y)), yUp = Near(v.Height, std::ceil(y));
+        if (!(xDown || xUp) || !(yDown || yUp)) continue;
+        v.Width = xDown ? std::floor((float)tw * k) : std::ceil((float)tw * k);
+        v.Height = yDown ? std::floor((float)th * k) : std::ceil((float)th * k);
+        if (scale) *scale = k;
+        return true;
+    }
+    return false;
+}
 void CheckPassViewport(ID3D11DeviceContext* c, const char* where);  // below
 struct Pass;
 void DiagStart(Pass& p);                                              // below (B20 K5a diagnosis)
@@ -853,6 +890,7 @@ bool g_velOutLogged = false;
 int g_curFocus = -1;  // the focus group whose clones are in (FocusGroupIn)
 uintptr_t g_phase3BuildVt = 0;  // focus's CPhase3BuildCommandThread (quad, by class name)
 uint64_t g_fwdOk[2] = {};       // the frame whose forward pass of the eye put view 1 into focus's clones
+bool g_liveFaultOff = false;    // the live forward pass off after faults at its end (LiveFault)
 std::atomic<uint64_t> g_buildRan[2] = {};  // the frame in which focus's CPhase3BuildCommandThread ran (then its
                                             // CPhase3Render runs too: the pair records and replays its buffers)
 // B19 (mvr_pass.h): focus's own live track map skipped.
@@ -1120,14 +1158,16 @@ void SlotClash(const char* what, const char* sum) {
 }
 
 void Fail(const char* where, unsigned long code) {
+    const char* step = t_step;
+    t_step = nullptr;
     g_on = false;
     if (t_pass && Imm()) SetViews(Imm(), 1);
     t_pass = false;
     t_internal = false;
     g_test.faulted = true;
     if (g_dead.exchange(true)) return;
-    Log("MVR G-buffer: ERROR: exception 0x%08lX in %s; off for this session (the focus groups run their own pass)",
-        code, where);
+    Log("MVR G-buffer: ERROR: exception 0x%08lX in %s%s%s; off for this session (the focus groups run their own pass)",
+        code, where, step ? ", at " : "", step ? step : "");
 }
 
 // ---------------------------------------------------------------- copies and views
@@ -1141,9 +1181,14 @@ int CopyFor(ID3D11DeviceContext* c, ID3D11Resource* res) {
     const bool isArray = (d.ArraySize == 2 || d.ArraySize == 3) && IsNative(res);  // B12 step 5: three slices
     if (d.ArraySize != 1 && !isArray) return -1;
     const bool native = isArray && g_nativeOn;
-    // B20 K2: in the corner layout an outer-size target (outer's clone) gets a copy at the slices' size.
-    const bool corner = t_pass && g_p.corner && !isArray && d.Width == g_p.w && d.Height == g_p.h;
-    const UINT aw = corner ? g_p.sw : d.Width, ah = corner ? g_p.sh : d.Height;
+    // B20 K2: in the corner layout an outer-size target (outer's clone) gets a copy at the slices' size, a target of
+    // another size that qualified (OtherWhy) one at the slices' same share.
+    const bool cornerMain = t_pass && g_p.corner && !isArray && d.Width == g_p.w && d.Height == g_p.h;
+    const bool cornerOther = t_pass && g_p.corner && !isArray && g_p.otherAw && d.Width == g_p.otherTw &&
+                             d.Height == g_p.otherTh;
+    const bool corner = cornerMain || cornerOther;
+    const UINT aw = cornerMain ? g_p.sw : cornerOther ? g_p.otherAw : d.Width;
+    const UINT ah = cornerMain ? g_p.sh : cornerOther ? g_p.otherAh : d.Height;
     // B20 K5: D3D11 copies no part of a multisampled texture, so outer's multisampled clone has no copy in the corner
     // layout (the mapping fails, the rest of the pass runs plain); its engine texture becomes an outer slice array.
     if (corner && d.SampleDesc.Count > 1) {
@@ -1152,7 +1197,7 @@ int CopyFor(ID3D11DeviceContext* c, ID3D11Resource* res) {
     }
     // B20 K5b: three slices in the corner layout; a G-buffer color whose engine texture is focus's slice array draws
     // into that array, one that is not yet asks for it (made at the next frame start).
-    const bool three = corner && GbufSlices();
+    const bool three = cornerMain && GbufSlices();
     ID3D11Texture2D* const fsArr = three && g_nativeOn ? FocusSliceArray(res, d, aw, ah) : nullptr;
     const UINT slices = native ? d.ArraySize : fsArr ? DescOf(fsArr).ArraySize : three ? 3 : 2;
     if (three && g_nativeOn && !fsArr && t_pass && !g_p.forward && !(d.BindFlags & D3D11_BIND_DEPTH_STENCIL) &&
@@ -2256,6 +2301,8 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         // Its screen inputs would be mapped at outer's size (PsRows): only a PS that reads none draws there.
         if (info.kind == mvrps::Kind::Patched) PassFailed(p, "a PS with screen inputs draws into a target of another size");
     }
+    if (p.corner && p.vpScale != 1 && info.kind == mvrps::Kind::Patched && p.vsPatched)
+        PassFailed(p, "a PS with screen inputs draws at a viewport of 1/2 or 1/4 of outer's size (corner layout)");
     if (info.kind == mvrps::Kind::Patched && p.vsPatched) {
         ++p.psPatchedDraws;
         ID3D11Buffer* mine = g_g.psRowsCb.Get();
@@ -2313,6 +2360,8 @@ void GbufDraw(ID3D11DeviceContext* c) {
     }
     if (info.slotClash) SlotClash("pixel shader", nullptr);
     if (info.kind != mvrps::Kind::Patched) return;
+    if (p.corner && p.vpScale != 1)
+        PassFailed(p, "a PS with screen inputs draws at a viewport of 1/2 or 1/4 of outer's size (corner layout)");
     if (!p.gbufPsBound) {
         c->PSGetConstantBuffers(mvrps::kCbSlot, 1, &p.psSlot3);
         p.gbufPsBound = true;
@@ -2718,13 +2767,12 @@ void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp) {
     ++g_ftot.outerVelCopies;
 }
 
-// End of the MVR part: MVR off, slot 3 back, the game's views bound again (rebind; at a tail bind the game binds its
-// own next), slice 0 into the game's targets, slice 1's corners into the stash. The rest of the task runs plain.
 void SetPassViewport(ID3D11DeviceContext* c, bool slices);
 
-void EndMvr(ID3D11DeviceContext* c, bool rebind) {
+// The game's state as before the MVR part: its viewport, one view, its slot 3 and PS slots, its targets (rebind).
+// Each step can run again (a fault's recovery after a part of it ran).
+void RestoreGame(ID3D11DeviceContext* c, bool rebind) {
     Pass& p = g_p;
-    if (p.forward) FlushPending(c);  // bound but not drawn: slice 0 goes back, the corner out (B12)
     if (p.corner) SetPassViewport(c, false);  // B20 K2: the engine's viewport at outer's size again
     t_pass = false;
     if (p.views != 1) SetViews(c, 1);
@@ -2747,6 +2795,23 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
             if (v) v->Release();
         if (ds) ds->Release();
     }
+}
+
+int g_testFaults = 0;  // the smoke's: faults raised in a live forward pass's end before the game's state is back
+
+// End of the MVR part: MVR off, slot 3 back, the game's views bound again (rebind; at a tail bind the game binds its
+// own next), slice 0 into the game's targets, slice 1's corners into the stash. The rest of the task runs plain.
+void EndMvr(ID3D11DeviceContext* c, bool rebind) {
+    Pass& p = g_p;
+    t_step = "the flush of pending copies";
+    if (p.forward) FlushPending(c);  // bound but not drawn: slice 0 goes back, the corner out (B12)
+    t_step = "the game's state back";
+    if (p.live && g_testFaults > 0) {
+        --g_testFaults;
+        *(volatile int*)nullptr = 0;
+    }
+    RestoreGame(c, rebind);
+    t_step = "the copy back of slice 0";
     // GPU spans (gpu.h) of the G-buffer pass only; the forward pass's parts are B9d's.
     const bool spans = !p.forward && p.eye >= 0 && p.eye <= 1;
     if (spans) gpu::SpanBegin(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
@@ -2774,7 +2839,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     const bool fwd = p.forward, stash = !fwd || g_fwdDepth == 2, bias = stash || g_fwdDepth == 1;
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
-                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons) OuterVelocityDepth(c, cp);
+                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other) OuterVelocityDepth(c, cp);
                 } else {
                     for (UINT m = 0; m < cp.desc.MipLevels; ++m) {
                         const D3D11_BOX box{0, 0, 0, std::max(1u, cp.desc.Width >> m), std::max(1u, cp.desc.Height >> m),
@@ -2797,6 +2862,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
         st->copiedT[p.forward] += p.copiedBack;
     }
     if (spans) gpu::SpanEnd(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    t_step = "the extract of slice 1";
     p.part = PartTail;
     if (p.mapFailures) PassFailed(p, "a target could not be mapped to a copy");
     if (p.viewsFailures) PassFailed(p, "SetMultiViewMode failed");
@@ -2989,12 +3055,12 @@ void SetPassViewport(ID3D11DeviceContext* c, bool slices) {
     bool changed = false;
     for (UINT i = 0; i < n; ++i) {
         D3D11_VIEWPORT& v = vp[i];
-        if (v.TopLeftX != 0 || v.TopLeftY != 0) continue;
-        const float fw = slices ? (float)p.w : (float)p.sw, fh = slices ? (float)p.h : (float)p.sh;
-        if (!Near(v.Width, fw) || !Near(v.Height, fh)) continue;
-        v.Width = slices ? (float)p.sw : (float)p.w;
-        v.Height = slices ? (float)p.sh : (float)p.h;
-        changed = true;
+        const D3D11_VIEWPORT was = v;
+        float k = 1;
+        const bool mapped = slices ? MapScaled(v, p.w, p.h, p.sw, p.sh, &k) : MapScaled(v, p.sw, p.sh, p.w, p.h, &k);
+        if (!mapped) continue;
+        if (i == 0) p.vpScale = slices ? k : 1;
+        changed |= v.Width != was.Width || v.Height != was.Height;
     }
     p.vpCheck = true;
     if (!changed) return;
@@ -3013,8 +3079,15 @@ void CheckPassViewport(ID3D11DeviceContext* c, const char* where) {
     D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
     UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
     c->RSGetViewports(&n, vp);
-    if (n && vp[0].TopLeftX == 0 && vp[0].TopLeftY == 0 && vp[0].Width == (float)p.sw && vp[0].Height == (float)p.sh)
-        return;
+    if (n) {
+        D3D11_VIEWPORT v = vp[0];
+        float k = 1;
+        if (MapScaled(v, p.sw, p.sh, p.sw, p.sh, &k) && v.Width == vp[0].Width && v.Height == vp[0].Height &&
+            (!p.other || k != 1)) {
+            p.vpScale = k;
+            return;
+        }
+    }
     ++p.vpFixes;
     char b[256];
     snprintf(b, sizeof(b), "%s pass of outer %s at a %s draw: %u viewports, the first %.4f x %.4f at (%.1f, %.1f)",
@@ -3026,9 +3099,30 @@ void CheckPassViewport(ID3D11DeviceContext* c, const char* where) {
         Log("MVR G-buffer: B20 corner layout: the %s; set to the slices' %u x %u (outer %u x %u)", b, p.sw, p.sh, p.w,
             p.h);
     }
+    if (p.other) {  // a target of another size: only its share maps (a full-slice viewport would draw past it)
+        D3D11_VIEWPORT v = n ? vp[0] : D3D11_VIEWPORT{};
+        float k = 1;
+        if (n && MapScaled(v, p.w, p.h, p.sw, p.sh, &k) && k != 1) {
+            p.vpScale = k;
+            Internal in;
+            clones::RawScope raw;
+            vp[0] = v;
+            c->RSSetViewports(n, vp);
+        } else {
+            ++p.oddViewports;
+            if (n) Guard([&] { LogOddViewport(c, vp[0], nullptr); });
+        }
+        return;
+    }
     if (!n) n = 1;
+    p.vpScale = 1;
     for (UINT i = 0; i < n; ++i) {
         if (vp[i].TopLeftX != 0 || vp[i].TopLeftY != 0) continue;
+        float k = 1;
+        if (MapScaled(vp[i], p.w, p.h, p.sw, p.sh, &k)) {  // outer's size or its share: the slices' same share
+            if (i == 0) p.vpScale = k;
+            continue;
+        }
         vp[i].Width = (float)p.sw;
         vp[i].Height = (float)p.sh;
     }
@@ -3430,6 +3524,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         UINT w, h;    // the corner: focus's size, or the clone's for a target of another size
         bool other;   // Copy::other
     };
+    t_step = "the check of focus's clones of the outer-size targets";
     std::vector<Target> ts;
     std::vector<Copy*> sliced;  // B12 step 5: focus's clone is the slice view 1 drew into (nothing to copy)
     for (Copy& cp : g_copies) {
@@ -3484,6 +3579,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     }
     if (ts.empty() && sliced.empty()) return PassFailed(p, "no outer-size forward target");
     // Targets of another size view 1 drew into (their clones and sizes checked at the bind).
+    t_step = "the check of focus's clones of the targets of another size";
     std::vector<ID3D11Resource*> otherOrigs;
     for (Copy& cp : g_copies) {
         if (!cp.used || !cp.filled || !cp.other) continue;
@@ -3491,8 +3587,8 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         if (!clone) return PassFailed(p, "a target of another size without a focus clone");
         D3D11_TEXTURE2D_DESC cd{};
         clone->GetDesc(&cd);
-        if (cd.Format != cp.desc.Format || cd.SampleDesc.Count != 1 || cd.ArraySize != 1 || cd.Width > cp.desc.Width ||
-            cd.Height > cp.desc.Height)
+        if (cd.Format != cp.desc.Format || cd.SampleDesc.Count != 1 || cd.ArraySize != 1 || cd.Width > cp.aw ||
+            cd.Height > cp.ah)
             return PassFailed(p, "a target of another size whose focus clone changed");
         ID3D11DepthStencilView* dsv = nullptr;
         if (cp.depth) {
@@ -3513,6 +3609,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         const OtherClear* oc;
         ID3D11View* v;
     };
+    t_step = "the views for the clears of targets of another size";
     std::vector<Clear> cs;
     unsigned misses = 0;
     for (const OtherClear& oc : g_otherClears) {
@@ -3529,6 +3626,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         if (!v) return PassFailed(p, "no view on the focus clone of a cleared target of another size");
         cs.push_back({&oc, v});
     }
+    t_step = "the writes into focus's clones";
     clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
     const gpu::Span span = p.eye ? gpu::FwdOutR : gpu::FwdOutL;
     gpu::SpanBegin(span);
@@ -3553,6 +3651,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     }
     for (Copy* cp : sliced) NoteOrig(cp->orig);  // focus R's slice of it (the twin) is wanted the same way
     gpu::SpanEnd(span);
+    t_step = "the clears of focus's clones of another size";
     {
         Internal in;
         for (const Clear& k : cs) {
@@ -3582,6 +3681,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
         return FwdReason(e, "outer's forward pass bound no target at the game's size");
     }
     if (p.part == PartMvr) EndMvr(c, true);
+    t_step = "the slice shot";
     if (g_sliceShot.armed && g_sliceShot.frame == g_frame && e == 0) {  // B20 K5a diagnosis
         g_sliceShot.armed = false;
         for (Copy& cp : g_copies) {
@@ -3614,6 +3714,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     }
     g_st.vpFixes[1] += p.vpFixes;  // B20 K5a
     g_tot.vpFixes[1] += p.vpFixes;
+    t_step = "the checks of the pass";
     if (p.lateDraws) PassFailed(p, "draws into an outer-size target after the MVR part");
     if (p.pausedDraws) {
         const std::string why = "draws into targets of other sizes (focus would miss them)" +
@@ -3622,6 +3723,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     }
     if (p.plainDraws > p.pausedDraws) PassFailed(p, "draws with one view (VS or PS without the patch)");
     if (!p.failed) ForwardToClones(c);
+    t_step = "the counters of the pass";
     const double ms = NowMs() - p.t0;
     for (FwdStats* st : {&g_fs, &g_ftot}) {
         ++st->passes[e];
@@ -5265,6 +5367,7 @@ void ForwardTask(uint8_t* task, int group) {
 // B9d: why outer's live forward pass does not run now (null: it runs; "": off, nothing counted).
 const char* LiveWanted(int e) {
     if (!g_forwardOn) return "";
+    if (g_liveFaultOff) return "off after faults at the end of outer's pass";
     if (!g_enabled) return "MVR G-buffer off (hotkey)";
     if (g_mode != Mode::Skip) return "a diagnosis mode of the G-buffer is on";
     // B20 K4: also with DLSS SR's scene sets and in the corner layout (B20 K5: a multisampled one on outer slice arrays).
@@ -5528,6 +5631,49 @@ bool BeforeTask(uint8_t* task, int group) {
     return skip;
 }
 
+// A fault in the end of outer's live forward pass: the game's state goes back, focus's forward pass of this frame runs
+// in its own group, the G-buffer pass and the next frames' forward passes go on. After kLiveFaultLimit faults the live
+// forward pass stays off for the session (g_liveFaultOff). A fault in the recovery itself turns MVR off (Fail).
+constexpr unsigned kLiveFaultLimit = 3;
+unsigned g_liveFaults = 0;
+
+void LiveFault(const char* where, unsigned long code) {
+    Pass& p = g_p;
+    const int e = p.eye & 1;
+    const char* step = t_step;
+    t_step = nullptr;
+    t_internal = false;
+    ID3D11DeviceContext* c = Imm();
+    const bool mvrPart = p.part == PartMvr;  // the game's state may still be MVR's
+    if (mvrPart && (!c || !Guard([&] { RestoreGame(c, true); }))) {
+        t_step = step;
+        return Fail(where, code);
+    }
+    t_pass = false;
+    Guard([&] { ReleasePassRefs(p); });
+    p = Pass{};
+    g_fwdDone[e] = g_frame;
+    FwdReason(e, "a fault at the end of outer's pass");
+    ++g_liveFaults;
+    g_liveFaultOff = g_liveFaults >= kLiveFaultLimit;
+    Log("MVR forward: ERROR: exception 0x%08lX in %s%s%s; focus %s's forward pass runs in its own group in this frame, "
+        "MVR goes on%s",
+        code, where, step ? ", at " : "", step ? step : "", kEye[e],
+        g_liveFaultOff ? "; the live forward pass is off for this session after this many faults (the G-buffer pass "
+                         "from outer goes on)"
+                       : "");
+}
+
+template <class F>
+void ProtectLive(const char* where, F&& f) {
+    unsigned long code = 0;
+    __try {
+        f();
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        LiveFault(where, code);
+    }
+}
+
 void AfterTask(uint8_t* task) {
     if (!task) return;
     if (g_probe.on && task == g_probe.task) {
@@ -5566,9 +5712,14 @@ void AfterTask(uint8_t* task) {
     }
     if (g_p.part == PartNone || task != g_p.task) return;
     snprintf(where, sizeof(where), "AfterTask: end of outer %s's %s pass (part %s), frame %llu",
-             g_p.eye == 0 ? "L" : "R", g_p.live ? "live track" : g_p.forward ? "forward" : "G-buffer",
+             g_p.eye == 0 ? "L" : "R", g_p.live ? "live forward" : g_p.forward ? "forward test" : "G-buffer",
              g_p.part == PartWait ? "wait" : g_p.part == PartMvr ? "MVR" : "tail", (unsigned long long)g_frame);
-    Protect(where, [&] { PassEnd(Imm()); });
+    t_step = nullptr;
+    if (g_p.live)
+        ProtectLive(where, [&] { PassEnd(Imm()); });
+    else
+        Protect(where, [&] { PassEnd(Imm()); });
+    t_step = nullptr;
 }
 
 namespace {
@@ -5599,7 +5750,6 @@ const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSten
     tw = th = cw = ch = 0;
     if (!g_fwdOther) return "mvr_forward_other off";
     if (!p.live) return "not the live pass";
-    if (p.corner) return "the corner layout";
     auto one = [&](ID3D11View* v, bool twoD) -> const char* {
         if (!v) return nullptr;
         if (!twoD) return "not a 2D view";
@@ -5623,6 +5773,7 @@ const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSten
         if (cw && (fd.Width != cw || fd.Height != ch)) return "focus's clones of different sizes";
         cw = fd.Width;
         ch = fd.Height;
+        if (p.corner) return nullptr;  // the shares below
         const double ex = (double)tw * p.fw / p.w, ey = (double)th * p.fh / p.h;
         if (cw > tw || ch > th || std::fabs(cw - ex) > 1.0 || std::fabs(ch - ey) > 1.0)
             return "focus's clone not the same fraction of focus's size";
@@ -5639,7 +5790,32 @@ const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSten
         dsv->GetDesc(&vd);
         if (const char* w = one(dsv, vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D)) return w;
     }
-    return tw ? nullptr : "no target";
+    if (!tw) return "no target";
+    if (p.corner) {
+        // Outer's targets are 1/2 or 1/4 of outer's size and focus's clones the same share of focus's: the copies at
+        // the slices' share, with the viewport mapped the same way (MapScaled), so view 0 lands in outer's corner and
+        // view 1 on focus's clone through the pass's own rows.
+        D3D11_VIEWPORT o{0, 0, (float)tw, (float)th, 0, 1}, f{0, 0, (float)cw, (float)ch, 0, 1};
+        float ko = 0, kf = 0;
+        if (!MapScaled(o, p.w, p.h, p.sw, p.sh, &ko) || ko == 1)
+            return "a target not 1/2 or 1/4 of outer's size (corner layout)";
+        if (!MapScaled(f, p.fw, p.fh, p.fw, p.fh, &kf) || kf != ko)
+            return "focus's clone not the same share of focus's size (corner layout)";
+        p.otherTw = tw;
+        p.otherTh = th;
+        p.otherAw = std::max((UINT)o.Width, cw);
+        p.otherAh = std::max((UINT)o.Height, ch);
+    }
+    return nullptr;
+}
+
+// View 1's rows for targets of another size: scaled to their clones' corner, or in the corner layout the pass's own
+// (the copies are at the slices' share).
+void OtherRows(ID3D11DeviceContext* c, UINT tw, UINT th, UINT cw, UINT ch) {
+    if (g_p.corner)
+        SetRows(c, 0, 0);
+    else
+        SetRows(c, (double)cw / tw, (double)ch / th);
 }
 
 // The bound views all have copies that view 1 drew into earlier in this pass.
@@ -5698,9 +5874,19 @@ bool SwitchOther(ID3D11DeviceContext* c) {
     p.paused = false;
     p.other = true;
     ++p.otherMaps;
-    SetRows(c, (double)cw / tw, (double)ch / th);
+    OtherRows(c, tw, th, cw, ch);
+    if (p.corner) {  // the viewport the game set while paused: the slices' share
+        p.vpOuter = !p.vsPatched;
+        if (p.vsPatched) SetPassViewport(c, true);
+    }
     FlushPending(c);
-    if (!g_fwdOtherLogged) {
+    if (!g_fwdOtherLogged && p.corner) {
+        g_fwdOtherLogged = true;
+        Log("MVR forward: outer %s's live pass draws into targets of another size (%u x %u; focus's clones %u x %u) in "
+            "the corner layout: copies %u x %u (the slices' share), outer in the corner of slice 0, view 1's rows as the "
+            "pass's own",
+            kEye[p.eye & 1], tw, th, cw, ch, p.otherAw, p.otherAh);
+    } else if (!g_fwdOtherLogged) {
         g_fwdOtherLogged = true;
         Log("MVR forward: outer %s's live pass draws into targets of another size (%u x %u; focus's clones %u x %u): "
             "view 1 into their corner of slice 1 (rows a %.5f, b %.5f), the pass's own targets a %.5f, b %.5f",
@@ -5783,7 +5969,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             if (!why && OtherMapped(n, rtv, dsv)) {  // view 1 drew them earlier in this pass: at once
                 p.paused = false;
                 p.other = other = true;
-                SetRows(c, (double)cw / tw, (double)ch / th);
+                OtherRows(c, tw, th, cw, ch);
             } else {
                 // A target of another size: MVR pauses, the game's views go as they are; the first draw there maps them
                 // when they qualify (SwitchOther).
@@ -6456,24 +6642,57 @@ void SetSceneSizes(uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t f
 
 void SetSrActive(bool on) { g_srActive = on; }
 
-bool MapViewports(ID3D11DeviceContext* c, UINT n, D3D11_VIEWPORT* vps) {
+// The first viewports of other sizes in the corner layout, each logged once per session with the pass, the sizes,
+// the bound target and the game's call.
+struct OddViewport {
+    float x, y, w, h;
+    bool forward;
+};
+std::vector<OddViewport> g_oddVpSeen;
+constexpr size_t kOddVpLogs = 12;
+
+void LogOddViewport(ID3D11DeviceContext* c, const D3D11_VIEWPORT& v, void* caller) {
+    const Pass& p = g_p;
+    for (const OddViewport& o : g_oddVpSeen)
+        if (o.forward == p.forward && Near(o.x, v.TopLeftX) && Near(o.y, v.TopLeftY) && Near(o.w, v.Width) &&
+            Near(o.h, v.Height))
+            return;
+    if (g_oddVpSeen.size() >= kOddVpLogs) return;
+    g_oddVpSeen.push_back({v.TopLeftX, v.TopLeftY, v.Width, v.Height, p.forward});
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    {
+        Internal in;
+        c->OMGetRenderTargets(1, &rtv, &dsv);
+    }
+    const std::string rt = ViewText(rtv), ds = ViewText(dsv);
+    if (rtv) rtv->Release();
+    if (dsv) dsv->Release();
+    Log("MVR G-buffer: viewport %.1f x %.1f at (%.1f, %.1f) in outer %s's %s pass in the corner layout (outer %u x %u, "
+        "slices %u x %u, focus %u x %u%s), bound target %s, depth %s, from %s (frame %llu); the pass leaves focus's to "
+        "the focus group%s",
+        v.Width, v.Height, v.TopLeftX, v.TopLeftY, kEye[p.eye & 1], p.forward ? "forward" : "G-buffer", p.w, p.h,
+        p.sw, p.sh, p.fw, p.fh, p.sr ? ", DLSS SR's scene sizes" : "", rt.c_str(), ds.c_str(),
+        caller ? CodeAt(caller).c_str() : "the engine's request", (unsigned long long)g_frame,
+        g_oddVpSeen.size() == kOddVpLogs ? " (further ones only counted)" : "");
+}
+
+bool MapViewports(ID3D11DeviceContext* c, UINT n, D3D11_VIEWPORT* vps, void* caller) {
     // B20 K4: a forward pass paused at targets of another size (the 1/2 size f9) draws with the game's viewports.
     if (!t_pass || t_internal || !g_p.corner || g_p.vpOuter || g_p.paused || !vps || c != Imm()) return false;
     Pass& p = g_p;
     bool changed = false;
     for (UINT i = 0; i < n; ++i) {
         D3D11_VIEWPORT& v = vps[i];
-        const bool at0 = v.TopLeftX == 0 && v.TopLeftY == 0;
-        if (at0 && Near(v.Width, (float)p.w) && Near(v.Height, (float)p.h)) {
-            v.Width = (float)p.sw;
-            v.Height = (float)p.sh;
-            changed = true;
-        } else if (at0 && Near(v.Width, (float)p.sw) && Near(v.Height, (float)p.sh)) {
-            changed |= v.Width != (float)p.sw || v.Height != (float)p.sh;
-            v.Width = (float)p.sw;
-            v.Height = (float)p.sh;
+        const D3D11_VIEWPORT was = v;
+        float k = 1;
+        // Outer's size or its share (1/2, 1/4) becomes the slices' same share; one already at the slices' stays.
+        if (MapScaled(v, p.w, p.h, p.sw, p.sh, &k) || MapScaled(v, p.sw, p.sh, p.sw, p.sh, &k)) {
+            if (i == 0) p.vpScale = k;
+            changed |= v.Width != was.Width || v.Height != was.Height;
         } else {
             ++p.oddViewports;
+            Guard([&] { LogOddViewport(c, v, caller); });  // a fault here only loses the line
         }
     }
     p.vpCheck = true;
@@ -6609,7 +6828,17 @@ TestLiveState TestLiveGet() {
     t.otherDraws = s.otherDraws;
     t.otherTargets = s.otherTargets;
     t.why = s.why;
+    t.faults = g_liveFaults;
+    t.faultOff = g_liveFaultOff;
+    t.on = On();
     return t;
+}
+
+void TestLiveFault(int raise, bool reset) {
+    g_testFaults = raise;
+    if (!reset) return;
+    g_liveFaults = 0;
+    g_liveFaultOff = false;
 }
 
 void TestSetForwardOther(bool on) { g_fwdOther = on; }

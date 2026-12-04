@@ -56,8 +56,9 @@ void SetSceneSizes(uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t f
 // Render thread, at the frame start: the groups use the scene sets in this frame (clones::SetSrActive).
 void SetSrActive(bool on);
 // B20 K2, from the clones' RSSetViewports hook before the real call (render thread): in the corner layout, while a
-// patched VS draws, viewports at outer's size (top left 0, 0) become the slices'. True: `vps` changed.
-bool MapViewports(ID3D11DeviceContext* c, UINT n, D3D11_VIEWPORT* vps);
+// patched VS draws, viewports at outer's size (top left 0, 0) become the slices'. True: `vps` changed. `caller`: the
+// game's call (logged with the first viewports of other sizes, which make the pass fall back).
+bool MapViewports(ID3D11DeviceContext* c, UINT n, D3D11_VIEWPORT* vps, void* caller = nullptr);
 // First Submit: the module's D3D11 hooks on the immediate context (VSSetShader, VSSetConstantBuffers(1), the
 // instanced and indirect draws; the plain draws come from sun_fx).
 void InstallD3DHooks(ID3D11DeviceContext* imm);
@@ -398,8 +399,14 @@ struct TestLiveState {
     // The last live pass: draws into targets of another size with two views, those targets put into focus's clones.
     unsigned otherDraws = 0, otherTargets = 0;
     std::string why;  // the latest live pass's failure
+    unsigned faults = 0;    // the session's faults at the end of the live pass (MVR stays on)
+    bool faultOff = false;  // the live pass off after them
+    bool on = false;        // MVR on (On())
 };
 TestLiveState TestLiveGet();
+// The next `raise` live passes fault in their end before the game's state is back; reset: the session's count of faults
+// back to zero (the live pass on again).
+void TestLiveFault(int raise, bool reset);
 // mvr_forward_other and mvr_gbuffer_with_forward as the ini would set them.
 void TestSetForwardOther(bool on);
 void TestSetGbufferWithForward(bool on);
