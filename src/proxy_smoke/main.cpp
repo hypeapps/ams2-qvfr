@@ -1045,7 +1045,9 @@ int RunGeometry() {
 // Focus culling math (M9.3) on a synthetic engine frustum block: a rotated eye camera, a symmetric FOV block in a
 // shuffled plane and corner order (the engine's order is learned in the game), the eye's asymmetric projection and a
 // focus window. Learn must find the sides, Build must keep the window (and the margin) and drop the rest of the eye.
-int RunFocusCull() {
+// hx, hy: the block's half tangents; l, r, t, b: the eye's; fl, fr, ft, fb: the focus window's.
+int FocusCullCase(const char* name, double hx, double hy, double l, double r, double t, double b, double fl, double fr,
+                  double ft, double fb) {
     int bad = 0;
     auto expect = [&](bool ok, const char* what) {
         if (!ok) {
@@ -1101,7 +1103,6 @@ int RunFocusCull() {
         P4 p{{n[0], n[1], n[2]}, -(n[0] * eye[0] + n[1] * eye[1] + n[2] * eye[2])};
         return p;
     };
-    const double hx = 1.45, hy = 1.12;  // the engine's symmetric FOV block, a superset of the eye
     P4 planes[6];
     // Shuffled order: right, left, near, far, bottom (y/z <= hy), top (y/z >= -hy).
     planes[0] = side(0, hx, -1);
@@ -1133,16 +1134,14 @@ int RunFocusCull() {
         f[0x48 + 4 * j + 3] = 1;
     }
     float eyeProj[16], focusProj[16];
-    const double l = -1.37856, r = 1.15212, t = -1.05537, b = 1.05537;  // Dream Air left eye
     proj(l, r, t, b, eyeProj);
-    const double fl = -0.42, fr = 0.21, ft = -0.33, fb = 0.27;  // focus window (view tangents)
     proj(fl, fr, ft, fb, focusProj);
     qvfr::focus_cull::Layout lay;
     char why[256] = "";
     const bool learned = qvfr::focus_cull::Learn(block, view, eyeProj, lay, why, sizeof(why));
     expect(learned, why);
     if (!learned) {
-        printf("Focus cull check FAILED: %d wrong\n", bad);
+        printf("Focus cull check FAILED (%s): %d wrong\n", name, bad);
         return 9;
     }
     // Edge order left, right, bottom, top: x/z >= l, x/z <= r, y/z >= t, y/z <= b.
@@ -1179,9 +1178,21 @@ int RunFocusCull() {
     // The result is a well-formed block again: corners on their planes, masks by sign.
     qvfr::focus_cull::Layout again;
     expect(qvfr::focus_cull::Learn(out, view, focusProj, again, why, sizeof(why)), why);
-    printf("Focus cull check %s: %d wrong; sides L/R/B/T in block planes %d %d %d %d\n", bad ? "FAILED" : "OK", bad,
-           lay.side[0], lay.side[1], lay.side[2], lay.side[3]);
+    printf("Focus cull check %s (%s): %d wrong; sides L/R/B/T in block planes %d %d %d %d\n", bad ? "FAILED" : "OK",
+           name, bad, lay.side[0], lay.side[1], lay.side[2], lay.side[3]);
+    printf("  %s\n", qvfr::focus_cull::Describe(block, view, eyeProj).c_str());
     return bad ? 9 : 0;
+}
+
+int RunFocusCull() {
+    // Dream Air: the eye almost symmetric, the engine's block a little wider.
+    const int dream = FocusCullCase("Dream Air", 1.45, 1.12, -1.37856, 1.15212, -1.05537, 1.05537, -0.42, 0.21, -0.33,
+                                    0.27);
+    // Varjo (a tester's log): the left eye's inner edge at 35 degrees, the outer at 58; the block symmetric around the
+    // wider side, its inner plane 26 degrees from the eye's edge.
+    const int varjo = FocusCullCase("Varjo", 1.83, 1.30, -1.57614, 0.70990, -1.11843, 0.80150, -0.40005, 0.40018,
+                                    -0.33610, 0.33609);
+    return dream ? dream : varjo;
 }
 
 // A fake engine object: bytes with typed fields at the engine's offsets.

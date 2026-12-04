@@ -411,6 +411,7 @@ struct Cull {
 };
 Cull g_cull;
 bool g_cullFault = false;
+bool g_cullGeomLogged = false;  // the engine block and the eye's edges, once per session
 constexpr int kCullMissLimit = 144;
 constexpr float kCullMargin = 0.05f;  // focus planes pushed out by this much NDC per edge
 alignas(16) uint8_t g_cullBlock[2][focus_cull::kBlockSize];  // the processor keeps a pointer until the next frame
@@ -1516,6 +1517,11 @@ void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcE
     const float* view = (const float*)(cam + kCamView);
     const uint8_t* eyeBlock = ctx + kCtxCamBlock + kFocusView * kCamBlockSize;  // the source view's after the swap
     focus_cull::Layout lay;
+    if (!g_cullGeomLogged) {
+        g_cullGeomLogged = true;
+        Log("Quad: focus culling geometry (%s, frame %llu): %s", kGroupNames[group], (unsigned long long)g_frameNo,
+            focus_cull::Describe(eyeBlock, view, (const float*)(srcEye + kEyeProj)).c_str());
+    }
     if (!focus_cull::Learn(eyeBlock, view, (const float*)(srcEye + kEyeProj), lay, why, sizeof(why))) {
         CullMissLocked(group, why);
         return;
