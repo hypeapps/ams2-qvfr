@@ -5536,11 +5536,15 @@ void AfterTask(uint8_t* task) {
                 kGroupName[g_probe.group], g_probe.name);
         g_probe = Probe{};
     }
+    // Each step under its own name, with the eye and the frame, so a fault's log line says which one it was.
+    char where[128];
     if (task == t_fillTask) {
         const int eye = t_fillEye;
         t_fillTask = nullptr;
         t_fillEye = -1;
-        Protect("AfterTask", [&] {
+        snprintf(where, sizeof(where), "AfterTask: fill of focus %s's G-buffer, frame %llu", eye == 0 ? "L" : "R",
+                 (unsigned long long)g_frame);
+        Protect(where, [&] {
             Fill(Imm(), eye, t_fillDepth);
             ++g_st.overwrites[eye];
             ++g_tot.overwrites[eye];
@@ -5549,16 +5553,22 @@ void AfterTask(uint8_t* task) {
     }
     if (task == t_focusTask) {
         t_focusTask = nullptr;
-        Protect("AfterTask", [&] { ShotFocusAfter(Imm()); });
+        snprintf(where, sizeof(where), "AfterTask: shot of the focus G-buffer, frame %llu", (unsigned long long)g_frame);
+        Protect(where, [&] { ShotFocusAfter(Imm()); });
         return;
     }
     if (task == t_fwdFocusTask) {
         t_fwdFocusTask = nullptr;
-        Protect("AfterTask", [&] { ShotForwardFocus(Imm()); });
+        snprintf(where, sizeof(where), "AfterTask: shot of the focus forward pass, frame %llu",
+                 (unsigned long long)g_frame);
+        Protect(where, [&] { ShotForwardFocus(Imm()); });
         return;
     }
     if (g_p.part == PartNone || task != g_p.task) return;
-    Protect("AfterTask", [&] { PassEnd(Imm()); });
+    snprintf(where, sizeof(where), "AfterTask: end of outer %s's %s pass (part %s), frame %llu",
+             g_p.eye == 0 ? "L" : "R", g_p.live ? "live track" : g_p.forward ? "forward" : "G-buffer",
+             g_p.part == PartWait ? "wait" : g_p.part == PartMvr ? "MVR" : "tail", (unsigned long long)g_frame);
+    Protect(where, [&] { PassEnd(Imm()); });
 }
 
 namespace {
