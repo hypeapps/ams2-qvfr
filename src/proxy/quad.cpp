@@ -351,6 +351,7 @@ bool g_mvrMsColorSkipKeyDown = false;
 bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
+int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -1833,6 +1834,12 @@ void HandleToolsLocked() {
         mvrpass::SetLiveTrackEarly(c.mvrLiveTrackEarly);
         Log("Quad: MVR focus's live track map early in outer's group %s (ini)", c.mvrLiveTrackEarly ? "on" : "off");
     }
+    if (mvrpass::On() && c.mvrLiveTrackMvr != g_mvrLtMvrCfg) {
+        g_mvrLtMvrCfg = c.mvrLiveTrackMvr;
+        mvrpass::SetLiveTrackMvr(c.mvrLiveTrackMvr);
+        Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
+            mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
+    }
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrLiveTrackSkipKey, g_mvrLiveTrackKeyDown)) {
         mvrpass::SetLiveTrackSkip(!mvrpass::GetLiveTrackSkip());
         Log("Quad: MVR focus skips its own live track map %s (hotkey)", mvrpass::GetLiveTrackSkip() ? "on" : "off");
@@ -3216,6 +3223,7 @@ void Install() {
             g_mvrMsColorSkipCfg = Cfg().mvrMsColorSkip;
             g_mvrLiveTrackCfg = Cfg().mvrLiveTrackSkip;
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
+            g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
         else if (Cfg().mvrGbuffer)
@@ -3574,6 +3582,8 @@ const Switch kSwitches[] = {
      [](int v) { mvrpass::SetMsColorSkip(v != 0); }},
     {"mvr_livetrack_skip", true, 0, 1, [] { return (int)mvrpass::GetLiveTrackSkip(); },
      [](int v) { mvrpass::SetLiveTrackSkip(v != 0); }},
+    {"mvr_livetrack_mvr", true, 0, 2, [] { return mvrpass::GetLiveTrackMvr(); },
+     [](int v) { mvrpass::SetLiveTrackMvr(v); }},
     {"mvr_velocity", true, 0, 1, [] { return (int)mvrmotion::Enabled(); }, [](int v) { mvrmotion::SetEnabled(v != 0); }},
     {"mvr_velocity_skip", true, 0, 1, [] { return (int)mvrpass::GetVelocitySkip(); },
      [](int v) { mvrpass::SetVelocitySkip(v != 0); }},

@@ -269,6 +269,19 @@ bool GetLiveTrackSkip();
 // CLiveTrackBuildCommandThread (without the release of its dependents) and its CLiveTrackRender (the replay) run
 // without their Finish -> outer's back -> EarlyMapEnd(eye, ...). View 1 then reads a view of focus's target (else
 // outer's window); the focus group skips both tasks.
+// [debug] mvr_livetrack_mvr (live, with mvr_livetrack_early): outer's own CLiveTrackRender draws focus's map too, as
+// view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 at the size of focus's map: the whole
+// slice 1 with the map at the game's size, clones_lt_full, else the corner at focus's view size; each copy filled at its
+// first bind unless cleared); at its end view 1's part of the colors goes into focus's map (where the early run draws),
+// and EarlyMapWanted skips the eye's early run. With the map at the game's size its targets become the game's
+// three-slice arrays at the next frame start (mvr_native_targets): focus's clones are slices 1 and 2 (focus R's twin),
+// view 1 draws into them and nothing is copied in, back or into focus's map. Not with DLSS SR or outer
+// in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
+// 2 (diagnosis): the pass writes scratch textures instead of focus's clones, the early run draws focus's map as before,
+// and every 5 s a shot (x64\qvfr\shots) holds both maps of each eye and colour target with their pixel differences.
+void SetLiveTrackMvr(int mode);
+int GetLiveTrackMvr();
+const char* LiveTrackMvrName(int mode);
 bool EarlyMapWanted(int eye);                    // true: run it now (else the reason is counted)
 void EarlyMapRefused(int eye, const char* why);  // quad could not run it (the reason is counted)
 void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault in the moved tasks
@@ -308,8 +321,15 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
 ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const FLOAT col[4]);
 ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView* v, UINT flags, FLOAT depth,
                                  UINT8 stencil);
+// A draw's kind and arguments: outer's live track pass draws its last draw (the one reading its own target) once more
+// for focus.
+struct DrawCall {
+    enum Kind { None, Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced } kind = None;
+    UINT count = 0, start = 0, instances = 1, startInstance = 0;
+    INT base = 0;
+};
 // Draw detours, before the real draw: true = call AfterDraw after it (draw counts in a shot frame only).
-bool BeforeDraw(ID3D11DeviceContext* c);
+bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call = nullptr);
 void AfterDraw(ID3D11DeviceContext* c);
 
 std::string Describe();      // one part of the summary line
@@ -403,6 +423,13 @@ struct TestLiveTrackState {
     std::string why;  // the latest reason a render ran
 };
 TestLiveTrackState TestLiveTrackGet();
+// mvr_livetrack_mvr in the smoke: outer's live track passes with MVR, those that wrote focus's clones, the last one's
+// draws and copies, its failure.
+struct TestLtState {
+    unsigned passes = 0, ok = 0, draws = 0, copyIns = 0, clearFills = 0, copiedBack = 0, sliceTargets = 0;
+    std::string why;
+};
+TestLtState TestLtGet();
 // O1 step 3: the session's draws checked in mvr_state_track 2 and their mismatches (PS, slot 3 and views together).
 void TestStateCheck(unsigned long long& checks, unsigned long long& mismatches);
 

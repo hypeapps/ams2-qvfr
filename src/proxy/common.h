@@ -295,6 +295,11 @@ struct Config {
     // group right before outer's G-buffer pass (mvr_pass.h EarlyMapWanted); off: outer's map read in the focus window,
     // which with DLSS SR has outer's render size.
     bool mvrLiveTrackEarly = true;
+    // Live, with mvrLiveTrackEarly: outer's own CLiveTrackRender draws focus's map too, as view 1 of MVR (mvr_pass.h
+    // SetLiveTrackMvr), and the early run is skipped; with DLSS SR or outer in its own clones the early run draws it.
+    // 2 (diagnosis): the pass runs into scratch textures, the early run draws focus's map as before, and every 5 s a
+    // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
+    int mvrLiveTrackMvr = 1;
     // O2 step 2 (diagnosis, docs/mvr_optimizations.md): a focus group whose G-buffer and forward come from outer gets
     // an empty draw queue before its CForwardBuildCommandThread (focus loses its transparent objects).
     bool mvrEmptyQueue = false;

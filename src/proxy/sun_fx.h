@@ -60,6 +60,10 @@ void NewPsEpoch();
 ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c);
 uint64_t PsReads();  // CurrentPs calls that read the shader back, so far
 
+// The context's Draw and DrawIndexed below every detour (the context's own before the hooks are in).
+void DrawRaw(ID3D11DeviceContext* c, UINT count, UINT start);
+void DrawIndexedRaw(ID3D11DeviceContext* c, UINT count, UINT start, INT base);
+
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line, with the session totals at the end
 void Shutdown();             // VR_Shutdown: D3D11 objects released (hooks stay)

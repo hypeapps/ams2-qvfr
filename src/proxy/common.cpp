@@ -2,6 +2,7 @@
 
 #include "presets.h"
 #include "fps_hud.h"
+#include "toast.h"
 #include "live_cfg.h"
 
 #include <algorithm>
@@ -475,6 +476,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackSkip = IniInt(ini, L"debug", L"mvr_livetrack_skip", 1) != 0;
     c.mvrLiveTrackSkipKey = IniInt(ini, L"debug", L"mvr_livetrack_skip_key", c.mvrLiveTrackSkipKey);
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
+    c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
     c.mvrEmptyQueue = IniInt(ini, L"debug", L"mvr_empty_queue", 0) != 0;
     c.queueBreakdown = IniInt(ini, L"debug", L"queue_breakdown", 0) != 0;
     c.mvrVelocityRecordSkip = IniInt(ini, L"debug", L"mvr_velocity_record_skip", 1) != 0;
@@ -491,7 +493,7 @@ Config ReadConfig(const fs::path& ini) {
             "mvr_velocity_key=0x%X mvr_velocity_skip=%d mvr_velocity_skip_key=0x%X mvr_gbuffer_ps=%d "
             "mvr_gbuffer_ps_key=0x%X mvr_direct_extract=%d mvr_direct_extract_key=0x%X mvr_native_targets=%d "
             "mvr_native_key=0x%X mvr_ms_color_skip=%d mvr_ms_color_skip_key=0x%X mvr_ms_slices=%d mvr_forward_other=%d mvr_gbuffer_with_forward=%d "
-            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
+            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_livetrack_mvr=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
             c.overlay, c.overlayKeyMod, c.overlayKey, c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey,
             c.gazeKeyMod, c.gazeKey, c.clones, c.clonesKeyMod, c.clonesKey, c.clonesViewportFix, c.clonesBindFix,
             c.shotClones, c.focusCull, c.cullKeyMod, c.cullKey, c.sunEffects, c.sunKeyMod, c.sunKey, c.taaViews,
@@ -501,7 +503,7 @@ Config ReadConfig(const fs::path& ini) {
             c.mvrForwardKey, c.mvrForwardDepth, c.mvrForwardDepthKey, c.mvrVelocity, c.mvrVelocityKey,
             c.mvrVelocitySkip, c.mvrVelocitySkipKey, c.mvrGbufferPs, c.mvrGbufferPsKey, c.mvrDirectExtract,
             c.mvrDirectExtractKey, c.mvrNativeTargets, c.mvrNativeKey, c.mvrMsColorSkip, c.mvrMsColorSkipKey, c.mvrMsSlices,
-            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
+            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrLiveTrackMvr, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
     const std::string dlaa = IniString(ini, L"dlaa", L"mode", L"off");
     c.dlaa = dlaa == "dlaa" || dlaa == "dlss";
     c.dlaaSr = dlaa == "dlss";
@@ -649,16 +651,21 @@ struct TestScenario {
 };
 const TestScenario kTestScenarios[] = {
     {"as in the ini", [](Config&) {}},
-    // DLSS modes picked while the game runs, in quad views in a game started with DLAA (the first one turns SR on).
-    {"periphery Performance", [](Config&) {}, "dlss_scale_outer=50"},
-    {"periphery Performance, focus Quality", [](Config&) {}, "dlss_scale_outer=50,dlss_scale_focus=67"},
+    {"focus's live track map from its early run", [](Config&) {}, "mvr_livetrack_mvr=0"},
+    {"focus's live track map from its early run, compared with the MVR pass's in a shot every 5 s", [](Config&) {},
+     "mvr_livetrack_mvr=2"},
+    {"outer's live track map in the focus window (control)", [](Config& c) { c.mvrLiveTrackEarly = false; }},
+    // DLSS SR picked while the game runs (a game started with DLAA): focus's map from its early run, then the control.
     {"periphery Ultra performance, focus DLAA", [](Config&) {}, "dlss_scale_outer=33,dlss_scale_focus=100"},
-    {"DLAA in both views", [](Config&) {}, "dlss_scale_outer=100,dlss_scale_focus=100"},
+    {"periphery Ultra performance, focus DLAA, outer's live track map in the focus window (control: the blocks)",
+     [](Config& c) { c.mvrLiveTrackEarly = false; }, "dlss_scale_outer=33,dlss_scale_focus=100"},
+    {"periphery Performance, focus Quality", [](Config&) {}, "dlss_scale_outer=50,dlss_scale_focus=67"},
+    {"periphery Performance, focus Quality, outer's live track map in the focus window (control: the blocks)",
+     [](Config& c) { c.mvrLiveTrackEarly = false; }, "dlss_scale_outer=50,dlss_scale_focus=67"},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
-// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
-// while the table holds only step 0).
-void RestoreTestFields(Config& /*c*/, const Config& /*ini*/) {}
+// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
+void RestoreTestFields(Config& c, const Config& ini) { c.mvrLiveTrackEarly = ini.mvrLiveTrackEarly; }
 
 void NoteIniTime() {
     WIN32_FILE_ATTRIBUTE_DATA a{};
@@ -910,6 +917,7 @@ bool ReloadConfig(bool force) {
     c.mvrLiveTrackSkip = n.mvrLiveTrackSkip;
     c.mvrLiveTrackSkipKey = n.mvrLiveTrackSkipKey;
     c.mvrLiveTrackEarly = n.mvrLiveTrackEarly;
+    c.mvrLiveTrackMvr = n.mvrLiveTrackMvr;
     c.mvrEmptyQueue = n.mvrEmptyQueue;
     c.queueBreakdown = n.queueBreakdown;
     c.mvrVelocityRecordSkip = n.mvrVelocityRecordSkip;
@@ -954,6 +962,8 @@ void TestScenarioFrame() {
     RestoreTestFields(g_cfg, g_iniCfg);
     kTestScenarios[g_testStep].apply(g_cfg);
     Log("Test scenario %d of %d (hotkey): %s", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    toast::Show(L"TEST " + std::to_wstring(g_testStep) + L" / " + std::to_wstring(kTestScenarioCount - 1),
+                Widen(kTestScenarios[g_testStep].name));
     // The tester hears which one it is ([benchmark] beep): scenario 0 one low tone, scenario n n short high ones. A tap
     // shorter than a frame is not seen (2026-11-18, ghosting run 2: the count went one ahead of the log).
     if (c.benchBeep) {

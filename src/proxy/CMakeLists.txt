@@ -182,6 +182,8 @@ add_library(qvfr_proxy SHARED
   xr_layer_order.cpp
   fps_hud.cpp
   fps_hud_vr.cpp
+  toast.cpp
+  toast_vr.cpp
   perf.cpp
   sysinfo.cpp
   sun_fx.cpp

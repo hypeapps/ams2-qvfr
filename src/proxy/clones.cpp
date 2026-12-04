@@ -1148,9 +1148,10 @@ bool BuildSetLocked(ID3D11Device* dev, Set si, int& clones, double& mb) {
         if (shared) {
             c = shared;
             ++sharedN;
-        } else if (ID3D11Texture2D* arr = si == Focus && !ltFull ? SliceArrayLocked(t, d) : nullptr) {
+        } else if (ID3D11Texture2D* arr = si == Focus ? SliceArrayLocked(t, d) : nullptr) {
             // B12 step 5: focus's clone is slice 1 of the array (the twin slice 2), its corner in focus's size. B20 K5:
-            // also at the game's size (before the identity set: the slice, not slice 0).
+            // also at the game's size (before the identity set: the slice, not slice 0). The live track map's targets
+            // (MVR's live track pass) at the game's size: the whole slice.
             c = arr;
             c->AddRef();  // the clone's reference, released like a clone of its own
             t.slice = 1;
@@ -1890,10 +1891,14 @@ int BuildArraysLocked(ID3D11DeviceContext* imm) {
             DropArrLocked(a);
             continue;
         }
-        // Slice 0 starts with the texture's contents (a pass may read last frame's).
+        // Slice 0 starts with the texture's contents (a pass may read last frame's). A single-sample array's other
+        // slices (focus's slice clones) too: a new texture's memory may hold anything, NaN included, and a target that
+        // is not cleared every frame would keep it.
         t_internal = true;
-        for (UINT m = 0; m < d.MipLevels; ++m)
-            imm->CopySubresourceRegion(a.arr, D3D11CalcSubresource(m, 0, d.MipLevels), 0, 0, 0, res, m, nullptr);
+        const UINT filled = d.SampleDesc.Count == 1 ? ad.ArraySize : 1;
+        for (UINT s = 0; s < filled; ++s)
+            for (UINT m = 0; m < d.MipLevels; ++m)
+                imm->CopySubresourceRegion(a.arr, D3D11CalcSubresource(m, s, d.MipLevels), 0, 0, 0, res, m, nullptr);
         t_internal = false;
         WriteArrField(a, obj, obj + kTexRes, res, a.arr, false);
         for (size_t i = 0; i < plan.size(); ++i) {
