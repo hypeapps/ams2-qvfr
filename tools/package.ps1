@@ -21,10 +21,12 @@
 
 .EXAMPLE
   .\tools\package.ps1                 dist\ams2-qvfr-<version>.zip from build\bin\Release
+  .\tools\package.ps1 -Label diag     dist\ams2-qvfr-<version>-diag.zip (the diagnostic build, build.ps1 -Diagnostic)
 #>
 param(
     [string]$Config = "Release",
-    [string]$OutDir = ""
+    [string]$OutDir = "",
+    [string]$Label = ""
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -96,7 +98,7 @@ $files = [ordered]@{
 foreach ($f in Get-ChildItem $OpenCompositeDir -File) { $files["x64/qvfr/opencomposite/$($f.Name)"] = $f.FullName }
 
 New-Item -ItemType Directory -Force $OutDir | Out-Null
-$zipPath = Join-Path (Resolve-Path $OutDir) "ams2-qvfr-$version.zip"
+$zipPath = Join-Path (Resolve-Path $OutDir) "ams2-qvfr-$version$(if ($Label) { "-$Label" }).zip"
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 try {

@@ -951,6 +951,11 @@ void PeriodicStats(const char* forced = nullptr) {
     if (!forced && (g_bench == Bench::Running || interval <= 0 || now - g_lastStatsMs < interval * 1000.0)) return;
     double sec = (now - g_lastStatsMs) / 1000.0;
     g_lastStatsMs = now;
+    // With the test hotkey every window names its scenario (a forced one at the change names the one that ended).
+    char scenario[160] = "";
+    if (!forced && Cfg().testKey)
+        snprintf(scenario, sizeof(scenario), "in test scenario %d (%s)", TestScenarioStep(), TestScenarioName());
+    if (!forced && scenario[0]) forced = scenario;
     Log("Stats %.0f s%s%s: %llu frames (%.1f/s), %llu Submit, %zu/%zu distinct textures (L/R)", sec,
         forced ? ", " : "", forced ? forced : "",
         (unsigned long long)g_statsFrames, g_statsFrames / sec, (unsigned long long)g_submitsInInterval,
@@ -1175,7 +1180,11 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         HandleHotkey(newest);
         PeriodicStats();
         ReloadConfig();
-        TestScenarioFrame();
+        TestScenarioFrame([](int step, const char* name) {
+            char why[160];
+            snprintf(why, sizeof(why), "end of test scenario %d (%s)", step, name);
+            PeriodicStats(why);
+        });
         hud::PollHotkey();
         perf::Tick();
         hud::UpdateGaze(g_cur.gaze.ok, g_cur.gaze.degX, g_cur.gaze.degY, NowMs());

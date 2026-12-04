@@ -644,14 +644,19 @@ void BindModel(Rml::Context* ctx) {
         if (v.Get<bool>() != g.s.nrOuterSeparate) Set("nr", "outer_atlas", v.Get<bool>() ? "separate" : "shared");
     });
     c.BindFunc("dlss_dll", [](Rml::Variant& v) { v = g.files.dlss; });
-    // From the newest log's Detected block: the game's anti-aliasing options at that start.
+    // From the newest log's Detected block: the game drew on the track without its TAA (the proxy's Game TAA line,
+    // from what the game does, not from its settings file).
     auto detected = [](const char* key) -> std::string {
         for (const KeyValue& kv : g.detected)
             if (kv.key == key) return kv.value;
         return {};
     };
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
-        v = detected("Game settings").find("temporalantialiasenabled=0") != std::string::npos;
+        v = detected("Game TAA").rfind("off", 0) == 0;
+    });
+    // The proxy's DLSS5 line: the driver's NGX core was too old for the model.
+    c.BindFunc("nr_driver_old", [detected](Rml::Variant& v) {
+        v = detected("DLSS5").find("newer NVIDIA driver") != std::string::npos;
     });
 
     c.BindFunc("preset", [](Rml::Variant& v) { v = g.s.preset; });

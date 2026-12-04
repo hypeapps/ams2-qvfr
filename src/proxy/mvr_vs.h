@@ -41,6 +41,9 @@ bool DeviceHasMvr(ID3D11Device* dev);
 bool IsPatched(ID3D11VertexShader* vs, char* sum = nullptr);
 // O1: the same from the immediate context's thread only (its VSSetShader), without the lock on a hit.
 bool IsPatchedRt(ID3D11VertexShader* vs);
+// Any thread: `vs` is an original the patch refused because it declares kCbSlot itself; in an MVR pass it would read
+// the pass's rows there instead of its own buffer. `sum` as in IsPatched (set only when true).
+bool SlotClash(ID3D11VertexShader* vs, char* sum = nullptr);
 
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line when something changed, and at the end with the refusal reasons
@@ -49,7 +52,7 @@ void LogStats(bool totals);  // a stats line when something changed, and at the 
 bool TestInstall(ID3D11Device* dev);
 void TestSetEnabled(bool on);
 struct TestState {
-    unsigned long long made = 0, patched = 0, refused = 0, nvapiFailed = 0, skipped = 0, faults = 0;
+    unsigned long long made = 0, patched = 0, refused = 0, nvapiFailed = 0, skipped = 0, faults = 0, slotClash = 0;
     unsigned maxOutputReg = 0;
 };
 TestState TestGet();

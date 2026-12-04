@@ -53,6 +53,7 @@ struct Info {
     Kind kind = Kind::Unknown;
     uint8_t slot[kTextures] = {kNoSlot, kNoSlot, kNoSlot, kNoSlot, kNoSlot, kNoSlot};
     bool liveTrack = false;  // reads the live track map (its name in the bytecode; any kind, refused ones too)
+    bool slotClash = false;  // refused: it declares kCbSlot or one of kTexBase.. itself (Original)
 };
 Info InfoOf(ID3D11PixelShader* ps);
 // O1: the same from the immediate context's thread only (its draws), without the lock on a hit.
@@ -67,7 +68,7 @@ bool TestInstall();
 void TestSetEnabled(bool on);
 struct TestState {
     unsigned long long made = 0, patched = 0, notNeeded = 0, refused = 0, failed = 0, gsMade = 0, gsLayered = 0,
-                       faults = 0;
+                       faults = 0, slotCb = 0, slotTex = 0;
 };
 TestState TestGet();
 

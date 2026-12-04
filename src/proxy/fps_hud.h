@@ -13,6 +13,7 @@
 #include <openxr/openxr_platform.h>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 #include "fps_hud_data.h"
 #include "perf_data.h"
@@ -24,6 +25,11 @@ void Configure(const Settings& s);
 void PollHotkey();  // [fps_hud] modifier + key, edge triggered
 Settings Current();
 void SetEnabled(bool on);  // shown or hidden now, like the hotkey (the settings panel)
+// A short notice (the test scenario of [debug] test_key) shown for `ms`, also while the overlay is off: the picture is
+// only the notice then. Any thread.
+void ShowNotice(const std::wstring& text, double ms = 3000);
+// Current() with `enabled` also while a notice is shown: what the worker and the presenters go by.
+Settings Shown();
 
 inline constexpr uint32_t kWidth = 880, kMaxHeight = 420, kCompactHeight = 60;
 inline constexpr uint32_t kGraphFrames = 30;  // frames in each graph (capsules 8 px wide, every 13 px)

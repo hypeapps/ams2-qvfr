@@ -187,7 +187,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
         }
         if (op == kOpDclConstantBuffer) {
             if (len < 4) return SetErr(err, "bad constant buffer declaration"), false;
-            if (in[pc + 2] == opt.cbSlot) return SetErr(err, "constant buffer slot already used"), false;
+            if (in[pc + 2] == opt.cbSlot) return SetErr(err, kSlotUsed), false;
             lastCb = pc + len;
         } else if (op == kOpDclOutput || op == kOpDclOutputSgv || op == kOpDclOutputSiv) {
             lastOutput = pc + len;

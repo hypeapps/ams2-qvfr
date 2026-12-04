@@ -29,7 +29,7 @@ size_t g_shown = 0;                  // how many of them a message box already h
 int g_warnings = 0, g_notes = 0;
 
 // The Detected block lists these keys first, in this order; any other key follows.
-const char* const kOrder[] = {"Game", "Game settings", "Path", "Backend", "OpenXR active runtime", "OpenXR runtime",
+const char* const kOrder[] = {"Game", "Game settings", "Game TAA", "Path", "Backend", "OpenXR active runtime", "OpenXR runtime",
                               "Headset", "Gaze", "Focus window", "Quad", "OpenXR layers", "OpenXR gaze layers", "OpenXR mod layer",
                               "OpenXR Toolkit", "Modules"};
 
@@ -187,7 +187,8 @@ void CheckStartup() {
     if (aa.empty() && taa.empty()) {
         Set("Game settings", "graphicsconfigopenvrdx11.xml not found or without anti-aliasing settings");
     } else {
-        Set("Game settings", "antialias=" + aa + " (MSAA), temporalantialiasenabled=" + taa + (taa == "1" ? " (TAA ON)" : ""));
+        Set("Game settings", "antialias=" + aa + ", temporalantialiasenabled=" + taa +
+            " in graphicsconfigopenvrdx11.xml (the game's TAA itself: the Game TAA line)");
         if (taa == "1" && c.quadMode == QuadMode::Quad) {
             if (c.taaViews && !c.dlaa)  // DLSS needs TAA on
                 Report(Level::Info, "taa",

@@ -23,10 +23,10 @@
 #include "mvr_pass.h"
 #include "ngx_log.h"
 #include "nr.h"
+#include "quad.h"
 #include "samplers.h"
 #include "sr.h"
 #include "sun_fx.h"
-#include "sysinfo.h"
 
 #ifdef QVFR_HAVE_DLSS
 #include <nvsdk_ngx_helpers_d3d.h>
@@ -43,7 +43,8 @@ namespace qvfr::dlaa {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // CTAAControl resolve and locks (vtable slots 8 and 7): this, source color, normal/stencil, render context, camera,
 // an 8-byte argument, view slot. They record into the engine's command buffers; the D3D11 draw comes at replay.
@@ -54,7 +55,6 @@ TaaFn o_resolve = nullptr;
 TaaFn o_locks = nullptr;
 DrawIndexedFn o_drawIndexed = nullptr;
 
-constexpr size_t kJitterOffset = 0x1e50;  // engine device: float2 projection offset per render context (SetJitter)
 constexpr uint32_t kMaxCtx = 16;
 constexpr int kMaxEvalFails = 20;  // consecutive failed evaluations before the game's TAA takes over for the session
 enum { kNotTaa, kDone, kFailed };  // what a DrawIndexed(6) turned out to be
@@ -170,6 +170,11 @@ std::atomic<uint64_t> g_evals{0}, g_fallbacks{0}, g_locksSkipped{0}, g_resolves{
 std::atomic<uint64_t> g_srEvals{0};  // DLSS SR evaluations (render size -> eye size)
 uint64_t g_lastSrEvals = 0;
 uint64_t g_lastEvals = 0, g_lastFallbacks = 0, g_lastLocks = 0, g_lastResolves = 0;
+// Time from the quad views' first builder call (the track loads) without a TAA resolve after which the game's TAA
+// counts as off. The first resolve comes 10 to 25 s after that call (the rest of the loading). Render thread.
+constexpr double kNoTaaMs = 90000;
+double g_trackStartMs = -1;
+bool g_taaChecked = false;
 std::mutex g_sm;
 std::string g_state = "not started";
 
@@ -213,6 +218,17 @@ bool Protect(const char* where, F&& f) {
         g_failed = true;
         g_on = false;
         return false;
+    }
+}
+
+// At VR_Shutdown: one step each, so a fault in one (the drivers' NGX) leaves the others to run.
+template <class F>
+void ProtectShutdown(const char* step, F&& f) {
+    unsigned long code = 0;
+    __try {
+        f();
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        Log("ERROR: exception 0x%08lX in DLAA at shutdown (%s); the other steps go on", code, step);
     }
 }
 
@@ -1590,7 +1606,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 j[0] = g_jit[0];
                 j[1] = g_jit[1];
             } else if (ctx < kMaxCtx) {
-                hooks::TryRead((const uint8_t*)dev + kJitterOffset + ctx * 8, j, sizeof(j));
+                hooks::TryRead((const uint8_t*)dev + hooks::Value(Id::JitterOffset) + ctx * 8, j, sizeof(j));
             }
         }
         if (g_diagLogs < 12 && dev) {
@@ -1914,7 +1930,7 @@ void EnsureD3DHooks() {
 
 // Records the TAA resolve into the engine's command buffer: the render context gives the jitter at replay time.
 void __fastcall D_Resolve(void* taa, void* src, void* normal, uint32_t ctx, void* camera, uint64_t a6, int view) {
-    g_resolves.fetch_add(1, std::memory_order_relaxed);
+    if (g_resolves.fetch_add(1, std::memory_order_relaxed) == 0) diag::Set("Game TAA", diag::kGameTaaOn);
     g_lastCtx = ctx;
     if (Wanted()) EnsureD3DHooks();
     char ev[128] = "";
@@ -2079,15 +2095,14 @@ void Install() {
     if (Cfg().quadMode == QuadMode::Quad && !Cfg().taaViews)
         Log("DLAA: [debug] taa_views=0: the focus views share outer R's TAA targets and get motion vectors without the "
             "focus window's motion (smearing in the focus area)");
-    if (!hooks::EngineAvailable()) {
-        Log("DLAA: exe not supported (see the Hooks lines); the game's TAA stays");
-        SetState("off: unsupported game build");
+    // In quad mode DLAA runs on the quad views, so it needs them as well.
+    const Module need = !hooks::Ready(Module::Taa) || Cfg().quadMode != QuadMode::Quad ? Module::Taa : Module::Core;
+    if (!hooks::Ready(need)) {
+        Log("DLAA: off on this game build (%s%s; see the Resolve lines); the game's TAA stays",
+            need == Module::Core ? "quad views off: " : "", hooks::Lacks(need).c_str());
+        SetState("off: not available on this game build");
         return;
     }
-    if (sysinfo::GameSetting("temporalantialiasenabled") != "1")
-        diag::Report(diag::Level::Warning, "dlaa-taa",
-                     "[dlaa] mode=dlaa replaces the game's TAA, but TAA is off in the game's graphics options. Turn "
-                     "TAA on (and MSAA off) to use DLAA.");
     std::error_code ec;
     if (!fs::exists(ModuleDir() / L"qvfr" / L"nvngx_dlss.dll", ec)) {
         diag::Report(diag::Level::Warning, "dlaa-dll",
@@ -2097,17 +2112,12 @@ void Install() {
         return;
     }
     Protect("Install", [&] {
-        const uint8_t* load = (const uint8_t*)hooks::Address(Anchor::TaaResolveDeviceLoad);
-        if (!load || load[0] != 0x48 || load[1] != 0x8B || load[2] != 0x0D) {
-            Log("DLAA: device load does not match; no DLAA");
-            return;
-        }
-        g_devGlobal = (void**)(load + 7 + *(const int32_t*)(load + 3));
-        bool ok = hooks::Create(Anchor::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
-        ok &= hooks::Create(Anchor::TaaLocks, (void*)D_Locks, (void**)&o_locks);
-        ok &= hooks::Create(Anchor::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
+        g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
+        bool ok = hooks::Create(Id::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
+        ok &= hooks::Create(Id::TaaLocks, (void*)D_Locks, (void**)&o_locks);
+        ok &= hooks::Create(Id::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
         // Optional: without it the game's jitter stays and DLSS still runs.
-        g_getJitterHooked = ok && hooks::Create(Anchor::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
+        g_getJitterHooked = ok && hooks::Create(Id::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
         if (ok && !g_getJitterHooked) Log("DLAA: GetJitter hook failed; the game's jitter stays ([dlaa] jitter ignored)");
         g_installed = ok;
         g_on = ok;
@@ -2143,6 +2153,20 @@ void OnFrameStart() {
 #endif
         }
         UpdateJitterNow();
+        // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
+        if (!g_taaChecked && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
+            const double now = NowMs();
+            if (g_trackStartMs < 0) {
+                g_trackStartMs = now;
+            } else if (now - g_trackStartMs >= kNoTaaMs) {
+                g_taaChecked = true;
+                diag::Set("Game TAA", diag::kGameTaaOff);
+                diag::Report(diag::Level::Warning, "dlaa-taa",
+                             "[dlaa] mode=dlaa replaces the game's TAA, but the game ran %.0f s on the track without "
+                             "it. Turn TAA on (and MSAA off) in the game's graphics options to use DLAA.",
+                             kNoTaaMs / 1000);
+            }
+        }
         // Texture mip bias (DLSS Programming Guide 3.5): log2(render / output) - 1, per view with DLSS SR.
         const bool quad = c.quadMode == QuadMode::Quad;
         float focus = 1, outer = 1;
@@ -2292,11 +2316,9 @@ void Shutdown() {
     if (!g_installed) return;
     g_on = false;
 #ifdef QVFR_HAVE_DLSS
-    Protect("Shutdown", [&] {
-        ReleasePending();
-        nr::Shutdown();  // the bridge's D3D12 work on the device ends first
-        DropNgxLocked();
-    });
+    ProtectShutdown("pending textures", [&] { ReleasePending(); });
+    ProtectShutdown("NR", [&] { nr::Shutdown(); });  // the bridge's D3D12 work on the device ends first
+    ProtectShutdown("DLSS", [&] { DropNgxLocked(); });
     g_ngxLogLines = 0;
     g_ngxPresetLines = 0;
 #endif

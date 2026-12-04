@@ -35,6 +35,13 @@ const char* ExpModeName(ExpMode m);
 enum class QuadMode { Off, Probe, Quad };
 const char* QuadModeName(QuadMode m);
 
+// The diagnostic build for beta testers (CMake QVFR_DIAG_BUILD, CI's manual run): the test hotkey is on by default.
+#ifdef QVFR_DIAG_BUILD
+constexpr bool kDiagBuild = true;
+#else
+constexpr bool kDiagBuild = false;
+#endif
+
 struct Config {
     hud::Settings fpsHud;             // [fps_hud], all live
     // [runtime] (M8: what stands behind the proxy; read before the backend DLL is loaded, a change needs a restart)
@@ -147,6 +154,13 @@ struct Config {
     // more with DFR; alpha-tested leaves thinned out). The hotkey (taa_views_modifier + taa_motion_fix_key) switches.
     bool taaMotionFix = true;
     int taaMotionFixKey = 0;
+    // The scan of the game exe (hooks.h); a change needs a restart. resolve_table=0: the values come from the scan as
+    // on a build the mod was not checked on. resolve_fail: items, or the check "camera_check", that fail on purpose
+    // (also takes the values from the scan). resolve_test=1: each start of the game runs the next scenario of the
+    // scan test (hooks.cpp, kTestScenarios).
+    bool resolveTable = true;
+    std::string resolveFail;
+    bool resolveTest = false;
     // Execute time of every task of the eye groups, one log line per group with the stats (M9 step 4 diagnostics).
     bool taskProfile = false;
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
@@ -228,9 +242,10 @@ struct Config {
     int mvrForwardDepth = 3;
     int mvrForwardDepthKey = 0;
     // [debug] test_modifier + test_key (testers, live): one hotkey steps through the scenarios of the current in-game
-    // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is).
+    // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is). The
+    // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry.
     int testKeyMod = VK_RCONTROL;
-    int testKey = 0;
+    int testKey = kDiagBuild ? VK_F7 : 0;
     // Live (docs/mvr.md B10, mvr_motion.h): with the live forward, DLSS gets the focus views' motion vectors made from
     // outer's (the geometry the focus image shows) in place of the focus velocity pass's. The hotkey (mvr_modifier +
     // mvr_velocity_key; testers: VK_PAUSE) toggles it.
@@ -422,7 +437,10 @@ void LoadConfig();                    // creates a default qvfr.ini if it does n
 // once (the settings panel after it saved).
 bool ReloadConfig(bool now = false);
 // Render thread, every frame after ReloadConfig: the test hotkey ([debug] test_key) steps the test scenario.
-void TestScenarioFrame();
+// `beforeChange` (may be null) runs first with the scenario that ends, so its stats window closes at the change.
+void TestScenarioFrame(void (*beforeChange)(int step, const char* name));
+int TestScenarioCount();
+const char* TestScenarioName();  // the current scenario's
 // The current test scenario's step and its quad switches ("name=value,..." with the names of the [benchmark] sequence
 // switches; "" none). quad.cpp sets them at the next frame and puts the previous values back when the step changes.
 int TestScenarioStep();

@@ -24,7 +24,8 @@ namespace qvfr::clones {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // Engine object layout, AMS2AVX.exe build aa43bd68 (M7.1, M7.3 and M7.4, docs/ams2-renderer.md).
 // Texture object (0x108 B, vtable 0x21192f8, ctor 0x1699170, dtor 0x169c280): the D3D11 texture at +0x58, its views
@@ -1998,7 +1999,7 @@ void ApplyViewportsLocked(void* caller, bool force) {
             ++g_c.vpFixed;
         }
     }
-    mvrpass::MapViewports(g_imm, g_vpN, eff);  // B20 K2: outer's G-buffer pass in the corner layout
+    mvrpass::MapViewports(g_imm, g_vpN, eff, caller);  // B20 K2: outer's G-buffer pass in the corner layout
     if (!force && g_vpSetN == g_vpN && !memcmp(eff, g_vpSet, sizeof(D3D11_VIEWPORT) * g_vpN)) return;
     t_internal = true;
     o_rsVp(g_imm, g_vpN, eff);
@@ -3007,7 +3008,7 @@ void STDMETHODCALLTYPE D_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3
         D3D11_VIEWPORT mapped[kMaxViewports];
         if (!t_internal && n && n <= kMaxViewports && vps) {  // B20 K2 (no clones in: not expected in that layout)
             memcpy(mapped, vps, sizeof(D3D11_VIEWPORT) * n);
-            if (mvrpass::MapViewports(c, n, mapped)) vps = mapped;
+            if (mvrpass::MapViewports(c, n, mapped, _ReturnAddress())) vps = mapped;
         }
         hookprof::Orig o;
         o_rsVp(c, n, vps);
@@ -3134,13 +3135,20 @@ void LogProofLocked(Set si) {
 // ---------------------------------------------------------------- public
 
 bool InstallEngineHooks() {
+    if (!hooks::Ready(Module::Clones)) {
+        Log("Clones: off on this game build (%s; see the Resolve lines)", hooks::Lacks(Module::Clones).c_str());
+        std::lock_guard lock(g_cm);
+        g_failed = true;
+        g_phase = Failed;
+        return false;
+    }
     bool ok = true;
-    ok &= hooks::Create(Anchor::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
-    ok &= hooks::Create(Anchor::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
+    ok &= hooks::Create(Id::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
+    ok &= hooks::Create(Id::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
     // Without both destructors an object could be freed with the clones in it: no factory hooks then.
     if (ok) {
-        ok &= hooks::Create(Anchor::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
-        ok &= hooks::Create(Anchor::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
+        ok &= hooks::Create(Id::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
+        ok &= hooks::Create(Id::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
     }
     std::lock_guard lock(g_cm);
     g_installed = ok;

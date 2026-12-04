@@ -317,7 +317,7 @@ struct WorkerState {
 };
 
 void Step(WorkerState& w) {
-    const hud::Settings s = hud::Current();
+    const hud::Settings s = hud::Shown();
     if (!s.enabled) {
         if (w.shown) hud::ClearPicture();
         w.shown = false;
@@ -394,7 +394,7 @@ void OnFrame(const Sample& s, float dlssMs) {
 }
 
 void Tick() {
-    const hud::Settings s = hud::Current();
+    const hud::Settings s = hud::Shown();
     if (s.hotkey && s.key) {
         panelinput::Start();
         panelinput::SetOverlayHotkey(s.modifier, s.key);

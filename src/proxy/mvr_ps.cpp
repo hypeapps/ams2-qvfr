@@ -57,6 +57,7 @@ std::atomic<uint64_t> g_patchUs{0};
 std::atomic<uint64_t> g_inputs{0}, g_wrapped{0}, g_scaled{0};
 std::atomic<uint64_t> g_tex[kTextures] = {};
 std::atomic<uint64_t> g_gsMade{0}, g_gsLayered{0};  // geometry shaders, of them writing the array or viewport index
+std::atomic<uint64_t> g_slotCb{0}, g_slotTex{0};      // refused as they declare kCbSlot or a kTexBase.. slot themselves
 uint64_t g_loggedMade = 0;
 
 std::mutex g_m;
@@ -186,6 +187,10 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
     }
     kind = Kind::Original;
     if (r == dxbc::MvrPsPatchResult::Refused) {
+        const bool cb = err.rfind(dxbc::kSlotUsed, 0) == 0, tex = err.rfind(dxbc::kTexSlotUsed, 0) == 0;
+        if (cb) g_slotCb.fetch_add(1, std::memory_order_relaxed);
+        if (tex) g_slotTex.fetch_add(1, std::memory_order_relaxed);
+        made.slotClash = cb || tex;
         Refuse(g_refused, err, code, len);
         return nullptr;
     }
@@ -291,7 +296,8 @@ void LogLine(const char* what) {
         "screen inputs %llu, reads with a branch %llu, of them in UV %llu; globalTexture0..4 and the live track map in "
         "%llu/%llu/%llu/%llu/%llu/%llu), "
         "not needed %llu, refused %llu, creation failed %llu, device without MVR %llu, proxy's own %llu; other calls "
-        "%llu; geometry shaders %llu, writing the array or viewport index %llu",
+        "%llu; geometry shaders %llu, writing the array or viewport index %llu; refused as they use PS constant buffer "
+        "%u themselves %llu, textures t%u..t%u %llu",
         what, g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_made.load(), (unsigned long long)patched,
         (unsigned long long)g_beforeSubmit.load(), patched ? (double)g_patchUs.load() / (double)patched : 0.0,
         (unsigned long long)g_inputs.load(), (unsigned long long)g_wrapped.load(), (unsigned long long)g_scaled.load(),
@@ -300,7 +306,8 @@ void LogLine(const char* what) {
         (unsigned long long)g_notNeeded.load(),
         (unsigned long long)g_refused.load(), (unsigned long long)g_failed.load(), (unsigned long long)g_noMvr.load(),
         (unsigned long long)g_own.load(), (unsigned long long)g_other.load(), (unsigned long long)g_gsMade.load(),
-        (unsigned long long)g_gsLayered.load());
+        (unsigned long long)g_gsLayered.load(), kCbSlot, (unsigned long long)g_slotCb.load(), kTexBase,
+        kTexBase + kTextures - 1, (unsigned long long)g_slotTex.load());
 }
 
 }  // namespace
@@ -419,6 +426,8 @@ TestState TestGet() {
     t.gsMade = g_gsMade.load();
     t.gsLayered = g_gsLayered.load();
     t.faults = g_dead ? 1 : 0;
+    t.slotCb = g_slotCb.load();
+    t.slotTex = g_slotTex.load();
     return t;
 }
 

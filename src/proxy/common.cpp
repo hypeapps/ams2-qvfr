@@ -409,6 +409,9 @@ Config ReadConfig(const fs::path& ini) {
     c.taaViewsKey = IniInt(ini, L"debug", L"taa_views_key", c.taaViewsKey);
     c.taaMotionFix = IniInt(ini, L"debug", L"taa_motion_fix", 1) != 0;
     c.taaMotionFixKey = IniInt(ini, L"debug", L"taa_motion_fix_key", c.taaMotionFixKey);
+    c.resolveTable = IniInt(ini, L"debug", L"resolve_table", 1) != 0;
+    c.resolveFail = Narrow(IniPathValue(ini, L"debug", L"resolve_fail"));
+    c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;
@@ -451,6 +454,9 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrForwardDepthKey = IniInt(ini, L"debug", L"mvr_forward_depth_key", c.mvrForwardDepthKey);
     c.testKeyMod = IniInt(ini, L"debug", L"test_modifier", c.testKeyMod);
     c.testKey = IniInt(ini, L"debug", L"test_key", c.testKey);
+    if (c.testKey)
+        Log("Settings: [debug] test hotkey 0x%X + 0x%X steps through %d test scenarios (0: as in the ini)%s",
+            c.testKeyMod, c.testKey, TestScenarioCount(), kDiagBuild ? "; diagnostic build" : "");
     c.mvrVelocity = IniInt(ini, L"debug", L"mvr_velocity", 1) != 0;
     c.mvrVelocityKey = IniInt(ini, L"debug", L"mvr_velocity_key", c.mvrVelocityKey);
     c.mvrVelocitySkip = IniInt(ini, L"debug", L"mvr_velocity_skip", 1) != 0;
@@ -646,13 +652,17 @@ struct TestScenario {
     void (*apply)(Config&);
     const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
+// The beta tester's run: modules off one after another; the first step where a problem goes away points at the module.
+// A switch that cannot take effect (no DLSS: dlss_game_taa) is logged as not set and the rest of the step applies.
 const TestScenario kTestScenarios[] = {
-    {"as in the ini", [](Config&) {}},
-    // DLSS modes picked while the game runs, in quad views in a game started with DLAA (the first one turns SR on).
-    {"periphery Performance", [](Config&) {}, "dlss_scale_outer=50"},
-    {"periphery Performance, focus Quality", [](Config&) {}, "dlss_scale_outer=50,dlss_scale_focus=67"},
-    {"periphery Ultra performance, focus DLAA", [](Config&) {}, "dlss_scale_outer=33,dlss_scale_focus=100"},
-    {"DLAA in both views", [](Config&) {}, "dlss_scale_outer=100,dlss_scale_focus=100"},
+    {"the tester's settings", [](Config&) {}},
+    {"the game's TAA instead of DLAA", [](Config&) {}, "dlss_game_taa=1"},
+    {"+ focus culling off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0"},
+    {"+ clones off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0"},
+    {"+ sun effects off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0"},
+    {"+ TAA views off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0"},
+    {"outer only (no focus)", [](Config&) {},
+     "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0,outer_only=1"},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
@@ -940,18 +950,25 @@ bool ReloadConfig(bool force) {
 
 int TestScenarioStep() { return g_testStep; }
 const char* TestScenarioSwitches() { return kTestScenarios[g_testStep].switches; }
+int TestScenarioCount() { return kTestScenarioCount; }
+const char* TestScenarioName() { return kTestScenarios[g_testStep].name; }
 
-void TestScenarioFrame() {
+void TestScenarioFrame(void (*beforeChange)(int step, const char* name)) {
     const Config& c = g_cfg;
     const bool down = c.testKey && (GetAsyncKeyState(c.testKey) & 0x8000) &&
                       (!c.testKeyMod || (GetAsyncKeyState(c.testKeyMod) & 0x8000));
     const bool pressed = down && !g_testKeyDown;
     g_testKeyDown = down;
     if (!pressed) return;
+    if (beforeChange) beforeChange(g_testStep, kTestScenarios[g_testStep].name);
     g_testStep = (g_testStep + 1) % kTestScenarioCount;
     RestoreTestFields(g_cfg, g_iniCfg);
     kTestScenarios[g_testStep].apply(g_cfg);
     Log("Test scenario %d of %d (hotkey): %s", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    // The tester sees which one it is in the headset (the performance overlay's place, also while it is off).
+    wchar_t note[128];
+    swprintf_s(note, L"Test %d/%d: %hs", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    hud::ShowNotice(note, 4000);
     // The tester hears which one it is ([benchmark] beep): scenario 0 one low tone, scenario n n short high ones. A tap
     // shorter than a frame is not seen (2026-11-18, ghosting run 2: the count went one ahead of the log).
     if (c.benchBeep) {

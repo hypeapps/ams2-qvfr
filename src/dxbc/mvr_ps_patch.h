@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+#include "mvr_patch.h"
+
 namespace qvfr::dxbc {
 
 struct MvrPsPatchOptions {
@@ -77,6 +79,10 @@ enum class MvrPsPatchResult {
 constexpr uint32_t kMvrPsRows = 5;
 constexpr uint32_t kMvrPsConstRow = 3;
 constexpr uint32_t kMvrPsMagic = 0x52465651;
+
+// The refusal reason of a shader that declares one of the extra view's texture slots itself (kSlotUsed: the constant
+// buffer slot).
+constexpr const char* kTexSlotUsed = "texture slot for the extra view already used";
 
 MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOptions& opt, std::vector<uint8_t>& out,
                                MvrPsPatchInfo* info, std::string* err);

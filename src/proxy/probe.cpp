@@ -16,12 +16,10 @@ namespace qvfr::probe {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // Engine layout from M3 (docs/ams2-renderer.md), AMS2AVX.exe build aa43bd68.
-constexpr size_t kTaskCtx = 0x860;       // eye tasks (CBeginEye, CEndEye): render context pointer
-constexpr size_t kTaskView = 0x868;      // eye tasks: view number (int)
-constexpr size_t kCtxView = 0x27b04;     // render context: current view
 constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}, stride 0x18
 constexpr size_t kCtxRt = 0x27c30;       // per view render target set, stride 8
 constexpr size_t kCtxQuery = 0x70c;      // per view scene query (visibility list) index, stride 4
@@ -260,13 +258,13 @@ int BuiltIndexLocked(void* task) {
 
 int TaskView(void* task) {
     int v = -1;
-    ReadAt(task, kTaskView, v);
+    ReadAt(task, hooks::Value(Id::TaskView), v);
     return v;
 }
 
 void* TaskCtx(void* task) {
     void* c = nullptr;
-    ReadAt(task, kTaskCtx, c);
+    ReadAt(task, hooks::Value(Id::TaskCtx), c);
     return c;
 }
 
@@ -319,7 +317,7 @@ void ScanForD3D11(const char* label, void* obj) {
 void DumpContextLocked(void* ctx, bool full) {
     int view = -1;
     void* eyeState = nullptr;
-    ReadAt(ctx, kCtxView, view);
+    ReadAt(ctx, hooks::Value(Id::CtxView), view);
     ReadAt(ctx, kCtxEyeState, eyeState);
     Log("Probe dump %d (frame %llu, thread %lu): render context %p, current view %d, +0x180 %p", g_dumps,
         (unsigned long long)g_frameNo, GetCurrentThreadId(), ctx, view, eyeState);
@@ -823,21 +821,22 @@ void Install() {
     Safe("Install", [&] {
         if (!Cfg().probeEngine) {
             Log("Probe: engine hooks off (probe_engine=0)");
-        } else if (hooks::EngineAvailable()) {
+        } else if (hooks::Ready(Module::Probe)) {
             bool ok = true;
-            ok &= hooks::Create(Anchor::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
-            ok &= hooks::Create(Anchor::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
-            ok &= hooks::Create(Anchor::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
-            ok &= hooks::Create(Anchor::BonnetReflectionCtor, (void*)D_BonnetCtor, (void**)&o_bonnetCtor);
-            ok &= hooks::Create(Anchor::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
-            ok &= hooks::Create(Anchor::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
-            ok &= hooks::Create(Anchor::EndFrameExecute, (void*)D_EndFrameExec, (void**)&o_endFrameExec);
-            ok &= hooks::Create(Anchor::ViewCameraFunctor, (void*)D_Functor, (void**)&o_functor);
+            ok &= hooks::Create(Id::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
+            ok &= hooks::Create(Id::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
+            ok &= hooks::Create(Id::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
+            ok &= hooks::Create(Id::BonnetReflectionCtor, (void*)D_BonnetCtor, (void**)&o_bonnetCtor);
+            ok &= hooks::Create(Id::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
+            ok &= hooks::Create(Id::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
+            ok &= hooks::Create(Id::EndFrameExecute, (void*)D_EndFrameExec, (void**)&o_endFrameExec);
+            ok &= hooks::Create(Id::ViewCameraFunctor, (void*)D_Functor, (void**)&o_functor);
             g_engineHooked = true;
             Log("Probe: engine hooks %s (builder, eye task ctors and Execute, CEndFrame, camera functor)",
                 ok ? "installed" : "INCOMPLETE");
         } else {
-            Log("Probe: engine hooks off (exe not supported, see the Hooks lines); D3D11 counters only");
+            Log("Probe: engine hooks off on this game build (%s; see the Resolve lines); D3D11 counters only",
+                hooks::Lacks(Module::Probe).c_str());
         }
         std::lock_guard lock(g_m);
         g_detailLeft = Cfg().probeFrames;

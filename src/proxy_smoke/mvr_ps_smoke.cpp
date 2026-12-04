@@ -4,6 +4,8 @@
 // - The module runs in the sun effects module's CreatePixelShader hook, as in the game.
 // - A forward-like pixel shader (a screen input divided by its w, Load and Gather of globalTexture0/2) is patched, one
 //   without screen reads is left as it is (not needed), one that already reads SV_RenderTargetArrayIndex is refused.
+// - Forward-like shaders that declare the extra view's slots themselves (constant buffer 3, texture t21) are refused
+//   and marked as on MVR's slots (Info::slotClash); the other refused one is not.
 // - The patched shader draws exactly what the original draws (MVR off, gate B9b).
 // - Geometry shaders writing SV_RenderTargetArrayIndex are counted.
 // Checks the module's counters and the debug layer (its linkage report for SV_RenderTargetArrayIndex is expected).
@@ -51,6 +53,13 @@ float4 Fwd(VsOut i) : SV_Target {
     return float4(a.xy, dot(g, 1), i.uv.x);
 }
 float4 Plain(VsOut i) : SV_Target { return float4(i.uv, 0.5, 1); }
+cbuffer Own3 : register(b3) { float4 own; };
+float4 SlotCb(VsOut i) : SV_Target { return float4(i.scr.xy / i.scr.w, own.x, 1); }
+Texture2D other21 : register(t21);
+float4 SlotTex(VsOut i) : SV_Target {
+    int2 p = int2(i.scr.xy / i.scr.w * 8);
+    return globalTexture0.Load(int3(p, 0)) + other21.Load(int3(p, 0));
+}
 float4 Layered(VsOut i, uint rt : SV_RenderTargetArrayIndex) : SV_Target {
     return float4(i.scr.xy / i.scr.w, rt, 1);
 }
@@ -110,10 +119,12 @@ int RunMvrPs() {
 
     ComPtr<ID3DBlob> vsCode = Compile("VS", "vs_5_0"), fwdCode = Compile("Fwd", "ps_5_0"),
                      plainCode = Compile("Plain", "ps_5_0"), layCode = Compile("Layered", "ps_5_0"),
-                     gsLayCode = Compile("GSLayered", "gs_5_0"), gsPlainCode = Compile("GSPlain", "gs_5_0");
-    if (!vsCode || !fwdCode || !plainCode || !layCode || !gsLayCode || !gsPlainCode) return 1;
+                     gsLayCode = Compile("GSLayered", "gs_5_0"), gsPlainCode = Compile("GSPlain", "gs_5_0"),
+                     slotCbCode = Compile("SlotCb", "ps_5_0"), slotTexCode = Compile("SlotTex", "ps_5_0");
+    if (!vsCode || !fwdCode || !plainCode || !layCode || !gsLayCode || !gsPlainCode || !slotCbCode || !slotTexCode)
+        return 1;
     ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> fwdOrig, fwd, plain, lay;
+    ComPtr<ID3D11PixelShader> fwdOrig, fwd, plain, lay, slotCb, slotTex;
     ComPtr<ID3D11GeometryShader> gsLay, gsPlain;
     qvfr::mvrps::TestSetEnabled(false);
     bool made = SUCCEEDED(dev->CreatePixelShader(fwdCode->GetBufferPointer(), fwdCode->GetBufferSize(), nullptr, &fwdOrig));
@@ -124,6 +135,10 @@ int RunMvrPs() {
     made = made &&
            SUCCEEDED(dev->CreatePixelShader(plainCode->GetBufferPointer(), plainCode->GetBufferSize(), nullptr, &plain));
     made = made && SUCCEEDED(dev->CreatePixelShader(layCode->GetBufferPointer(), layCode->GetBufferSize(), nullptr, &lay));
+    made = made && SUCCEEDED(dev->CreatePixelShader(slotCbCode->GetBufferPointer(), slotCbCode->GetBufferSize(), nullptr,
+                                                    &slotCb));
+    made = made && SUCCEEDED(dev->CreatePixelShader(slotTexCode->GetBufferPointer(), slotTexCode->GetBufferSize(),
+                                                    nullptr, &slotTex));
     made = made && SUCCEEDED(dev->CreateGeometryShader(gsLayCode->GetBufferPointer(), gsLayCode->GetBufferSize(),
                                                        nullptr, &gsLay));
     made = made && SUCCEEDED(dev->CreateGeometryShader(gsPlainCode->GetBufferPointer(), gsPlainCode->GetBufferSize(),
@@ -243,16 +258,25 @@ int RunMvrPs() {
     const K kOrig = qvfr::mvrps::KindOf(fwdOrig.Get()), kFwd = qvfr::mvrps::KindOf(fwd.Get()),
             kPlain = qvfr::mvrps::KindOf(plain.Get()), kLay = qvfr::mvrps::KindOf(lay.Get());
     const bool kindsOk = kOrig == K::Unknown && kFwd == K::Patched && kPlain == K::NotNeeded && kLay == K::Original;
-    const bool countsOk = off.made == 0 && s.made == 3 && s.patched == 1 && s.notNeeded == 1 && s.refused == 1 &&
+    const qvfr::mvrps::Info iCb = qvfr::mvrps::InfoOf(slotCb.Get()), iTex = qvfr::mvrps::InfoOf(slotTex.Get()),
+                            iLay = qvfr::mvrps::InfoOf(lay.Get()), iFwd = qvfr::mvrps::InfoOf(fwd.Get());
+    const bool slotsOk = iCb.kind == K::Original && iCb.slotClash && iTex.kind == K::Original && iTex.slotClash &&
+                         !iLay.slotClash && !iFwd.slotClash && s.slotCb == 1 && s.slotTex == 1;
+    const bool countsOk = off.made == 0 && s.made == 5 && s.patched == 1 && s.notNeeded == 1 && s.refused == 3 &&
                           s.failed == 0 && s.gsMade == 2 && s.gsLayered == 1 && s.faults == 0;
     const bool imageOk = covered > 0 && differ == 0;
-    const bool ok = kindsOk && countsOk && imageOk && !warnings;
+    const bool ok = kindsOk && slotsOk && countsOk && imageOk && !warnings;
     printf("MVR PS: %s; kinds: original %s, forward-like %s, plain %s, layered %s (%s)\n", ok ? "PASS" : "FAIL",
            KindName(kOrig), KindName(kFwd), KindName(kPlain), KindName(kLay), kindsOk ? "OK" : "WRONG");
     printf("  counters: made %llu, patched %llu, not needed %llu, refused %llu, creation failed %llu, geometry shaders "
            "%llu (layered %llu), faults %llu (%s)\n",
            s.made, s.patched, s.notNeeded, s.refused, s.failed, s.gsMade, s.gsLayered, s.faults,
            countsOk ? "OK" : "WRONG");
+    printf("  MVR's slots: constant buffer 3 %s (%s), t21 %s (%s), layered %s, forward-like %s; counted cb %llu, textures "
+           "%llu (%s)\n",
+           KindName(iCb.kind), iCb.slotClash ? "on the slots" : "NOT MARKED", KindName(iTex.kind),
+           iTex.slotClash ? "on the slots" : "NOT MARKED", iLay.slotClash ? "MARKED" : "not marked",
+           iFwd.slotClash ? "MARKED" : "not marked", s.slotCb, s.slotTex, slotsOk ? "OK" : "WRONG");
     printf("  MVR off: %d px drawn, patched vs original %d px differ, bit-exact (%s)\n", covered, differ,
            imageOk ? "OK" : "WRONG");
     printf("  debug layer %s, %d warnings, %d expected linkage reports\n", debugLayer ? "on" : "not installed", warnings,
