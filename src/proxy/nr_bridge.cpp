@@ -1017,6 +1017,7 @@ bool Bridge::Record(int slot, UINT w, UINT h, bool reset, bool gameDepth, bool& 
                     s.feature = hnd;
                     m.path = 1;
                 }
+                if (cr == NVSDK_NGX_Result_FAIL_OutOfDate) driverOld_ = true;
             }
             if (!s.feature && (set_.ngx == 0 || set_.ngx == 2) && m.path != 1 && m.fwdCreate) {
                 if (!m.modelInited) {
@@ -1039,7 +1040,10 @@ bool Bridge::Record(int slot, UINT w, UINT h, bool reset, bool gameDepth, bool& 
             }
             if (!s.feature) {
                 cl->Close();
-                return Fail("no NGX path could create the Neural Rendering feature (see the lines above)");
+                return Fail(driverOld_ ? "no NGX path could create the Neural Rendering feature; the driver's NGX "
+                                         "core answered OutOfDate: DLSS5 needs a newer NVIDIA driver (see the lines "
+                                         "above)"
+                                       : "no NGX path could create the Neural Rendering feature (see the lines above)");
             }
             s.fresh = true;
             s.diagLeft = kDiagAfter;

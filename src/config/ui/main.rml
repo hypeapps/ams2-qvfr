@@ -480,6 +480,10 @@
                         <span class="btext"><span class="banner-title">{{ nr_missing }} missing in x64\qvfr.</span>DLSS5 cannot start. <span data-if="!nr_model">The mod does not include NVIDIA's DLSS5 model: download nvngx_dlssnr.dll and put it in x64\qvfr.</span><span data-if="nr_model">Install the mod again.</span></span>
                         <button class="primary" data-if="!nr_model" data-event-click="open_url('dlssnr')">Download</button>
                     </div>
+                    <div class="banner gaze-warn" data-if="nr &amp;&amp; nr_driver_old">
+                        <span class="banner-title">DLSS5 needs a newer NVIDIA driver ({{ log_when }}).</span>
+                        The installed driver could not start NVIDIA's DLSS5 model, so the game ran with NVIDIA DLSS only. Update the NVIDIA driver.
+                    </div>
                     <div class="dlss" data-if="dlss">
                         <div class="dintro">Preset is the DLSS model. F (periphery default) costs about half of K. K (focus default) is light on the GPU. M shows less ghosting behind mirrors and cars, but costs much more.</div>
                         <div class="dview" data-for="v : dlss_views">

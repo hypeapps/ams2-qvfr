@@ -21,6 +21,8 @@ void Set(const char* key, const std::string& value);
 // can be stale or written by another build of the game. The settings GUI's DLSS warning reads it.
 constexpr const char* kGameTaaOn = "on";
 constexpr const char* kGameTaaOff = "off: no TAA resolve on the track";
+// The DLSS5 line when the driver's NGX core is too old for the model (the settings GUI shows a driver note).
+constexpr const char* kNrDriverOld = "off: needs a newer NVIDIA driver";
 
 // Once at startup, after the backend is loaded: exe and its build (quad mode), game graphics settings (TAA), then the
 // first message box with the serious findings so far.

@@ -654,6 +654,10 @@ void BindModel(Rml::Context* ctx) {
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
         v = detected("Game TAA").rfind("off", 0) == 0;
     });
+    // The proxy's DLSS5 line: the driver's NGX core was too old for the model.
+    c.BindFunc("nr_driver_old", [detected](Rml::Variant& v) {
+        v = detected("DLSS5").find("newer NVIDIA driver") != std::string::npos;
+    });
 
     c.BindFunc("preset", [](Rml::Variant& v) { v = g.s.preset; });
     c.BindFunc("preset_name", [](Rml::Variant& v) { v = Rml::String(g.s.presetText); });
