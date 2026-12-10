@@ -25,11 +25,6 @@ struct Layout {
     float smoothen = 0;
     bool legacyEdge = false;
     float featherPx = 0;
-    // edgeMatch: in the blend band the focus takes outer's low-frequency colors (bloom, haze and DLSS differ per view),
-    // fully on the shown edge, not at all where it is fully sharp. edgeFromZero: the mbucchia curve starts at weight 0
-    // on the shown edge instead of 0.5.
-    bool edgeMatch = false;
-    bool edgeFromZero = false;
     // Debug overlay (M4.5): blend band edges and the gaze point.
     bool overlay = false;
     int gazeMode = 0;                 // 0 = no gaze, 1 = live, 2 = frozen

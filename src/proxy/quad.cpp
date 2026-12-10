@@ -2229,8 +2229,6 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
     l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the settings panel's or the NR test step's
     l.legacyEdge = c.legacyEdge;
     l.featherPx = (float)c.quadFeatherPx;
-    l.edgeMatch = c.edgeMatch;
-    l.edgeFromZero = c.edgeFromZero;
     l.overlay = g_overlay;
     if (g_gazeOk) {
         // NDC of the full eye projection (x right, y up) to grid pixels (row 0 at the top).

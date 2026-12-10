@@ -5,9 +5,8 @@
 #include <cstring>
 
 #include "common.h"
-#include "compose_diff_ps.h"  // kComposeDiffPS
-#include "compose_ps.h"       // kComposePS (fxc from shaders/compose.hlsl)
-#include "compose_vs.h"       // kComposeVS
+#include "compose_ps.h"  // kComposePS (fxc from shaders/compose.hlsl)
+#include "compose_vs.h"  // kComposeVS
 #include "image_check.h"
 
 namespace qvfr::compose {
@@ -18,19 +17,14 @@ namespace {
 struct Constants {
     float gridW, gridH, x0, y0, focusW, focusH, margin, feather;
     float gazeX, gazeY, gazeMode, overlay;
-    float smoothen, legacyEdge, exact, match;
-    float fromZero, cell, pad0, pad1;
-    float diffSpanW, diffSpanH, pad2, pad3;
+    float smoothen, legacyEdge, exact, pad;
 };
-static_assert(sizeof(Constants) == 96);
-
-constexpr uint32_t kDiffCell = 16;  // edge match: window pixels per texel of the difference texture
+static_assert(sizeof(Constants) == 64);
 
 struct Pipeline {
     ID3D11Device* dev = nullptr;  // referenced: the objects below belong to it
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* ps = nullptr;
-    ID3D11PixelShader* psDiff = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Buffer* cb = nullptr;
     bool failed = false;
@@ -42,15 +36,6 @@ struct Output {
     D3D11_TEXTURE2D_DESC desc{};
     bool logged = false;
     bool failed = false;  // creation failed for desc: not retried every Submit
-};
-
-// Edge match: the low-pass difference outer - focus over the focus window, one texel per kDiffCell window pixels.
-struct Diff {
-    ID3D11Texture2D* tex = nullptr;
-    ID3D11RenderTargetView* rtv = nullptr;
-    ID3D11ShaderResourceView* srv = nullptr;
-    uint32_t w = 0, h = 0;
-    bool failed = false;  // creation failed for w x h: not retried every Submit
 };
 
 // Shader resource views of the source textures. The view holds a reference, so a cached texture address cannot be
@@ -74,7 +59,7 @@ struct State {
     ID3D11PixelShader* ps = nullptr;
     ID3D11ClassInstance* ci[5][kMaxCi] = {};
     UINT nci[5] = {};
-    ID3D11ShaderResourceView* srv[3] = {};
+    ID3D11ShaderResourceView* srv[2] = {};
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Buffer* cb = nullptr;
     ID3D11RasterizerState* rs = nullptr;
@@ -93,7 +78,6 @@ struct State {
 
 Pipeline g_p;
 Output g_out[2];
-Diff g_diff[2];
 CachedSrv g_srv[kSrvCache];
 int g_srvNext = 0;
 ID3D11Texture2D* g_scratch[2][2] = {};  // [eye][outer, focus]: copies of sources without shader resource binding
@@ -150,12 +134,6 @@ void ReleaseOutputs() {
         SafeRelease(o.tex);
         o = Output{};
     }
-    for (Diff& d : g_diff) {
-        SafeRelease(d.srv);
-        SafeRelease(d.rtv);
-        SafeRelease(d.tex);
-        d = Diff{};
-    }
     for (CachedSrv& c : g_srv) {
         SafeRelease(c.srv);
         c.tex = nullptr;
@@ -177,7 +155,6 @@ bool EnsurePipeline(ID3D11Device* dev) {
     if (g_p.vs) return true;
     HRESULT hr = dev->CreateVertexShader(kComposeVS, sizeof(kComposeVS), nullptr, &g_p.vs);
     if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kComposePS, sizeof(kComposePS), nullptr, &g_p.ps);
-    if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kComposeDiffPS, sizeof(kComposeDiffPS), nullptr, &g_p.psDiff);
     if (SUCCEEDED(hr)) {
         D3D11_SAMPLER_DESC s{};
         s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -197,7 +174,6 @@ bool EnsurePipeline(ID3D11Device* dev) {
     if (FAILED(hr)) {
         SafeRelease(g_p.vs);
         SafeRelease(g_p.ps);
-        SafeRelease(g_p.psDiff);
         SafeRelease(g_p.sampler);
         SafeRelease(g_p.cb);
         g_p.failed = true;
@@ -205,8 +181,8 @@ bool EnsurePipeline(ID3D11Device* dev) {
              (unsigned long)hr, (unsigned)dev->GetFeatureLevel());
         return false;
     }
-    Log("Compose: shaders ready (vs %zu B, ps %zu B, edge match ps %zu B, feature level 0x%X)", sizeof(kComposeVS),
-        sizeof(kComposePS), sizeof(kComposeDiffPS), (unsigned)dev->GetFeatureLevel());
+    Log("Compose: shaders ready (vs %zu B, ps %zu B, feature level 0x%X)", sizeof(kComposeVS), sizeof(kComposePS),
+        (unsigned)dev->GetFeatureLevel());
     return true;
 }
 
@@ -247,44 +223,6 @@ bool EnsureOutput(int eye, const Layout& l, DXGI_FORMAT fmt) {
     o.failed = false;
     Log("Compose: %s eye output %p, %u x %u fmt %d (views fmt %d)", eye ? "right" : "left", (void*)o.tex, d.Width,
         d.Height, (int)fmt, (int)ViewFormat(fmt));
-    return true;
-}
-
-// The edge match texture for a w x h texel grid (16-bit float: the difference has both signs).
-bool EnsureDiff(int eye, uint32_t w, uint32_t h) {
-    Diff& d = g_diff[eye];
-    if (d.tex && (d.w != w || d.h != h)) {
-        SafeRelease(d.srv);
-        SafeRelease(d.rtv);
-        SafeRelease(d.tex);
-        d = Diff{};
-    }
-    if (d.tex) return true;
-    if (d.failed && d.w == w && d.h == h) return false;
-    D3D11_TEXTURE2D_DESC t{};
-    t.Width = w;
-    t.Height = h;
-    t.MipLevels = 1;
-    t.ArraySize = 1;
-    t.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    t.SampleDesc = {1, 0};
-    t.Usage = D3D11_USAGE_DEFAULT;
-    t.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    HRESULT hr = g_p.dev->CreateTexture2D(&t, nullptr, &d.tex);
-    if (SUCCEEDED(hr)) hr = g_p.dev->CreateRenderTargetView(d.tex, nullptr, &d.rtv);
-    if (SUCCEEDED(hr)) hr = g_p.dev->CreateShaderResourceView(d.tex, nullptr, &d.srv);
-    d.w = w;
-    d.h = h;
-    if (FAILED(hr)) {
-        SafeRelease(d.srv);
-        SafeRelease(d.rtv);
-        SafeRelease(d.tex);
-        d.failed = true;
-        Log("Compose: cannot create the %s eye edge match texture %u x %u (0x%08lX); the edge goes unmatched",
-            eye ? "right" : "left", w, h, (unsigned long)hr);
-        return false;
-    }
-    d.failed = false;
     return true;
 }
 
@@ -350,7 +288,7 @@ void Save(ID3D11DeviceContext* c, State& s) {
     c->DSGetShader(&s.ds, s.ci[2], &s.nci[2]);
     c->GSGetShader(&s.gs, s.ci[3], &s.nci[3]);
     c->PSGetShader(&s.ps, s.ci[4], &s.nci[4]);
-    c->PSGetShaderResources(0, 3, s.srv);
+    c->PSGetShaderResources(0, 2, s.srv);
     c->PSGetSamplers(0, 1, &s.sampler);
     c->PSGetConstantBuffers(0, 1, &s.cb);
     c->RSGetState(&s.rs);
@@ -373,7 +311,7 @@ void Restore(ID3D11DeviceContext* c, State& s) {
     c->DSSetShader(s.ds, s.ci[2], s.nci[2]);
     c->GSSetShader(s.gs, s.ci[3], s.nci[3]);
     c->PSSetShader(s.ps, s.ci[4], s.nci[4]);
-    c->PSSetShaderResources(0, 3, s.srv);
+    c->PSSetShaderResources(0, 2, s.srv);
     c->PSSetSamplers(0, 1, &s.sampler);
     c->PSSetConstantBuffers(0, 1, &s.cb);
     c->RSSetState(s.rs);
@@ -442,16 +380,10 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
         return nullptr;
     }
     const bool exact = l.focusTexW == l.focusW && l.focusTexH == l.focusH;
-    // Edge match only where there is a blend band to carry it.
-    const bool band = l.legacyEdge ? l.featherPx > 0 : l.smoothen > 0;
-    const uint32_t diffW = (l.focusW + kDiffCell - 1) / kDiffCell, diffH = (l.focusH + kDiffCell - 1) / kDiffCell;
-    const bool match = l.edgeMatch && band && EnsureDiff(eye, diffW, diffH);
     const Constants k = {(float)l.gridW,  (float)l.gridH,     (float)l.x0,         (float)l.y0,
                          (float)l.focusW, (float)l.focusH,    l.marginPx,          l.featherPx > 0 ? l.featherPx : 1e-3f,
                          l.gazeX,         l.gazeY,            (float)l.gazeMode,   l.overlay ? 1.0f : 0.0f,
-                         l.smoothen,      l.legacyEdge ? 1.0f : 0.0f, exact ? 1.0f : 0.0f, match ? 1.0f : 0.0f,
-                         l.edgeFromZero ? 1.0f : 0.0f, (float)kDiffCell, 0.0f, 0.0f,
-                         (float)(diffW * kDiffCell), (float)(diffH * kDiffCell), 0.0f, 0.0f};
+                         l.smoothen,      l.legacyEdge ? 1.0f : 0.0f, exact ? 1.0f : 0.0f, 0.0f};
     memcpy(m.pData, &k, sizeof(k));
     ctx->Unmap(g_p.cb, 0);
 
@@ -463,30 +395,16 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
     ctx->HSSetShader(nullptr, nullptr, 0);
     ctx->DSSetShader(nullptr, nullptr, 0);
     ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->PSSetShader(g_p.ps, nullptr, 0);
+    ctx->OMSetRenderTargets(1, &o.rtv, nullptr);  // first, so no source stays bound as a render target
     ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     ctx->OMSetDepthStencilState(nullptr, 0);
     ctx->RSSetState(nullptr);
-    ctx->PSSetSamplers(0, 1, &g_p.sampler);
-    ctx->PSSetConstantBuffers(0, 1, &g_p.cb);
-    ID3D11ShaderResourceView* const noDiff = nullptr;
-    if (match) {
-        // The difference first, into its small texture; the sources are bound only as shader resources after the
-        // render target, so none stays bound as one.
-        const Diff& d = g_diff[eye];
-        ctx->OMSetRenderTargets(1, &d.rtv, nullptr);
-        const D3D11_VIEWPORT dvp = {0, 0, (float)diffW, (float)diffH, 0, 1};
-        ctx->RSSetViewports(1, &dvp);
-        ctx->PSSetShaderResources(0, 2, srv);
-        ctx->PSSetShaderResources(2, 1, &noDiff);
-        ctx->PSSetShader(g_p.psDiff, nullptr, 0);
-        ctx->Draw(3, 0);
-    }
-    ctx->PSSetShader(g_p.ps, nullptr, 0);
-    ctx->OMSetRenderTargets(1, &o.rtv, nullptr);  // first, so no source stays bound as a render target
     const D3D11_VIEWPORT vp = {0, 0, (float)l.gridW, (float)l.gridH, 0, 1};
     ctx->RSSetViewports(1, &vp);
     ctx->PSSetShaderResources(0, 2, srv);
-    ctx->PSSetShaderResources(2, 1, match ? &g_diff[eye].srv : &noDiff);
+    ctx->PSSetSamplers(0, 1, &g_p.sampler);
+    ctx->PSSetConstantBuffers(0, 1, &g_p.cb);
     ctx->Draw(3, 0);
     // Image check over the shown focus window, while the sources are bound only as shader resources.
     {
@@ -509,10 +427,7 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
         if (l.legacyEdge)
             snprintf(edge, sizeof(edge), "pre-M7 feather %.0f px", l.featherPx);
         else
-            snprintf(edge, sizeof(edge), "smoothen_focus_view_edges %.3f%s", l.smoothen,
-                     l.edgeFromZero ? " from weight 0" : "");
-        if (match)
-            snprintf(edge + strlen(edge), sizeof(edge) - strlen(edge), ", edge match %u x %u", diffW, diffH);
+            snprintf(edge, sizeof(edge), "smoothen_focus_view_edges %.3f", l.smoothen);
         Log("Compose: first %s eye: outer %p (%u x %u) + focus %p (%u x %u, %s into its %u x %u window), fmt %d, shader "
             "resource binding %s/%s -> %p, window at (%u, %u), margin %.0f px, %s",
             side, (void*)outer, od.Width, od.Height, (void*)focus, fd.Width, fd.Height,
@@ -528,7 +443,6 @@ void Release() {
     ReleaseOutputs();
     SafeRelease(g_p.vs);
     SafeRelease(g_p.ps);
-    SafeRelease(g_p.psDiff);
     SafeRelease(g_p.sampler);
     SafeRelease(g_p.cb);
     SafeRelease(g_p.dev);
