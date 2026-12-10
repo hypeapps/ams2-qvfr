@@ -2849,6 +2849,7 @@ void STDMETHODCALLTYPE D_CopyRegion(ID3D11DeviceContext* c, ID3D11Resource* dst,
         if (const UINT m = MipsOf(dst)) ds = D3D11CalcSubresource(ds % m, dsl, m);
     if (ssl)
         if (const UINT m = MipsOf(src)) ss = D3D11CalcSubresource(ss % m, ssl, m);
+    mvrpass::NoteCopy(c, dst, ds);
     hookprof::Orig o;
     o_copyRegion(c, dst, ds, x, y, z, src, ss, box);
 }
@@ -2950,6 +2951,7 @@ void STDMETHODCALLTYPE D_Copy(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D1
     }
     UINT dsl = 0, ssl = 0;
     GroupSlices(c, dst, src, dsl, ssl);
+    mvrpass::NoteCopy(c, dst, UINT_MAX);
     if (CopySlice0(c, dst, src, dsl, ssl)) return;
     hookprof::Orig o;
     o_copy(c, dst, src);
@@ -2987,6 +2989,7 @@ void STDMETHODCALLTYPE D_Resolve(ID3D11DeviceContext* c, ID3D11Resource* dst, UI
     void* caller = _ReturnAddress();
     dst = MapRes(c, dst, "ResolveSubresource", caller);
     src = MapRes(c, src, "ResolveSubresource", caller);
+    mvrpass::NoteCopy(c, dst, ds);
     if (Watching()) {
         ObserveRes(c, Write, "ResolveSubresource", dst, caller);
         ObserveRes(c, Read, "ResolveSubresource", src, caller);
