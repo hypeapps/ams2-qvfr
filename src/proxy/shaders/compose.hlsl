@@ -4,6 +4,10 @@
 // allows, so filtering and blending run on linear values and untouched focus pixels come out bit for bit.
 // Soft edge: the curve of the Quad-Views-Foveated layer by Matthieu Bucchianeri (ProjectionPS.hlsl, MIT License,
 // https://github.com/mbucchia/Quad-Views-Foveated), or the pre-M7 one (legacyEdge).
+// Edge match: the game renders bloom, haze and DLSS per view, so near its edge the focus image can be brighter or
+// darker than outer at the same place. PSDiff stores the difference outer - focus, low-pass filtered, one texel per
+// `cell` window pixels; in the blend band the focus gets that difference added, fully at the shown edge and none
+// where it is fully sharp, so colors run on smoothly across the edge and the focus keeps its detail.
 // Debug overlay (M4.5): the edges of the blend band (red as the focus frame in the settings GUI's preview: where the
 // focus starts to show; green: from where it is fully sharp) and the gaze point (white ring, blue when frozen).
 
@@ -19,11 +23,17 @@ cbuffer Params : register(b0) {
     float smoothen;      // mbucchia's smoothen_focus_view_edges (0 = hard edge)
     float legacyEdge;    // 1 = the pre-M7 curve over `feather`
     float exact;         // 1 = the focus texture has the window's size: pixels are loaded, not filtered
-    float pad;
+    float match;         // 1 = edge match (diffTex holds this frame's difference)
+    float fromZero;      // 1 = the focus weight starts at 0 on the shown edge (mbucchia's curve: at 0.5)
+    float cell;          // edge match: window pixels per diffTex texel
+    float pad0;
+    float2 diffSpan;     // edge match: window pixels the diffTex texels cover (texels times cell)
+    float2 pad1;
 };
 
 Texture2D outerTex : register(t0);
 Texture2D focusTex : register(t1);
+Texture2D diffTex : register(t2);
 SamplerState linearClamp : register(s0);
 
 float4 VSMain(uint id : SV_VertexID) : SV_Position {
@@ -39,26 +49,56 @@ float Outline(float2 q, float2 d, float width) {
     return inside && min(e.x, e.y) <= width * 0.5 ? 1 : 0;
 }
 
-// Focus weight at q (pixel center in window pixels).
-float FocusWeight(float2 q) {
+// Focus weight at q (pixel center in window pixels). t: how far into the blend band, 0 on the shown edge (and
+// outside it), 1 where the focus is fully sharp.
+float FocusWeight(float2 q, out float t) {
+    t = 0;
     if (legacyEdge > 0) {
         float2 e = min(q, focusSize - q);
         float w = saturate((min(e.x, e.y) - margin) / feather);
-        return w * w * (3 - 2 * w);
+        t = w * w * (3 - 2 * w);
+        return t;
     }
     float2 uv = (q - margin) / (focusSize - 2 * margin);  // 0..1 over the shown focus
     if (any(uv <= 0) || any(uv >= 1)) return 0;
+    t = 1;
     if (smoothen <= 0) return 1;
     float2 s = smoothstep(0, smoothen, uv) - smoothstep(1 - smoothen, 1, uv);
-    return max(0.5, s.x * s.y);
+    t = s.x * s.y;
+    return fromZero > 0 ? t : max(0.5, t);
+}
+
+// Edge match: the mean of outer minus the mean of focus over a tent of radius `cell` around this texel's center,
+// both read at the same window positions inside the shown focus (2 px apart: every focus pixel through bilinear).
+float4 PSDiff(float4 pos : SV_Position) : SV_Target {
+    const float2 center = pos.xy * cell;  // pos.xy = texel index + 0.5
+    const float2 lo = margin + 0.5, hi = focusSize - margin - 0.5;
+    const float step = cell / 8;
+    float4 sum = 0;
+    float sumW = 0;
+    [loop] for (int j = 0; j < 16; ++j) {
+        [unroll] for (int i = 0; i < 16; ++i) {
+            float2 o = (float2(i, j) - 7.5) * step;
+            float2 tw = 1 - abs(o) / cell;
+            float2 q = clamp(center + o, lo, hi);
+            float4 a = outerTex.SampleLevel(linearClamp, (focusOrigin + q) / gridSize, 0);
+            float4 b = focusTex.SampleLevel(linearClamp, q / focusSize, 0);
+            sum += (a - b) * (tw.x * tw.y);
+            sumW += tw.x * tw.y;
+        }
+    }
+    return sum / sumW;
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target {
     float4 c = outerTex.SampleLevel(linearClamp, pos.xy / gridSize, 0);
     float2 q = pos.xy - focusOrigin;  // pixel center in window pixels
-    float w = FocusWeight(q);
+    float t;
+    float w = FocusWeight(q, t);
     [branch] if (w > 0) {
         float4 f = exact > 0 ? focusTex.Load(int3(q, 0)) : focusTex.SampleLevel(linearClamp, q / focusSize, 0);
+        [branch] if (match > 0 && t < 1)
+            f.rgb = max(0, f.rgb + diffTex.SampleLevel(linearClamp, q / diffSpan, 0).rgb * (1 - t));
         c = w < 1 ? lerp(c, f, w) : f;  // exact focus pixels where the weight is 1
     }
     [branch] if (overlay > 0) {

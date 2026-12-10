@@ -652,22 +652,23 @@ struct TestScenario {
     void (*apply)(Config&);
     const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
-// The beta tester's run: modules off one after another; the first step where a problem goes away points at the module.
-// A switch that cannot take effect (no DLSS: dlss_game_taa) is logged as not set and the rest of the step applies.
+// The edge between focus and outer: the focus edge's colors matched to outer, the blend from weight 0 instead of 0.5.
 const TestScenario kTestScenarios[] = {
-    {"the tester's settings", [](Config&) {}},
-    {"the game's TAA instead of DLAA", [](Config&) {}, "dlss_game_taa=1"},
-    {"+ focus culling off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0"},
-    {"+ clones off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0"},
-    {"+ sun effects off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0"},
-    {"+ TAA views off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0"},
-    {"outer only (no focus)", [](Config&) {},
-     "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0,outer_only=1"},
+    {"the ini's edge", [](Config&) {}},
+    {"edge colors matched to outer", [](Config& c) { c.edgeMatch = true; }},
+    {"edge colors matched, blend from 0",
+     [](Config& c) {
+         c.edgeMatch = true;
+         c.edgeFromZero = true;
+     }},
+    {"blend from 0, colors not matched", [](Config& c) { c.edgeFromZero = true; }},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
-// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
-// while the table holds only step 0).
-void RestoreTestFields(Config& /*c*/, const Config& /*ini*/) {}
+// The settings any scenario sets, back to the ini's before the next one applies.
+void RestoreTestFields(Config& c, const Config& ini) {
+    c.edgeMatch = ini.edgeMatch;
+    c.edgeFromZero = ini.edgeFromZero;
+}
 
 void NoteIniTime() {
     WIN32_FILE_ATTRIBUTE_DATA a{};

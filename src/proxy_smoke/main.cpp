@@ -700,6 +700,46 @@ int RunCompose() {
         // A focus texture of a size other than the layout's is refused.
         readOk &= qvfr::compose::Draw(ctx, 0, outer, focus, lb) == nullptr;
         cases += 4;
+        // The blend from weight 0, then the edge match: with a flat outer and a flat focus the low-pass difference is
+        // exact, so the first shown focus column has outer's color (without the match, about halfway to the focus).
+        qvfr::compose::Layout lz = lm;
+        lz.edgeFromZero = true;
+        readOk &= checkPixels(qvfr::compose::Draw(ctx, 0, outer, focus, lz), lz, false);
+        auto pixelAt = [&](ID3D11Texture2D* tex, uint32_t x, uint32_t y) {
+            uint32_t v = 0;
+            D3D11_TEXTURE2D_DESC s = od;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.BindFlags = 0;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* staging = nullptr;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (tex && SUCCEEDED(dev->CreateTexture2D(&s, nullptr, &staging))) {
+                ctx->CopyResource(staging, tex);
+                if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+                    v = ((const uint32_t*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch))[x];
+                    ctx->Unmap(staging, 0);
+                }
+                staging->Release();
+            }
+            return v;
+        };
+        auto off = [](uint32_t a, uint32_t b) {
+            int d = 0;
+            for (int c = 0; c < 24; c += 8) d = std::max(d, std::abs((int)((a >> c) & 255) - (int)((b >> c) & 255)));
+            return d;
+        };
+        qvfr::compose::Layout le = lb;
+        le.edgeMatch = true;
+        const uint32_t ex = le.x0 + (uint32_t)le.marginPx, ey = le.y0 + le.focusH / 2;
+        const uint32_t unmatched = pixelAt(qvfr::compose::Draw(ctx, 0, outer, focusBig, lb), ex, ey);
+        ID3D11Texture2D* em = qvfr::compose::Draw(ctx, 0, outer, focusBig, le);
+        const uint32_t matched = pixelAt(em, ex, ey);
+        const bool edgeOk = off(matched, outerPx) <= 2 && off(unmatched, outerPx) > 20;
+        if (!edgeOk)
+            printf("Edge match: first shown focus pixel %08X matched, %08X unmatched (outer %08X)\n", matched,
+                   unmatched, outerPx);
+        readOk &= edgeOk && checkPixels(em, le, true);
+        cases += 2;
     }
     // Debug overlay: the gaze dot and the outlines of the margin and sharp edges, the rest unchanged.
     bool overlayOk = false;
