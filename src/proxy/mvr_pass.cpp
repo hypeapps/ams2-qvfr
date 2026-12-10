@@ -649,6 +649,14 @@ struct Pass {
     bool fwdT = false;
     bool halfBound = false;
     unsigned halfDraws = 0;
+    // O3 with mvr_forward_transparent 2: the pair's copies whose slices still held the game's texture (keep0) and
+    // focus's clone (keep1) at the start (no copy in; FwdKeep), the copy-ins so skipped. dsWritable: the bound depth is
+    // not read-only; depthWritten: a draw of the MVR part wrote depth or stencil (or a clear), else the depth needs no
+    // copy back or into focus's clone. backSkips, outSkips: those skipped.
+    ID3D11Resource* keepOrig[2] = {};
+    bool keep0[2] = {}, keep1[2] = {};
+    unsigned keptIns = 0, backSkips = 0, outSkips = 0, dsChecks = 0;
+    bool dsWritable = false, depthWritten = false;
     // Outer's CLiveTrackRender with MVR (mvr_livetrack_mvr): a forward-like pass whose view 1 draws focus's live track
     // map; at the end slice 1 (view 1's part of it) goes into focus's map (LtEnd).
     bool lt = false;
@@ -872,7 +880,7 @@ uintptr_t g_phase3BuildVt = 0;  // focus's CPhase3BuildCommandThread (quad, by c
 uint64_t g_fwdOk[2] = {};       // the frame whose forward pass of the eye put view 1 into focus's clones
 // O3 (mvr_pass.h SetForwardTransparent): outer's CForwardRender draws focus's transparent objects as view 1.
 uintptr_t g_fwdRenderVt = 0;  // CForwardRender (quad, by class name)
-int g_fwdT = 1;               // [debug] mvr_forward_transparent (live)
+int g_fwdT = 2;               // [debug] mvr_forward_transparent (live)
 uint64_t g_fwdTOk[2] = {};    // the frame whose CForwardRender of the eye put view 1 into focus's clones
 // The eye's CPhase3Render forward color and depth (the live pass's own copies' originals, only compared) and its frame.
 ID3D11Resource* g_fwdPair[2][2] = {};
@@ -880,10 +888,40 @@ uint64_t g_fwdPairFrame[2] = {};
 struct FwdTStats {
     unsigned long long passes[2] = {}, ok[2] = {}, draws = 0, lowRes = 0, focusEmptied[2] = {}, cullSkipped[2] = {};
     unsigned long long native = 0, slices = 0, copyIns = 0, clearFills = 0, copiedBack = 0;  // the passes that ran
+    unsigned long long kept = 0, backSkips = 0, outSkips = 0, depthWritten = 0, dsChecks = 0;  // mode 2
     double ms[2] = {};
     std::vector<Reason> reasons;
 };
 FwdTStats g_ts, g_ttot;
+
+// O3 with mvr_forward_transparent 2: the copies of the eye's forward color and depth as CPhase3Render's live pass left
+// them (slice 0 = the game's texture, slice 1 = focus's clone), from that pass's end while nothing writes them, their
+// game textures or focus's clones: outer's CForwardRender then starts its MVR part without copying them in. Writes seen:
+// a draw while one is bound as a target (a depth only when the draw's depth-stencil state writes), a clear, a copy, any
+// other MVR pass; a write ends the slice it reaches.
+struct KeepT {
+    ID3D11Resource* orig = nullptr;  // the game's texture (compared only)
+    ID3D11Resource* arr = nullptr;   // the copy (native: orig itself)
+    ID3D11Resource* clone = nullptr;
+    bool native = false;
+    bool keep0 = false, keep1 = false;
+};
+struct FwdKeep {
+    bool armed = false;
+    int eye = -1;
+    uint64_t frame = 0;
+    KeepT t[2];  // color, depth
+    // Bits 2k (slice 0) and 2k + 1 (slice 1) of t[k] that the bound targets write on a draw (the depth's only when the
+    // draw's state writes).
+    unsigned colorMask = 0, depthMask = 0;
+};
+FwdKeep g_keep;
+enum KeepLoss { KeepLostDraw, KeepLostClear, KeepLostCopy, KeepLostPass, kKeepLosses };
+const char* const kKeepLoss[kKeepLosses] = {"draw", "clear", "copy", "another pass"};
+struct KeepStats {
+    unsigned long long armed = 0, used = 0, lost[kKeepLosses] = {}, dsWrites = 0;
+};
+KeepStats g_ks, g_kstot;
 std::atomic<uint64_t> g_buildRan[2] = {};  // the frame in which focus's CPhase3BuildCommandThread ran (then its
                                             // CPhase3Render runs too: the pair records and replays its buffers)
 // B19 (mvr_pass.h): focus's own live track map skipped.
@@ -972,6 +1010,8 @@ struct TestLive {
     unsigned otherDraws = 0, otherTargets = 0;  // the last live pass's (Pass::other)
     std::string why;
     unsigned transparentPasses = 0, transparentOk = 0;  // O3
+    unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;  // O3, the last pass
+    bool transparentDepthWritten = false;
 };
 TestLive g_testLive;
 // Outer's live track passes with MVR (smoke): passes, those that wrote focus's clones, the last one's counters.
@@ -1855,7 +1895,14 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
     // goes into slice 0's top-left corner (a color by copy, the depth by a pass; D3D11 copies no part of a depth or a
     // multisampled texture). The stencil there stays as this frame's G-buffer pass left it in the same copy.
     const bool corner = cp.aw != cp.desc.Width || cp.ah != cp.desc.Height;
-    if (!cp.native && !skip) {  // B17: a native copy's slice 0 is the game's texture
+    // O3 keep: slice 0 still holds the game's texture, slice 1 focus's clone (FwdKeep)
+    int kk = -1;
+    for (int j = 0; j < 2; ++j)
+        if (p.keepOrig[j] && p.keepOrig[j] == cp.orig) kk = j;
+    const bool k0 = kk >= 0 && p.keep0[kk] && !ms && !corner, k1 = kk >= 0 && p.keep1[kk] && !ms && !corner;
+    if (k0 && !cp.native && !skip) {
+        ++p.keptIns;
+    } else if (!cp.native && !skip) {  // B17: a native copy's slice 0 is the game's texture
         if (corner && ms) {
             PassFailed(p, "a multisampled forward target in the corner layout without its array (B20 K5)");
         } else if (corner && cp.depth) {
@@ -1902,6 +1949,8 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
     } else if (skip) {
         ++p.clearFills;
         if (cp.depth) p.depthCleared = true;
+    } else if (k1) {
+        ++p.keptIns;
     } else if (!cp.depth && ms && p.depthCleared && g_msColorSkip) {
         // B12: a multisampled forward pass that starts from a cleared depth shades its color from scratch (in AMS2 the
         // opaque sky dome covers every sample first), so focus's old color in slice 1 is not needed.
@@ -2910,6 +2959,10 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                 ++p.copiedBack;
                 continue;
             }
+            if (p.fwdT && cp.depth && g_fwdT == 2 && !p.depthWritten) {  // O3: view 0 wrote no depth or stencil
+                ++p.backSkips;
+                continue;
+            }
             for (UINT m = 0; m < cp.desc.MipLevels; ++m)
                 c->CopySubresourceRegion(cp.orig, D3D11CalcSubresource(m, 0, cp.desc.MipLevels), 0, 0, 0, cp.arr.Get(),
                                          D3D11CalcSubresource(m, 0, cp.desc.MipLevels), nullptr);
@@ -3035,6 +3088,10 @@ void LtViewSize(ID3D11Resource* main, const D3D11_TEXTURE2D_DESC& md, UINT& w, U
 const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_t* task, double t0, bool forward,
                      bool live, bool lt = false) {
     Pass& p = g_p;
+    if (g_keep.armed) {  // O3 keep: another MVR pass may write the copies
+        for (KeepStats* st : {&g_ks, &g_kstot}) ++st->lost[KeepLostPass];
+        g_keep = FwdKeep{};
+    }
     const Win& win = g_win[e];
     bool ok = false;
     // B20 K5: an outer slice array (the multisampled forward depth in the corner layout) at outer's corner size.
@@ -3292,6 +3349,114 @@ bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSt
     return halfOf(d.Width, full.Width) && halfOf(d.Height, full.Height);
 }
 
+// O3 keep (FwdKeep): the slices of an array a view reaches (bit 0: slice 0, bit 1: slice 1).
+unsigned ViewSlices(ID3D11View* v, bool depth) {
+    UINT first = 0, size = 1;
+    if (depth) {
+        D3D11_DEPTH_STENCIL_VIEW_DESC d{};
+        static_cast<ID3D11DepthStencilView*>(v)->GetDesc(&d);
+        if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY) {
+            first = d.Texture2DArray.FirstArraySlice;
+            size = d.Texture2DArray.ArraySize;
+        } else if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY) {
+            first = d.Texture2DMSArray.FirstArraySlice;
+            size = d.Texture2DMSArray.ArraySize;
+        }
+    } else {
+        D3D11_RENDER_TARGET_VIEW_DESC d{};
+        static_cast<ID3D11RenderTargetView*>(v)->GetDesc(&d);
+        if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY) {
+            first = d.Texture2DArray.FirstArraySlice;
+            size = d.Texture2DArray.ArraySize;
+        } else if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY) {
+            first = d.Texture2DMSArray.FirstArraySlice;
+            size = d.Texture2DMSArray.ArraySize;
+        }
+    }
+    unsigned m = 0;
+    if (first == 0 && size) m |= 1;
+    if (first <= 1 && first + size > 1) m |= 2;
+    return m;
+}
+
+// O3 keep: the bits of g_keep that a write into these slices of `r` reaches (slices: 1 slice 0, 2 slice 1, 3 both).
+unsigned KeepBits(ID3D11Resource* r, unsigned slices) {
+    unsigned m = 0;
+    for (int k = 0; k < 2 && r; ++k) {
+        const KeepT& t = g_keep.t[k];
+        if (!t.orig) continue;
+        if (r == t.arr)  // a native copy's game texture too
+            m |= (slices & 3u) << (2 * k);
+        else if (r == t.orig)
+            m |= 1u << (2 * k);
+        else if (r == t.clone)
+            m |= 2u << (2 * k);
+    }
+    return m;
+}
+unsigned KeepViewBits(ID3D11View* v, bool depth) {
+    if (!v) return 0;
+    ComPtr<ID3D11Resource> r;
+    v->GetResource(&r);
+    if (!KeepBits(r.Get(), 3)) return 0;
+    return KeepBits(r.Get(), ViewSlices(v, depth));
+}
+void KeepLose(unsigned bits, KeepLoss why) {
+    bool any = false;
+    for (int k = 0; k < 2; ++k) {
+        KeepT& t = g_keep.t[k];
+        if (((bits >> (2 * k)) & 1u) && t.keep0) {
+            t.keep0 = false;
+            any = true;
+        }
+        if (((bits >> (2 * k)) & 2u) && t.keep1) {
+            t.keep1 = false;
+            any = true;
+        }
+    }
+    if (!any) return;
+    for (KeepStats* st : {&g_ks, &g_kstot}) ++st->lost[why];
+    if (!g_keep.t[0].keep0 && !g_keep.t[0].keep1 && !g_keep.t[1].keep0 && !g_keep.t[1].keep1) g_keep = FwdKeep{};
+}
+
+// The bound depth-stencil state writes depth or stencil (null: the default state, which writes depth).
+bool DsWrites(ID3D11DeviceContext* c) {
+    ComPtr<ID3D11DepthStencilState> st;
+    UINT ref = 0;
+    c->OMGetDepthStencilState(&st, &ref);
+    if (!st) return true;
+    D3D11_DEPTH_STENCIL_DESC d{};
+    st->GetDesc(&d);
+    if (d.DepthEnable && d.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO) return true;
+    if (!d.StencilEnable || !d.StencilWriteMask) return false;
+    const auto keeps = [](const D3D11_DEPTH_STENCILOP_DESC& o) {
+        return o.StencilFailOp == D3D11_STENCIL_OP_KEEP && o.StencilDepthFailOp == D3D11_STENCIL_OP_KEEP &&
+               o.StencilPassOp == D3D11_STENCIL_OP_KEEP;
+    };
+    return !keeps(d.FrontFace) || !keeps(d.BackFace);
+}
+bool DsvReadOnly(ID3D11DepthStencilView* v) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC d{};
+    v->GetDesc(&d);
+    const bool stencil = d.Format == DXGI_FORMAT_D24_UNORM_S8_UINT || d.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+    return (d.Flags & D3D11_DSV_READ_ONLY_DEPTH) && (!stencil || (d.Flags & D3D11_DSV_READ_ONLY_STENCIL));
+}
+
+// O3 keep: the targets bound now, whose next draws write the kept slices they reach.
+void KeepBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    unsigned cm = 0;
+    for (UINT i = 0; i < n && rtv; ++i) cm |= KeepViewBits(rtv[i], false);
+    g_keep.colorMask = cm;
+    g_keep.depthMask = dsv && !DsvReadOnly(dsv) ? KeepViewBits(dsv, true) : 0;
+}
+void KeepDraw(ID3D11DeviceContext* c) {
+    if (g_keep.colorMask) KeepLose(g_keep.colorMask, KeepLostDraw);
+    if (g_keep.armed && g_keep.depthMask && DsWrites(c)) {
+        for (KeepStats* st : {&g_ks, &g_kstot}) ++st->dsWrites;
+        KeepLose(g_keep.depthMask, KeepLostDraw);
+    }
+}
+
 void LtReason(int e, const char* why) {
     if (e < 0 || e > 1 || !why || !*why) return;
     char b[200];
@@ -3378,6 +3543,10 @@ bool StartAtFirst(ID3D11DeviceContext* c, ID3D11Resource* main, UINT n = 0, ID3D
     const unsigned waited = p.waitBinds;
     const bool forward = p.forward, live = p.live, lt = p.lt, fwdT = p.fwdT;
     const unsigned halfDraws = p.halfDraws;
+    // O3 keep: what CPhase3Render's pass of this eye left in the copies, untouched since (FwdKeep)
+    FwdKeep keep;
+    if (fwdT && g_fwdT == 2 && g_keep.armed && g_keep.eye == e && g_keep.frame == g_frame) keep = g_keep;
+    if (keep.armed) g_keep = FwdKeep{};
     if (const char* why = StartMvr(c, main, e, p.task, p.t0, forward, live, lt)) {
         if (forward && !lt && !fwdT && OuterCloned() && Cfg().mvrCorner) WantCornerMs(n, rtv, dsv);  // B20 K5: the colors too
         p = Pass{};
@@ -3391,6 +3560,14 @@ bool StartAtFirst(ID3D11DeviceContext* c, ID3D11Resource* main, UINT n = 0, ID3D
     g_p.waitBinds = waited;
     g_p.fwdT = fwdT;
     g_p.halfDraws = halfDraws;
+    if (keep.armed) {
+        for (KeepStats* st : {&g_ks, &g_kstot}) ++st->used;
+        for (int k = 0; k < 2; ++k) {
+            g_p.keepOrig[k] = keep.t[k].orig;
+            g_p.keep0[k] = keep.t[k].keep0;
+            g_p.keep1[k] = keep.t[k].keep1;
+        }
+    }
     return true;
 }
 
@@ -3752,6 +3929,8 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     for (const Target& t : ts) {
         if (t.dsv && t.other) {  // as drawn (the velocity pass reads the pass's own depth)
             DepthPass(c, t.cp->depthSrv.Get(), t.dsv, t.w, t.h, 0u, 0.0f, false);
+        } else if (t.dsv && p.fwdT && g_fwdT == 2 && !p.depthWritten) {
+            ++p.outSkips;  // O3: view 1 wrote no depth or stencil, focus's clone holds it
         } else if (t.dsv) {
             // O3: slice 1 came in from focus's clone as CPhase3Render's pass left it (with its bias): back as it is
             const bool stash = !p.fwdT && g_fwdDepth == 2, bias = !p.fwdT && (g_fwdDepth == 1 || stash);
@@ -3805,6 +3984,41 @@ void NoteForwardPair(int e) {
     g_fwdPair[e & 1][0] = more ? nullptr : col;
     g_fwdPair[e & 1][1] = more ? nullptr : dep;
     g_fwdPairFrame[e & 1] = g_frame;
+    // O3 keep: the pair's copies now hold the game's textures in slice 0 and focus's clones in slice 1 (no depth bias
+    // on the way out, single-sample, one mip, focus's clone not a slice of the copy).
+    g_keep = FwdKeep{};
+    if (g_fwdT != 2 || more || !col || !dep || g_fwdDepth == 1 || g_fwdDepth == 2) return;
+    FwdKeep k;
+    for (Copy& cp : g_copies) {
+        if (!cp.used || !cp.filled || cp.other || cp.tw != g_p.w || cp.th != g_p.h) continue;
+        if (cp.orig != (cp.depth ? dep : col)) continue;
+        if (cp.desc.SampleDesc.Count != 1 || cp.desc.MipLevels != 1 || cp.aw != cp.desc.Width ||
+            cp.ah != cp.desc.Height || FocusSliceOfCopy(cp) || SliceFor(cp) != 1)
+            continue;
+        ID3D11Texture2D* clone = FocusTarget(cp.orig);
+        if (!clone) continue;
+        KeepT& t = k.t[cp.depth ? 1 : 0];
+        t.orig = cp.orig;
+        t.arr = cp.arr.Get();
+        t.clone = clone;
+        t.native = cp.native;
+        t.keep0 = !cp.native;  // a native copy's slice 0 is the game's texture (never copied)
+        t.keep1 = true;
+    }
+    if (!k.t[0].orig && !k.t[1].orig) return;
+    k.armed = true;
+    k.eye = e & 1;
+    k.frame = g_frame;
+    g_keep = k;
+    for (KeepStats* st : {&g_ks, &g_kstot}) ++st->armed;
+    ID3D11DeviceContext* c = Imm();
+    ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D11DepthStencilView* ds = nullptr;
+    c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, &ds);
+    KeepBind(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, ds);
+    for (ID3D11RenderTargetView* v : rt)
+        if (v) v->Release();
+    if (ds) ds->Release();
 }
 
 void TransparentEnd(ID3D11DeviceContext* c);  // below
@@ -3930,12 +4144,21 @@ void TransparentEnd(ID3D11DeviceContext* c) {
         st->draws += p.draws;
         if (!p.failed) ++st->ok[e];
         st->native += p.nativeUsed;
+        st->kept += p.keptIns;
+        st->backSkips += p.backSkips;
+        st->outSkips += p.outSkips;
+        st->depthWritten += p.depthWritten;
+        st->dsChecks += p.dsChecks;
         st->slices += p.sliceTargets;
         st->copyIns += p.copyIns;
         st->clearFills += p.clearFills;
         st->copiedBack += p.copiedBack;
     }
     ++g_testLive.transparentPasses;
+    g_testLive.transparentKept = p.keptIns;
+    g_testLive.transparentBackSkips = p.backSkips;
+    g_testLive.transparentOutSkips = p.outSkips;
+    g_testLive.transparentDepthWritten = p.depthWritten;
     if (!p.failed) {
         g_fwdTOk[e] = g_frame;
         ++g_testLive.transparentOk;
@@ -5458,6 +5681,7 @@ bool InstancedDrawHooks() { return g_instHooks; }
 
 void OnFrameStart(bool enabled) {
     if (!g_installed) return;
+    g_keep = FwdKeep{};
     Protect("OnFrameStart", [&] {
         const uint32_t gen = gpu::Generation();
         if (gen != g_gen && !g_testCtx) {
@@ -5670,12 +5894,16 @@ bool GetMsColorSkip() { return g_msColorSkip; }
 void SetPhase3BuildVtable(uintptr_t vt) { g_phase3BuildVt = vt; }
 
 void FocusGroupIn(int eye) {
+    g_keep = FwdKeep{};
     g_ltWatch.store(-1, std::memory_order_relaxed);
     if (!On() || eye < 0 || eye > 1) return;
     g_curFocus = eye;
 }
 
-void EyeGroupEnd() { g_ltWatch.store(-1, std::memory_order_relaxed); }
+void EyeGroupEnd() {
+    g_ltWatch.store(-1, std::memory_order_relaxed);
+    g_keep = FwdKeep{};
+}
 
 void SetLiveTrackVtables(uintptr_t render, uintptr_t build) {
     if (render == g_ltRenderVt && build == g_ltBuildVt) return;
@@ -6037,6 +6265,7 @@ const char* TransparentWhy(int e) {
 // O3: outer's CForwardRender begins; its MVR part waits for the eye's forward color and depth.
 void TransparentBegin(uint8_t* task, int e) {
     if (const char* why = TransparentWhy(e)) {
+        g_keep = FwdKeep{};
         if (*why) {
             for (FwdTStats* st : {&g_ts, &g_ttot}) ++st->passes[e];
             TransparentReason(e, why);
@@ -6166,11 +6395,23 @@ void SetForwardRenderVtable(uintptr_t vt) {
     if (vt)
         Log("MVR forward transparent: CForwardRender found (vtable AMS2AVX.exe+0x%llX); outer's draws focus's "
             "transparent objects: %s",
-            (unsigned long long)(vt - hooks::ExeBase()), g_fwdT ? "on" : "off");
+            (unsigned long long)(vt - hooks::ExeBase()),
+            g_fwdT == 2 ? "on" : g_fwdT ? "on, always copying" : "off");
     else
         Log("MVR forward transparent: no CForwardRender in the outer groups; focus draws its own transparent objects");
 }
-void SetForwardTransparent(int mode) { g_fwdT = mode == 1 ? 1 : 0; }
+void SetForwardTransparent(int mode) {
+    g_fwdT = std::clamp(mode, 0, 2);
+    if (g_fwdT != 2) g_keep = FwdKeep{};
+}
+void NoteCopy(ID3D11DeviceContext* c, ID3D11Resource* dst, UINT subresource) {
+    if (!g_keep.armed || !dst || c != Imm()) return;
+    Protect("Copy (O3 keep)", [&] {
+        // the kept copies have one mip: the subresource is the slice
+        const unsigned slices = subresource == UINT_MAX ? 3u : subresource == 0 ? 1u : subresource == 1 ? 2u : 0u;
+        KeepLose(KeepBits(dst, slices), KeepLostCopy);
+    });
+}
 int GetForwardTransparent() { return g_fwdT; }
 void SetTransparentDlssWhy(const char* why) { g_fwdTDlssWhy = why; }
 const char* TransparentFromOuterWhy(int eye) {
@@ -6584,6 +6825,7 @@ bool SwitchOther(ID3D11DeviceContext* c) {
 bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv,
                 ID3D11RenderTargetView** rtvOut, ID3D11DepthStencilView** dsvOut) {
     MapBind(c, n, rtv, dsv);
+    if (g_keep.armed && c == Imm()) Protect("MapTargets (O3 keep)", [&] { KeepBind(n, rtv, dsv); });
     if (g_track && !t_internal && c == Imm()) {  // B9d: an early run's writes into focus's clones
         for (UINT i = 0; i < n && rtv; ++i) NoteWritten(rtv[i]);
         NoteWritten(dsv);
@@ -6655,6 +6897,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             }
         }
         ++p.binds;
+        if (p.fwdT) p.dsWritable = dsv && !DsvReadOnly(dsv);
         p.otherCand = false;  // the views it held are no longer bound
         bool any = dsv != nullptr, outer = dsv && OuterSize(dsv);
         unsigned mixed = 0;
@@ -6861,6 +7104,8 @@ ID3D11View* ClearOwnSlices(ID3D11DeviceContext* c, ID3D11View* m, ID3D11View* ga
 
 ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const FLOAT col[4]) {
     if (g_map.on && !t_internal && c == Imm()) ++g_map.clears;
+    if (g_keep.armed && v && c == Imm())
+        Protect("ClearRenderTargetView (O3 keep)", [&] { KeepLose(KeepViewBits(v, false), KeepLostClear); });
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
     StartAtClear(c, v);
     if (!InPass(c) || !v) return v;
@@ -6885,6 +7130,13 @@ ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView*
 ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView* v, UINT flags, FLOAT depth,
                                  UINT8 stencil) {
     if (g_map.on && !t_internal && c == Imm()) ++g_map.clears;
+    if (g_keep.armed && v && c == Imm())
+        Protect("ClearDepthStencilView (O3 keep)", [&] { KeepLose(KeepViewBits(v, true), KeepLostClear); });
+    if (g_p.fwdT && g_p.part == PartMvr && v && InPass(c)) {  // O3: a clear of the pair's depth writes it
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        if (r.Get() == g_fwdPair[g_p.eye & 1][1]) g_p.depthWritten = true;
+    }
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
     StartAtClear(c, v);
     if (!InPass(c) || !v) return v;
@@ -6938,6 +7190,13 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         }
     }
     if (g_p.fwdT && g_p.halfBound && !t_internal && c == Imm()) ++g_p.halfDraws;
+    if (g_keep.armed && (g_keep.colorMask | g_keep.depthMask) && c == Imm())
+        Protect("Draw (O3 keep)", [&] { KeepDraw(c); });
+    if (g_p.fwdT && g_p.part == PartMvr && g_p.dsWritable && !g_p.depthWritten && t_pass && !t_internal && c == Imm())
+        Protect("Draw (O3 depth)", [&] {
+            ++g_p.dsChecks;
+            g_p.depthWritten = DsWrites(c);
+        });
     if (g_p.part == PartTail && !t_internal && c == Imm()) {
         ++g_p.tailDraws;
         if (g_p.lateBound) ++g_p.lateDraws;
@@ -7316,6 +7575,17 @@ void LogStats(bool totals) {
                 (unsigned long long)ft.focusEmptied[0], (unsigned long long)ft.focusEmptied[1],
                 (unsigned long long)ft.cullSkipped[0], (unsigned long long)ft.cullSkipped[1],
                 r.empty() ? "" : "; not from outer: ", r.c_str());
+        const KeepStats& ks = totals ? g_kstot : g_ks;
+        if (g_fwdT == 2 || ks.armed)
+            Log("MVR forward transparent copies%s (O3, mode 2 keeps them): CPhase3Render's copies kept %llu, used by "
+                "CForwardRender %llu, lost to a draw %llu (with depth or stencil writes %llu), a clear %llu, a copy %llu, "
+                "another pass %llu; per pass ran: copy-ins skipped %.1f, depth back skipped %.1f, into focus's clone "
+                "skipped %.1f, depth-stencil states checked %.1f; passes whose objects wrote depth or stencil %llu",
+                totals ? " (session)" : "", (unsigned long long)ks.armed, (unsigned long long)ks.used,
+                (unsigned long long)ks.lost[KeepLostDraw], (unsigned long long)ks.dsWrites,
+                (unsigned long long)ks.lost[KeepLostClear], (unsigned long long)ks.lost[KeepLostCopy],
+                (unsigned long long)ks.lost[KeepLostPass], perRan(ft.kept), perRan(ft.backSkips), perRan(ft.outSkips),
+                perRan(ft.dsChecks), (unsigned long long)ft.depthWritten);
     }
     if (!totals) {
         g_trkTot.checks += g_trk.checks;
@@ -7338,6 +7608,7 @@ void LogStats(bool totals) {
         g_fs = FwdStats{};
         g_lts = LtStats{};
         g_ts = FwdTStats{};
+        g_ks = KeepStats{};
         g_trk = TrackStats{};
     }
 }
@@ -7547,6 +7818,10 @@ TestLiveState TestLiveGet() {
     t.why = s.why;
     t.transparentPasses = s.transparentPasses;
     t.transparentOk = s.transparentOk;
+    t.transparentKept = s.transparentKept;
+    t.transparentBackSkips = s.transparentBackSkips;
+    t.transparentOutSkips = s.transparentOutSkips;
+    t.transparentDepthWritten = s.transparentDepthWritten;
     return t;
 }
 

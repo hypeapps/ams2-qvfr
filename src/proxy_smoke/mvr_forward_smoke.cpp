@@ -590,6 +590,7 @@ void RunTask(FakeTask& t) { (*(TaskFn**)&t)[0x48 / 8](&t); }
 void* g_vtFwdRender[32];
 int g_fwdTHalf = 1;
 ComPtr<ID3D11RenderTargetView> g_fwdTVel;
+ComPtr<ID3D11DepthStencilState> g_fwdTNoWrite;  // set: the transparent objects test depth but write none
 void __fastcall FwdRenderExecute(void* task) {
     ID3D11DeviceContext* c = g_s.ctx;
     const Set& s = g_s.game;
@@ -611,7 +612,9 @@ void __fastcall FwdRenderExecute(void* task) {
     c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
     D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
     c->RSSetViewports(1, &vp);
+    if (g_fwdTNoWrite) c->OMSetDepthStencilState(g_fwdTNoWrite.Get(), 0);
     c->Draw(kQuads * 6, 0);
+    c->OMSetDepthStencilState(g_s.ds.Get(), 0);
     ID3D11RenderTargetView* vel = g_fwdTVel.Get();
     c->OMSetRenderTargets(1, &vel, s.dsv.Get());
     c->Draw(6, 0);
@@ -1492,6 +1495,11 @@ int RunMvrForward() {
     // they are; then the transparent objects (zeros) go into focus's color clone as view 1, and the draws after the
     // velocity bind stay outer's (the pair's second draw puts the grid's colors back in outer only).
     int o3Zeros = 0, o3Changed = 0, o3OuterZeros = 0, o3DepthOff = 0;
+    struct O3Run {
+        qvfr::mvrpass::TestLiveState lv;
+        std::vector<uint64_t> fc, fd, gc, gd;
+    };
+    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w;
     bool o3LowResSame = false;
     qvfr::mvrpass::TestLiveState o3a{}, o3b{};
     const char* o3Why = "not run";
@@ -1501,7 +1509,7 @@ int RunMvrForward() {
         for (int i = 0; i < 32; ++i) g_vtFwdRender[i] = (void*)&FakeFinish;
         g_vtFwdRender[0x48 / 8] = (void*)&FwdRenderExecute;
         qvfr::mvrpass::SetForwardRenderVtable((uintptr_t)g_vtFwdRender);
-        qvfr::mvrpass::SetForwardTransparent(1);
+        qvfr::mvrpass::SetForwardTransparent(1);  // mode 2: below
         auto run = [&](int half) {
             g_fwdTHalf = half;
             FakeTask t{g_vtFwdRender};
@@ -1521,6 +1529,41 @@ int RunMvrForward() {
         }
         for (uint64_t v : g3) o3OuterZeros += v == 0;
         for (size_t i = 0; i < d3.size() && i < lD.size(); ++i) o3DepthOff += d3[i] != lD[i];
+        // Mode 2: the live pass again from the same start, then CForwardRender without copies in (the copies as the
+        // live pass left them) and, with objects that write no depth, without the depth's copies back and out: the same
+        // targets as mode 1. A clear of focus's color clone in between brings its copy in back; objects that write
+        // depth the depth's copies back and out.
+        auto again = [&](int mode, bool clearBetween) {
+            qvfr::mvrpass::SetForwardTransparent(mode);
+            Restore();
+            qvfr::mvrpass::OnFrameStart(true);
+            qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+            qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+            FakeTask t{g_vtPhase3};
+            if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+            qvfr::mvrpass::AfterTask((uint8_t*)&t);
+            const float between[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+            if (clearBetween) ctx->ClearRenderTargetView(g_s.focus.rtv.Get(), between);
+            O3Run r;
+            r.lv = run(1);
+            r.fc = Read(g_s.focus.color.Get());
+            r.fd = Read(g_s.focus.depth.Get());
+            r.gc = Read(g_s.game.color.Get());
+            r.gd = Read(g_s.game.depth.Get());
+            return r;
+        };
+        D3D11_DEPTH_STENCIL_DESC nw{};
+        nw.DepthEnable = TRUE;
+        nw.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        nw.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        dev->CreateDepthStencilState(&nw, &g_fwdTNoWrite);
+        o3m1 = again(1, false);
+        o3m2 = again(2, false);
+        o3m2c = again(2, true);
+        g_fwdTNoWrite.Reset();
+        o3m2w = again(2, false);
+        o3m1w = again(1, false);
+        qvfr::mvrpass::SetForwardTransparent(2);
         qvfr::mvrpass::SetForwardRenderVtable(0);
         g_fwdTVel.Reset();
     }
@@ -2318,7 +2361,19 @@ int RunMvrForward() {
                         lD1 * 100 <= lpx && lHalf == 0 && lHalfD == 0 && lH.size() == (size_t)(kFW / 2) * (kFH / 2) &&
                         lv.twinEntries == 4 && velOk && plainOk && lv.velBinds == 2;
     // The focus group's "outer's forward of this frame" needs its G-buffer decision too (FromOuterWhy): not here.
-    const bool o3Ok = o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
+    auto o3Same = [](const O3Run& a, const O3Run& b) {
+        return !a.fc.empty() && a.fc == b.fc && a.fd == b.fd && a.gc == b.gc && a.gd == b.gd;
+    };
+    int o3ClearPx = 0;  // mode 2 with focus's color cleared between: its pixels of the copied-in clear
+    for (size_t i = 0; i < o3m2c.fc.size() && i < o3m1.fc.size(); ++i) o3ClearPx += o3m2c.fc[i] != o3m1.fc[i];
+    const bool o3KeepOk = o3m1.lv.transparentKept == 0 && o3m1.lv.transparentBackSkips == 0 &&
+                          o3m2.lv.transparentKept >= 3 && o3m2.lv.transparentBackSkips == 1 &&
+                          o3m2.lv.transparentOutSkips == 1 && !o3m2.lv.transparentDepthWritten && o3Same(o3m1, o3m2) &&
+                          o3m2c.lv.transparentKept + 1 == o3m2.lv.transparentKept && o3ClearPx > 0 &&
+                          o3m2w.lv.transparentKept == o3m2.lv.transparentKept &&
+                          o3m2w.lv.transparentDepthWritten && o3m2w.lv.transparentBackSkips == 0 &&
+                          o3m2w.lv.transparentOutSkips == 0 && o3Same(o3m1w, o3m2w);
+    const bool o3Ok = o3KeepOk && o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
                       o3b.transparentOk == 1 && o3Zeros > 0 && o3Zeros == o3Changed && o3OuterZeros == 0 &&
                       o3DepthOff == 0;
     const int velPx = (int)(kFW * kFH);
@@ -2542,5 +2597,13 @@ int RunMvrForward() {
            o3a.transparentPasses, o3a.transparentOk, o3LowResSame ? "unchanged" : "CHANGED", o3b.transparentPasses,
            o3b.transparentOk, o3Zeros, o3Changed, o3DepthOff, o3OuterZeros, o3Why ? o3Why : "none",
            o3Ok ? "OK" : "WRONG");
+    printf("  O3 mode 2 (copies kept): copy-ins skipped %u (mode 1: %u), depth back / out skipped %u / %u, depth written "
+           "%s, same targets as mode 1: %s; focus's color cleared between: skipped %u, %d px differ from mode 1; "
+           "objects writing depth: skipped %u, back / out skipped %u / %u, same as mode 1: %s (%s)\n",
+           o3m2.lv.transparentKept, o3m1.lv.transparentKept, o3m2.lv.transparentBackSkips,
+           o3m2.lv.transparentOutSkips, o3m2.lv.transparentDepthWritten ? "YES" : "no",
+           o3Same(o3m1, o3m2) ? "yes" : "NO", o3m2c.lv.transparentKept, o3ClearPx, o3m2w.lv.transparentKept,
+           o3m2w.lv.transparentBackSkips, o3m2w.lv.transparentOutSkips, o3Same(o3m1w, o3m2w) ? "yes" : "NO",
+           o3KeepOk ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }

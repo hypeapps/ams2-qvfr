@@ -352,7 +352,7 @@ bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
-int g_mvrFwdTCfg = 1;        // Cfg().mvrForwardTransparent last seen
+int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -1860,7 +1860,7 @@ void HandleToolsLocked() {
         g_mvrFwdTCfg = c.mvrForwardTransparent;
         mvrpass::SetForwardTransparent(c.mvrForwardTransparent);
         Log("Quad: MVR focus's transparent objects from outer's CForwardRender %s (ini)",
-            c.mvrForwardTransparent ? "on" : "off");
+            c.mvrForwardTransparent == 2 ? "on" : c.mvrForwardTransparent ? "on, always copying" : "off");
     }
     // O3: the game's TAA (not DLSS) reads a mask of the objects the forward pass draws, which view 1 does not draw.
     if (mvrpass::On())
@@ -3626,7 +3626,7 @@ const Switch kSwitches[] = {
     {"mvr_native_targets", true, 0, 1, [] { return (int)mvrpass::GetNativeTargets(); },
      [](int v) { mvrpass::SetNativeTargets(v != 0); }},
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
-    {"mvr_forward_transparent", true, 0, 1, [] { return mvrpass::GetForwardTransparent(); },
+    {"mvr_forward_transparent", true, 0, 2, [] { return mvrpass::GetForwardTransparent(); },
      [](int v) { mvrpass::SetForwardTransparent(v); }},
     // 1: a task map with PS resources (and CForwardRender's binds, MVR forward map) in the next frame, once.
     {"mvr_map", true, 0, 1, [] { return 0; }, [](int v) {

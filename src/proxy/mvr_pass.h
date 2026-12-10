@@ -296,7 +296,9 @@ const char* FromOuterWhy(int eye);
 // and the low-resolution targets draw as the game's. The focus group then records its forward with an empty draw queue
 // and without focus culling (quad). It needs the live forward pass of the eye in the same frame and DLSS in place of
 // the game's TAA (the game's TAA reads a mask of the objects that view 1 does not draw). [debug]
-// mvr_forward_transparent (live): 0 off, 1 on.
+// mvr_forward_transparent (live): 0 off, 1 on (the copies in at its start and the depth back and out always), 2 on and
+// the copies as CPhase3Render's pass left them when nothing wrote them since, the depth not back or out when its objects
+// wrote none.
 void SetForwardRenderVtable(uintptr_t vt);  // quad: CForwardRender's, by class name
 void SetForwardTransparent(int mode);
 int GetForwardTransparent();
@@ -307,6 +309,9 @@ void SetTransparentDlssWhy(const char* why);
 const char* TransparentFromOuterWhy(int eye);
 // quad: the focus group's queue was emptied, or its culling skipped, for O3 (counted in the stats line).
 void TransparentFocus(int eye, bool emptied, bool cullSkipped);
+// clones (CopySubresourceRegion, CopyResource, ResolveSubresource; UINT_MAX: all subresources): a write O3 mode 2 needs
+// to see.
+void NoteCopy(ID3D11DeviceContext* c, ID3D11Resource* dst, UINT subresource);
 void SetTaskMapFrame(bool on);  // quad: a task map frame (mvr_map_key) lists every task, the map's too
 void EyeGroupEnd();             // quad: an eye group's CEndEye, before the engine's
 // A focus group's CBeginEye, after its clones went in (the eye of the velocity pass's depth, above).
@@ -429,6 +434,10 @@ struct TestLiveState {
     unsigned otherDraws = 0, otherTargets = 0;
     std::string why;  // the latest live pass's failure
     unsigned transparentPasses = 0, transparentOk = 0;  // O3: outer's CForwardRender passes, those into focus's clones
+    // O3 mode 2, the last pass: copy-ins skipped (CPhase3Render's copies kept), the depth's copies back and into
+    // focus's clone skipped, a draw or clear of its MVR part wrote depth or stencil.
+    unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;
+    bool transparentDepthWritten = false;
 };
 TestLiveState TestLiveGet();
 // mvr_forward_other and mvr_gbuffer_with_forward as the ini would set them.
