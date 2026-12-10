@@ -583,6 +583,53 @@ void __fastcall GbufExecute(void* task) {
 }
 void RunTask(FakeTask& t) { (*(TaskFn**)&t)[0x48 / 8](&t); }
 
+// O3: outer's CForwardRender as the game's (forward map, docs/mvr_optimizations.md): the 1/2 size target's draws
+// (g_fwdTHalf: 1 the pass's own fill, 2 with low-resolution objects), the transparent objects (zero PS) on the eye's
+// forward color and depth, a velocity target with a draw, the pair again with a draw of the forward PS (the TAA
+// resolve's place: one view).
+void* g_vtFwdRender[32];
+int g_fwdTHalf = 1;
+ComPtr<ID3D11RenderTargetView> g_fwdTVel;
+void __fastcall FwdRenderExecute(void* task) {
+    ID3D11DeviceContext* c = g_s.ctx;
+    const Set& s = g_s.game;
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->IASetInputLayout(nullptr);
+    c->OMSetDepthStencilState(g_s.ds.Get(), 0);
+    c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    c->RSSetState(g_s.rs.Get());
+    ID3D11Buffer* vcb[4] = {s.cam.Get(), nullptr, nullptr, nullptr};
+    c->VSSetConstantBuffers(0, 4, vcb);
+    c->VSSetShader(g_s.vs.Get(), nullptr, 0);
+    ID3D11RenderTargetView* hrtv = s.halfRtv.Get();
+    c->OMSetRenderTargets(1, &hrtv, s.halfDsv.Get());
+    D3D11_VIEWPORT hvp{0, 0, (float)(s.w / 2), (float)(s.h / 2), 0, 1};
+    c->RSSetViewports(1, &hvp);
+    c->PSSetShader(g_s.zero.Get(), nullptr, 0);
+    for (int i = 0; i < g_fwdTHalf; ++i) c->Draw(6, 0);
+    ID3D11RenderTargetView* rtv = s.rtv.Get();
+    c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
+    D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
+    c->RSSetViewports(1, &vp);
+    c->Draw(kQuads * 6, 0);
+    ID3D11RenderTargetView* vel = g_fwdTVel.Get();
+    c->OMSetRenderTargets(1, &vel, s.dsv.Get());
+    c->Draw(6, 0);
+    c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
+    ID3D11Buffer* pcb[2] = {nullptr, s.g.Get()};
+    c->PSSetConstantBuffers(0, 2, pcb);
+    BindTint(c);
+    c->PSSetShaderResources(kSlot0, 1, s.srv0.GetAddressOf());
+    c->PSSetShaderResources(kSlot2, 1, s.srv2.GetAddressOf());
+    c->PSSetSamplers(0, 1, g_s.point.GetAddressOf());
+    c->PSSetShader(g_s.fwd.Get(), nullptr, 0);
+    c->Draw(kQuads * 6, 0);
+    ID3D11ShaderResourceView* none[8] = {};
+    c->PSSetShaderResources(0, 8, none);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+    (*(TaskFn**)task)[0x38 / 8](task);
+}
+
 // ---------------------------------------------------------------- B12: MSAA
 
 ComPtr<ID3D11Texture2D> MsTex(UINT w, UINT h, DXGI_FORMAT f, UINT bind, UINT slices) {
@@ -1441,6 +1488,42 @@ int RunMvrForward() {
     const std::vector<uint64_t> lgC = Read(g_s.game.color.Get()), lgD = Read(g_s.game.depth.Get());
     const std::vector<uint64_t> lC = Read(g_s.focus.color.Get()), lD = Read(g_s.focus.depth.Get()),
                                 lH = Read(g_s.focus.half.Get()), lHD = Read(g_s.focus.halfDepth.Get());
+    // O3: outer L's CForwardRender after its live forward pass. With low-resolution objects focus's clones stay as
+    // they are; then the transparent objects (zeros) go into focus's color clone as view 1, and the draws after the
+    // velocity bind stay outer's (the pair's second draw puts the grid's colors back in outer only).
+    int o3Zeros = 0, o3Changed = 0, o3OuterZeros = 0, o3DepthOff = 0;
+    bool o3LowResSame = false;
+    qvfr::mvrpass::TestLiveState o3a{}, o3b{};
+    const char* o3Why = "not run";
+    {
+        ComPtr<ID3D11Texture2D> vt = Tex(kW, kH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
+        if (vt) dev->CreateRenderTargetView(vt.Get(), nullptr, &g_fwdTVel);
+        for (int i = 0; i < 32; ++i) g_vtFwdRender[i] = (void*)&FakeFinish;
+        g_vtFwdRender[0x48 / 8] = (void*)&FwdRenderExecute;
+        qvfr::mvrpass::SetForwardRenderVtable((uintptr_t)g_vtFwdRender);
+        qvfr::mvrpass::SetForwardTransparent(1);
+        auto run = [&](int half) {
+            g_fwdTHalf = half;
+            FakeTask t{g_vtFwdRender};
+            if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+            qvfr::mvrpass::AfterTask((uint8_t*)&t);
+            return qvfr::mvrpass::TestLiveGet();
+        };
+        o3a = run(2);
+        o3LowResSame = Read(g_s.focus.color.Get()) == lC;
+        o3b = run(1);
+        o3Why = qvfr::mvrpass::TransparentFromOuterWhy(0);
+        const std::vector<uint64_t> c3 = Read(g_s.focus.color.Get()), d3 = Read(g_s.focus.depth.Get()),
+                                    g3 = Read(g_s.game.color.Get());
+        for (size_t i = 0; i < c3.size() && i < lC.size(); ++i) {
+            o3Zeros += c3[i] == 0 && lC[i] != 0;
+            o3Changed += c3[i] != lC[i];
+        }
+        for (uint64_t v : g3) o3OuterZeros += v == 0;
+        for (size_t i = 0; i < d3.size() && i < lD.size(); ++i) o3DepthOff += d3[i] != lD[i];
+        qvfr::mvrpass::SetForwardRenderVtable(0);
+        g_fwdTVel.Reset();
+    }
     // Mode 3 (default): focus's velocity pass (an R16G16 target with the depth clone) gets the conservative copy.
     ComPtr<ID3D11Texture2D> velTex = Tex(kFW, kFH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> velRtv;
@@ -2234,6 +2317,10 @@ int RunMvrForward() {
                         lv.otherClearMisses == 0 && lC.size() == (size_t)lpx && lOuter == 0 && lCBig * 100 <= lpx &&
                         lD1 * 100 <= lpx && lHalf == 0 && lHalfD == 0 && lH.size() == (size_t)(kFW / 2) * (kFH / 2) &&
                         lv.twinEntries == 4 && velOk && plainOk && lv.velBinds == 2;
+    // The focus group's "outer's forward of this frame" needs its G-buffer decision too (FromOuterWhy): not here.
+    const bool o3Ok = o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
+                      o3b.transparentOk == 1 && o3Zeros > 0 && o3Zeros == o3Changed && o3OuterZeros == 0 &&
+                      o3DepthOff == 0;
     const int velPx = (int)(kFW * kFH);
     const bool velSkipOk = g_fill.calls == 1 && g_fill.eye == 0 && g_fill.depth == g_s.focus.gt2.Get() &&
                            g_fill.target == velTex.Get() && lv.velFilled == 1 && lv.velSkippedDraws == 2 &&
@@ -2339,7 +2426,7 @@ int RunMvrForward() {
     qvfr::mvrpass::TestStateCheck(trkChecks, trkMis);
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
-    const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
+    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
                     ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
@@ -2449,5 +2536,11 @@ int RunMvrForward() {
            gOff.st.gbufPsDraws, gCovOff, gWrongOff, gMaxOff, gOuterOff, gbufOk ? "OK" : "WRONG");
     printf("  debug layer %s, %d warnings, %d expected linkage reports\n", debugLayer ? "on" : "not installed", warnings,
            expected);
+    printf("  O3 outer's CForwardRender: with low-resolution objects passes %u, into focus's clones %u, focus's color %s; "
+           "then passes %u, into focus's clones %u, focus's color: %d px of the transparent objects (%d changed), depth "
+           "%d px changed, outer's color zeros after the pair's second draw %d; focus's why: %s (%s)\n",
+           o3a.transparentPasses, o3a.transparentOk, o3LowResSame ? "unchanged" : "CHANGED", o3b.transparentPasses,
+           o3b.transparentOk, o3Zeros, o3Changed, o3DepthOff, o3OuterZeros, o3Why ? o3Why : "none",
+           o3Ok ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }

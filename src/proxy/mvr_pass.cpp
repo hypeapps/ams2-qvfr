@@ -642,6 +642,13 @@ struct Pass {
     std::string otherWhy;
     // B9d: the live forward pass (every frame, either eye): its corners go into focus's clones at the end.
     bool live = false;
+    // O3: outer's CForwardRender (live too). The MVR part runs from the first bind of the eye's CPhase3Render color and
+    // depth to the next bind of other targets; the rest of the task (velocity pass, TAA, the low-resolution targets)
+    // draws as the game's. halfBound: a target at about half the game's size is bound with a depth (the low-resolution
+    // transparent objects); halfDraws: draws there (one is the pass's own fill).
+    bool fwdT = false;
+    bool halfBound = false;
+    unsigned halfDraws = 0;
     // Outer's CLiveTrackRender with MVR (mvr_livetrack_mvr): a forward-like pass whose view 1 draws focus's live track
     // map; at the end slice 1 (view 1's part of it) goes into focus's map (LtEnd).
     bool lt = false;
@@ -863,6 +870,20 @@ bool g_velOutLogged = false;
 int g_curFocus = -1;  // the focus group whose clones are in (FocusGroupIn)
 uintptr_t g_phase3BuildVt = 0;  // focus's CPhase3BuildCommandThread (quad, by class name)
 uint64_t g_fwdOk[2] = {};       // the frame whose forward pass of the eye put view 1 into focus's clones
+// O3 (mvr_pass.h SetForwardTransparent): outer's CForwardRender draws focus's transparent objects as view 1.
+uintptr_t g_fwdRenderVt = 0;  // CForwardRender (quad, by class name)
+int g_fwdT = 1;               // [debug] mvr_forward_transparent (live)
+uint64_t g_fwdTOk[2] = {};    // the frame whose CForwardRender of the eye put view 1 into focus's clones
+// The eye's CPhase3Render forward color and depth (the live pass's own copies' originals, only compared) and its frame.
+ID3D11Resource* g_fwdPair[2][2] = {};
+uint64_t g_fwdPairFrame[2] = {};
+struct FwdTStats {
+    unsigned long long passes[2] = {}, ok[2] = {}, draws = 0, lowRes = 0, focusEmptied[2] = {}, cullSkipped[2] = {};
+    unsigned long long native = 0, slices = 0, copyIns = 0, clearFills = 0, copiedBack = 0;  // the passes that ran
+    double ms[2] = {};
+    std::vector<Reason> reasons;
+};
+FwdTStats g_ts, g_ttot;
 std::atomic<uint64_t> g_buildRan[2] = {};  // the frame in which focus's CPhase3BuildCommandThread ran (then its
                                             // CPhase3Render runs too: the pair records and replays its buffers)
 // B19 (mvr_pass.h): focus's own live track map skipped.
@@ -950,6 +971,7 @@ struct TestLive {
     unsigned sliceTargets = 0, sliceClears = 0;                           // B12 step 5: the last live pass's
     unsigned otherDraws = 0, otherTargets = 0;  // the last live pass's (Pass::other)
     std::string why;
+    unsigned transparentPasses = 0, transparentOk = 0;  // O3
 };
 TestLive g_testLive;
 // Outer's live track passes with MVR (smoke): passes, those that wrote focus's clones, the last one's counters.
@@ -2847,9 +2869,11 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
             if (v) v->Release();
         if (ds) ds->Release();
     }
-    // GPU spans (gpu.h) of the G-buffer pass only; the forward pass's parts are B9d's.
-    const bool spans = !p.forward && p.eye >= 0 && p.eye <= 1;
-    if (spans) gpu::SpanBegin(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    // GPU spans (gpu.h) of the G-buffer pass and O3; the forward pass's parts are B9d's.
+    const bool spans = (!p.forward || p.fwdT) && p.eye >= 0 && p.eye <= 1;
+    const gpu::Span backSpan = p.fwdT ? (p.eye ? gpu::O3BackR : gpu::O3BackL) : (p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    if (spans && p.fwdT) gpu::SpanEnd(p.eye ? gpu::O3MvrR : gpu::O3MvrL);
+    if (spans) gpu::SpanBegin(backSpan);
     {
         Internal in;
         clones::RawScope raw;  // outer's group: the engine's array (B20 K5b) would be read as outer's clone
@@ -2897,7 +2921,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
             st->nativeT[p.forward] += p.nativeUsed;
             st->copiedT[p.forward] += p.copiedBack;
         }
-    if (spans) gpu::SpanEnd(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    if (spans) gpu::SpanEnd(backSpan);
     p.part = PartTail;
     if (p.mapFailures) PassFailed(p, "a target could not be mapped to a copy");
     if (p.viewsFailures) PassFailed(p, "SetMultiViewMode failed");
@@ -3235,6 +3259,39 @@ void DiagDraw(ID3D11DeviceContext* c, const char* what, int psKind) {
 // A pass that runs plain: the G-buffer's focus group runs its own pass, the forward test has no comparison, the live
 // forward's focus group runs its own forward pass.
 // Why outer's CLiveTrackRender of eye `e` did not draw focus's map with MVR (the early run draws it then).
+// O3: a reason why outer's CForwardRender of eye e left focus's transparent objects to the focus group.
+void TransparentReason(int e, const char* why) {
+    if (e < 0 || e > 1 || !why || !*why) return;
+    char b[200];
+    snprintf(b, sizeof(b), "%s %s", kEye[e], why);
+    AddReason(g_ts.reasons, b);
+    AddReason(g_ttot.reasons, b);
+}
+
+// O3: the eye's CPhase3Render color and depth are bound, and nothing else.
+bool FwdPairBound(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    if (e < 0 || e > 1 || !dsv || !rtv || !n || !rtv[0]) return false;
+    for (UINT i = 1; i < n; ++i)
+        if (rtv[i]) return false;
+    ComPtr<ID3D11Resource> col, dep;
+    rtv[0]->GetResource(&col);
+    dsv->GetResource(&dep);
+    return col.Get() == g_fwdPair[e][0] && dep.Get() == g_fwdPair[e][1];
+}
+
+// O3: a color at half the size of the eye's forward color, with a depth (CForwardRender's low-resolution transparent
+// objects).
+bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    if (e < 0 || e > 1 || !dsv || !rtv || !n || !rtv[0] || !g_fwdPair[e][0]) return false;
+    ComPtr<ID3D11Resource> r;
+    rtv[0]->GetResource(&r);
+    bool ok = false, okFull = false;
+    const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok), full = DescOf(g_fwdPair[e][0], &okFull);
+    if (!ok || !okFull) return false;
+    const auto halfOf = [](UINT half, UINT whole) { return 2 * half + 1 >= whole && 2 * half <= whole + 1; };
+    return halfOf(d.Width, full.Width) && halfOf(d.Height, full.Height);
+}
+
 void LtReason(int e, const char* why) {
     if (e < 0 || e > 1 || !why || !*why) return;
     char b[200];
@@ -3319,15 +3376,21 @@ bool StartAtFirst(ID3D11DeviceContext* c, ID3D11Resource* main, UINT n = 0, ID3D
         return false;
     }
     const unsigned waited = p.waitBinds;
-    const bool forward = p.forward, live = p.live, lt = p.lt;
+    const bool forward = p.forward, live = p.live, lt = p.lt, fwdT = p.fwdT;
+    const unsigned halfDraws = p.halfDraws;
     if (const char* why = StartMvr(c, main, e, p.task, p.t0, forward, live, lt)) {
-        if (forward && !lt && OuterCloned() && Cfg().mvrCorner) WantCornerMs(n, rtv, dsv);  // B20 K5: the colors too
+        if (forward && !lt && !fwdT && OuterCloned() && Cfg().mvrCorner) WantCornerMs(n, rtv, dsv);  // B20 K5: the colors too
         p = Pass{};
-        PassRefused(forward, live, e, why, lt);
+        if (fwdT)
+            TransparentReason(e, why);
+        else
+            PassRefused(forward, live, e, why, lt);
         return false;
     }
     g_p.lateStarts = 1;
     g_p.waitBinds = waited;
+    g_p.fwdT = fwdT;
+    g_p.halfDraws = halfDraws;
     return true;
 }
 
@@ -3684,17 +3747,18 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         cs.push_back({&oc, v});
     }
     clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
-    const gpu::Span span = p.eye ? gpu::FwdOutR : gpu::FwdOutL;
+    const gpu::Span span = p.fwdT ? (p.eye ? gpu::O3OutR : gpu::O3OutL) : (p.eye ? gpu::FwdOutR : gpu::FwdOutL);
     gpu::SpanBegin(span);
     for (const Target& t : ts) {
         if (t.dsv && t.other) {  // as drawn (the velocity pass reads the pass's own depth)
             DepthPass(c, t.cp->depthSrv.Get(), t.dsv, t.w, t.h, 0u, 0.0f, false);
         } else if (t.dsv) {
-            const bool stash = g_fwdDepth == 2, bias = g_fwdDepth == 1 || stash;
+            // O3: slice 1 came in from focus's clone as CPhase3Render's pass left it (with its bias): back as it is
+            const bool stash = !p.fwdT && g_fwdDepth == 2, bias = !p.fwdT && (g_fwdDepth == 1 || stash);
             DepthPass(c, t.cp->depthSrv.Get(), t.dsv, p.fw, p.fh, bias ? DepthBias() : 0u,
                       stash ? DepthSlope() : 0.0f, stash && DepthDilate(), t.ms ? g_g.psDepthMs.Get() : nullptr);
             // Mode 3's copy for the velocity pass: a single-sample R16G16 target cannot take a multisampled depth.
-            if (g_fwdDepth == 3 && !t.ms) VelocityDepth(c, t.cp, t.clone);
+            if (g_fwdDepth == 3 && !t.ms && !p.fwdT) VelocityDepth(c, t.cp, t.clone);
         } else if (t.ms) {
             ColorPassMs(c, t.cp->colorSrv.Get(), t.rtv, p.fw, p.fh, g_g.psColorOutMs.Get());
         } else {
@@ -3725,6 +3789,25 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     g_testLive.otherClearMisses += misses;
     p.otherTargets = (unsigned)otherOrigs.size();
 }
+
+// O3: the eye's forward color and depth of the live pass that just put view 1 into focus's clones (outer's
+// CForwardRender starts its MVR part on them). Unknown when there were others at the game's size.
+void NoteForwardPair(int e) {
+    ID3D11Resource* col = nullptr;
+    ID3D11Resource* dep = nullptr;
+    bool more = false;
+    for (const Copy& cp : g_copies) {
+        if (!cp.used || !cp.filled || cp.other || cp.tw != g_p.w || cp.th != g_p.h) continue;
+        ID3D11Resource*& slot = cp.depth ? dep : col;
+        more |= slot != nullptr;
+        slot = cp.orig;
+    }
+    g_fwdPair[e & 1][0] = more ? nullptr : col;
+    g_fwdPair[e & 1][1] = more ? nullptr : dep;
+    g_fwdPairFrame[e & 1] = g_frame;
+}
+
+void TransparentEnd(ID3D11DeviceContext* c);  // below
 
 // End of a live forward pass (B9d): view 1 into focus's clones, or the focus group runs its own pass.
 void LiveEnd(ID3D11DeviceContext* c) {
@@ -3806,6 +3889,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     if (!p.failed) {
         g_fwdOk[e] = g_frame;
         ++g_testLive.ok;
+        NoteForwardPair(e);
     } else {
         g_testLive.why = p.why;
         FwdReason(e, p.why.c_str());
@@ -3814,6 +3898,55 @@ void LiveEnd(ID3D11DeviceContext* c) {
             Log("MVR forward: outer %s's pass left focus's forward to the focus group in frame %llu: %s (logged once "
                 "per reason; draws %u, one view %u, paused %u times with %u draws)",
                 kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws, p.pauses, p.pausedDraws);
+        }
+    }
+    ReleasePassRefs(p);
+    p = Pass{};
+}
+
+// O3: the end of outer's CForwardRender. View 1's transparent objects go into focus's clones (the focus group then
+// records its forward without objects), or the clones stay as CPhase3Render's pass left them and focus draws its own.
+void TransparentEnd(ID3D11DeviceContext* c) {
+    Pass& p = g_p;
+    const int e = p.eye & 1;
+    for (FwdTStats* st : {&g_ts, &g_ttot}) ++st->passes[e];
+    if (p.part == PartWait) {
+        const unsigned half = p.halfDraws;
+        p = Pass{};
+        // The pair was never bound: focus records its own transparent objects.
+        TransparentReason(e, half > 1 ? "low-resolution transparent objects" : "the forward color and depth not bound");
+        return;
+    }
+    if (p.part == PartMvr) EndMvr(c, true);
+    if (p.halfDraws > 1) {
+        PassFailed(p, "low-resolution transparent objects (focus would miss them)");
+        for (FwdTStats* st : {&g_ts, &g_ttot}) ++st->lowRes;
+    }
+    if (p.plainDraws) PassFailed(p, "draws with one view (VS or PS without the patch)");
+    if (!p.failed) ForwardToClones(c);
+    const double ms = NowMs() - p.t0;
+    for (FwdTStats* st : {&g_ts, &g_ttot}) {
+        st->ms[e] += ms;
+        st->draws += p.draws;
+        if (!p.failed) ++st->ok[e];
+        st->native += p.nativeUsed;
+        st->slices += p.sliceTargets;
+        st->copyIns += p.copyIns;
+        st->clearFills += p.clearFills;
+        st->copiedBack += p.copiedBack;
+    }
+    ++g_testLive.transparentPasses;
+    if (!p.failed) {
+        g_fwdTOk[e] = g_frame;
+        ++g_testLive.transparentOk;
+    } else {
+        TransparentReason(e, p.why.c_str());
+        static std::string last;
+        if (p.why != last) {
+            last = p.why;
+            Log("MVR forward transparent: outer %s's CForwardRender left focus's transparent objects to the focus group "
+                "in frame %llu: %s (logged once per reason; draws %u, one view %u, low-resolution %u)",
+                kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws, p.halfDraws);
         }
     }
     ReleasePassRefs(p);
@@ -4128,6 +4261,7 @@ void LtEnd(ID3D11DeviceContext* c) {
 void ForwardEnd(ID3D11DeviceContext* c) {
     Pass& p = g_p;
     if (p.lt) return LtEnd(c);
+    if (p.fwdT) return TransparentEnd(c);
     if (p.live) return LiveEnd(c);
     FwdShot& sh = g_fshot;
     if (p.part == PartWait) {
@@ -4761,6 +4895,22 @@ struct TaskMap {
     void* postDsv = nullptr;  // the depth target of the first of them (only compared)
     bool postDsvMixed = false;
     std::string sizesBegin;
+    // O3: a mapped CForwardRender (detail) is listed per target bind: what its draws would need to draw view 1.
+    struct Seg {
+        unsigned first = 0;     // the task's draw count at the bind
+        std::string targets;    // rt/ds: size, format, samples, id
+        void* res[9] = {};      // the bound originals (only compared): rt 0..7, ds
+        unsigned draws = 0;
+        unsigned ps[4] = {};    // mvrps::Kind: unknown, patched, not needed, original
+        unsigned vsPlain = 0;   // VS without the MVR patch (one view only)
+        unsigned selfReads = 0; // a PS shader resource is a bound target
+        unsigned screenOther = 0;  // draws with a target-size PS texture outside the patch's slots
+        std::string tex;        // distinct target-size (or half) PS textures: slot, size, format, id, "!" = not patched
+        unsigned ntex = 0;
+    };
+    bool fwd = false;
+    std::vector<Seg> segs;
+    bool segMore = false;
 };
 TaskMap g_map;
 
@@ -4877,11 +5027,102 @@ void MapNote(ID3D11View* v, const char* kind) {
     g_map.targets += b;
 }
 
+// O3: a new segment of a mapped CForwardRender at each target bind.
+void MapSegBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    if (g_map.segs.size() >= 64) {
+        g_map.segMore = true;
+        return;
+    }
+    TaskMap::Seg s;
+    s.first = g_map.draws;
+    auto note = [&](ID3D11View* v, const char* kind, int k) {
+        if (!v) return;
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        s.res[k] = clones::Original(r.Get());
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
+        char b[96];
+        if (ok)
+            snprintf(b, sizeof(b), "%s%s%d %ux%u f%d x%u%s %s", s.targets.empty() ? "" : " ", kind, k == 8 ? 0 : k,
+                     d.Width, d.Height, (int)d.Format, d.SampleDesc.Count, d.ArraySize > 1 ? " array" : "",
+                     ResId(s.res[k]).c_str());
+        else
+            snprintf(b, sizeof(b), "%s%s%d (not 2D)", s.targets.empty() ? "" : " ", kind, k == 8 ? 0 : k);
+        s.targets += b;
+    };
+    for (UINT i = 0; i < n && i < 8 && rtv; ++i) note(rtv[i], "rt", (int)i);
+    note(dsv, "ds", 8);
+    if (s.targets.empty()) s.targets = "none";
+    g_map.segs.push_back(std::move(s));
+}
+
+// O3: a draw of a mapped CForwardRender: the PS kind, the VS patch, self-reads and the target-size PS textures.
+void MapSegDraw(ID3D11DeviceContext* c) {
+    if (g_map.segs.empty()) MapSegBind(0, nullptr, nullptr);
+    TaskMap::Seg& s = g_map.segs.back();
+    ++s.draws;
+    const mvrps::Info info = mvrps::InfoOf(GetPs(c));
+    ++s.ps[std::min(3, (int)info.kind)];
+    ID3D11VertexShader* vs = nullptr;
+    c->VSGetShader(&vs, nullptr, nullptr);
+    if (vs) {
+        if (!mvrvs::IsPatched(vs)) ++s.vsPlain;
+        vs->Release();
+    } else {
+        ++s.vsPlain;
+    }
+    UINT tw = 0, th = 0;
+    for (void* r : s.res) {
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = r ? DescOf((ID3D11Resource*)r, &ok) : D3D11_TEXTURE2D_DESC{};
+        if (ok) {
+            tw = d.Width;
+            th = d.Height;
+            break;
+        }
+    }
+    constexpr UINT kSrvs = 32;
+    ID3D11ShaderResourceView* srv[kSrvs] = {};
+    c->PSGetShaderResources(0, kSrvs, srv);
+    bool self = false, other = false;
+    for (UINT i = 0; i < kSrvs; ++i) {
+        if (!srv[i]) continue;
+        ComPtr<ID3D11Resource> r;
+        srv[i]->GetResource(&r);
+        srv[i]->Release();
+        void* o = clones::Original(r.Get());
+        for (void* t : s.res)
+            if (t && t == o) self = true;
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
+        if (!ok || !tw) continue;
+        const bool full = d.Width == tw && d.Height == th;
+        const bool half = d.Width == (tw + 1) / 2 && d.Height == (th + 1) / 2;
+        if (!full && !half) continue;
+        bool patched = false;
+        for (unsigned k = 0; k < mvrps::kTextures; ++k)
+            if (info.slot[k] == i) patched = true;
+        if (!patched) other = true;
+        char b[80];
+        snprintf(b, sizeof(b), "t%u %ux%u f%d %s%s", i, d.Width, d.Height, (int)d.Format, ResId(o).c_str(),
+                 patched ? "" : "!");
+        if (s.tex.find(b) != std::string::npos) continue;
+        if (s.ntex >= 12) continue;
+        ++s.ntex;
+        s.tex += s.tex.empty() ? "" : ", ";
+        s.tex += b;
+    }
+    if (self) ++s.selfReads;
+    if (other) ++s.screenOther;
+}
+
 void MapBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     if (!g_map.on || t_internal || c != Imm()) return;
     ++g_map.binds;
     for (UINT i = 0; i < n && rtv; ++i) MapNote(rtv[i], "rt");
     MapNote(dsv, "ds");
+    if (g_map.fwd) S1Protect("forward map bind", [&] { MapSegBind(n, rtv, dsv); });
 }
 
 // ---------------------------------------------------------------- D3D11 hooks
@@ -5151,6 +5392,7 @@ bool Install() {
         g_ltOn = Cfg().mvrLiveTrackSkip;
         g_ltEarlyOn = Cfg().mvrLiveTrackEarly;
         SetLiveTrackMvr(Cfg().mvrLiveTrackMvr);
+        SetForwardTransparent(Cfg().mvrForwardTransparent);
         g_installed = true;
         Log("MVR G-buffer: on; outer L's and outer R's G-buffer pass draw the eye's focus too (MVR, view 1 in the "
             "corner of slice 1 of two-slice copies), the focus groups skip CPhase1BuildCommandThread and CPhase1Render "
@@ -5671,6 +5913,7 @@ void TaskMapBegin(const char* group, const char* name, bool detail) {
     snprintf(g_map.group, sizeof(g_map.group), "%s", group ? group : "?");
     snprintf(g_map.name, sizeof(g_map.name), "%s", name ? name : "?");
     g_map.tid = GetCurrentThreadId();
+    g_map.fwd = detail && !strcmp(g_map.name, "CForwardRender");
     if (g_s1Frame.load(std::memory_order_relaxed))
         S1Protect("task begin", [&] { g_map.sizesBegin = EngineSizesText(); });
 }
@@ -5732,6 +5975,16 @@ void TaskMapEnd() {
     Log("MVR task map (frame %llu): %s %s: draws %u, binds %u, clears %u; targets: %s%s%s", (unsigned long long)g_frame,
         g_map.group, g_map.name, g_map.draws, g_map.binds, g_map.clears,
         g_map.targets.empty() ? "none" : g_map.targets.c_str(), g_map.more ? ", more" : "", det.c_str());
+    for (size_t i = 0; i < g_map.segs.size(); ++i) {
+        const TaskMap::Seg& s = g_map.segs[i];
+        if (!s.draws) continue;
+        Log("MVR forward map (frame %llu): %s %s bind %zu at draw %u: %s; draws %u: PS patched %u, not needed %u, "
+            "original %u, unknown %u; VS without the patch %u; self-reads %u; target-size PS textures outside the patch "
+            "%u (%s)",
+            (unsigned long long)g_frame, g_map.group, g_map.name, i, s.first, s.targets.c_str(), s.draws, s.ps[1],
+            s.ps[2], s.ps[3], s.ps[0], s.vsPlain, s.selfReads, s.screenOther, s.tex.empty() ? "none" : s.tex.c_str());
+    }
+    if (g_map.segMore) Log("MVR forward map: %s %s: more than 64 binds", g_map.group, g_map.name);
 }
 
 // Forward test (B9c): outer L's CPhase3Render starts the MVR pass, focus L's is noted for the comparison after it.
@@ -5762,6 +6015,42 @@ const char* LiveWanted(int e) {
     if (g_p.part != PartNone) return "another MVR pass is running";
     if (!mvrps::On()) return "the PS patch is off";
     return nullptr;
+}
+
+// O3: why outer's CForwardRender of eye e does not draw focus's transparent objects (null: it does; "": off).
+const char* g_fwdTDlssWhy = nullptr;  // quad (SetTransparentDlssWhy); null in the smoke
+const char* TransparentWhy(int e) {
+    if (!g_fwdT) return "";
+    if (const char* why = LiveWanted(e)) return *why ? why : "the live forward pass is off (mvr_forward)";
+    if (g_shot.armed || g_fshot.armed) return "shot frame";
+    if (g_ltMapFrame) return "task map frame";
+    if (g_fwdOk[e] != g_frame) return "focus's forward (CPhase3Render) not from outer in this frame";
+    if (g_fwdPairFrame[e] != g_frame || !g_fwdPair[e][0] || !g_fwdPair[e][1])
+        return "the forward pass's color and depth not known";
+    if (g_fwdTDlssWhy) return g_fwdTDlssWhy;
+    // Not tried in the game yet: the corner layout (B20) and DLSS SR's scene sizes keep focus's own transparent objects.
+    if (OuterCloned() && Cfg().mvrCorner) return "the corner layout (outer smaller than focus)";
+    if (SrScene()) return "DLSS SR's render sizes";
+    return nullptr;
+}
+
+// O3: outer's CForwardRender begins; its MVR part waits for the eye's forward color and depth.
+void TransparentBegin(uint8_t* task, int e) {
+    if (const char* why = TransparentWhy(e)) {
+        if (*why) {
+            for (FwdTStats* st : {&g_ts, &g_ttot}) ++st->passes[e];
+            TransparentReason(e, why);
+        }
+        return;
+    }
+    Pass& p = g_p;
+    ResetLastTex();
+    p = Pass{};
+    p.part = PartWait;
+    p.eye = e;
+    p.task = task;
+    p.t0 = NowMs();
+    p.forward = p.live = p.fwdT = true;
 }
 
 // CPhase3Render (build = false) or focus's CPhase3BuildCommandThread (build = true) of an eye group. Outer's starts the
@@ -5870,6 +6159,33 @@ const char* LiveTrackMvrName(int mode) {
     return mode == 1 ? "on" : mode == 2 ? "COMPARE (diagnosis: the early run's map is used)" : "off";
 }
 bool GetLiveTrackEarly() { return g_ltEarlyOn; }
+
+void SetForwardRenderVtable(uintptr_t vt) {
+    g_fwdRenderVt = vt;
+    if (!g_installed) return;
+    if (vt)
+        Log("MVR forward transparent: CForwardRender found (vtable AMS2AVX.exe+0x%llX); outer's draws focus's "
+            "transparent objects: %s",
+            (unsigned long long)(vt - hooks::ExeBase()), g_fwdT ? "on" : "off");
+    else
+        Log("MVR forward transparent: no CForwardRender in the outer groups; focus draws its own transparent objects");
+}
+void SetForwardTransparent(int mode) { g_fwdT = mode == 1 ? 1 : 0; }
+int GetForwardTransparent() { return g_fwdT; }
+void SetTransparentDlssWhy(const char* why) { g_fwdTDlssWhy = why; }
+const char* TransparentFromOuterWhy(int eye) {
+    if (eye < 0 || eye > 1) return "not a focus group";
+    if (!g_fwdT) return "off";
+    if (g_fwdTOk[eye] != g_frame) return "outer's CForwardRender did not draw them in this frame";
+    return FromOuterWhy(eye);
+}
+void TransparentFocus(int eye, bool emptied, bool cullSkipped) {
+    if (eye < 0 || eye > 1) return;
+    for (FwdTStats* st : {&g_ts, &g_ttot}) {
+        st->focusEmptied[eye] += emptied;
+        st->cullSkipped[eye] += cullSkipped;
+    }
+}
 
 const char* FromOuterWhy(int eye) {
     if (eye < 0 || eye > 1) return "not a focus group";
@@ -5999,6 +6315,10 @@ bool BeforeTask(uint8_t* task, int group) {
         Protect("BeforeTask", [&] { skip3 = Phase3Task(task, group, build3); });
         if (skip3 && g_probe.task == task) g_probe = Probe{};
         return skip3;
+    }
+    if (g_fwdRenderVt && vt == g_fwdRenderVt) {  // O3: outer's draws focus's transparent objects
+        if (group <= kOuterR) Protect("BeforeTask", [&] { TransparentBegin(task, group); });
+        return false;
     }
     if (g_ltRenderVt && (vt == g_ltRenderVt || (g_ltBuildVt && vt == g_ltBuildVt))) {
         bool skipLt = false;
@@ -6269,9 +6589,12 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
         NoteWritten(dsv);
     }
     if (!t_internal && c == Imm()) g_velBound.store(-1, std::memory_order_relaxed);
-    // B9d mode 3: focus's velocity pass draws on the conservative copy of the forward depth.
+    if (g_p.fwdT && !t_internal && c == Imm())
+        Protect("MapTargets (O3)", [&] { g_p.halfBound = HalfTarget(g_p.eye, n, rtv, dsv); });
+    // B9d mode 3: focus's velocity pass draws on the conservative copy of the forward depth (O3: outer's
+    // CForwardRender outside its MVR part as without it).
     if (g_fwdDepth == 3 && g_forwardOn && !t_internal && c == Imm() && dsv && n && rtv && rtv[0] &&
-        g_p.part == PartNone) {
+        (g_p.part == PartNone || (g_p.fwdT && g_p.part != PartMvr))) {
         ID3D11DepthStencilView* vel = nullptr;
         Protect("MapTargets (velocity)", [&] { vel = VelocityDsv(rtv[0], dsv); });
         if (vel) {
@@ -6300,14 +6623,37 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
     Protect("MapTargets", [&] {
         Pass& p = g_p;
         if (p.part == PartTail) {
-            NoteTail(n, rtv, dsv);
+            if (!p.fwdT) NoteTail(n, rtv, dsv);  // O3: the rest of CForwardRender draws as the game's
             return;
         }
+        // O3's GPU spans: the first bind's copies, then the MVR draws up to EndMvr.
+        struct O3InSpan {
+            int eye = -1;
+            ~O3InSpan() {
+                if (eye < 0) return;
+                gpu::SpanEnd(eye ? gpu::O3InR : gpu::O3InL);
+                if (g_p.fwdT && g_p.part == PartMvr) gpu::SpanBegin(eye ? gpu::O3MvrR : gpu::O3MvrL);
+            }
+        } o3In;
         if (p.part == PartWait) {
+            // O3: only the eye's CPhase3Render color and depth start the MVR part
+            if (p.fwdT && !FwdPairBound(p.eye, n, rtv, dsv)) return;
+            if (p.fwdT) {
+                o3In.eye = p.eye & 1;
+                gpu::SpanBegin(o3In.eye ? gpu::O3InR : gpu::O3InL);
+            }
             const ComPtr<ID3D11Resource> main = MainOf(n, rtv, dsv);
             if (!main || !StartAtFirst(c, main.Get(), n, rtv, dsv)) return;  // an unbind waits on; a refused start runs plain
         }
         if (!t_pass) return;
+        if (p.fwdT && p.binds && !FwdPairBound(p.eye, n, rtv, dsv)) {  // O3: other targets end the MVR part
+            bool any = dsv != nullptr;
+            for (UINT i = 0; i < n && rtv; ++i) any |= rtv[i] != nullptr;
+            if (any) {
+                EndMvr(c, false);
+                return;
+            }
+        }
         ++p.binds;
         p.otherCand = false;  // the views it held are no longer bound
         bool any = dsv != nullptr, outer = dsv && OuterSize(dsv);
@@ -6406,7 +6752,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
 
 // A clear before the first bind of a waiting pass starts the MVR part (its copies get the clear).
 bool StartAtClear(ID3D11DeviceContext* c, ID3D11View* v) {
-    if (g_p.part != PartWait || t_internal || !v || c != Imm()) return false;
+    if (g_p.part != PartWait || g_p.fwdT || t_internal || !v || c != Imm()) return false;
     bool started = false;
     Protect("StartAtClear", [&] {
         ComPtr<ID3D11Resource> main;
@@ -6573,6 +6919,7 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (g_map.on && !t_internal && c == Imm()) {
         ++g_map.draws;
         if (g_map.detail) MapDetail(c);
+        if (g_map.fwd) S1Protect("forward map draw", [&] { MapSegDraw(c); });
         if (g_s1Color && g_s1Frame.load(std::memory_order_relaxed)) {
             S1Protect("draw target", [&] {
                 ID3D11RenderTargetView* rtv = nullptr;
@@ -6590,6 +6937,7 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             });
         }
     }
+    if (g_p.fwdT && g_p.halfBound && !t_internal && c == Imm()) ++g_p.halfDraws;
     if (g_p.part == PartTail && !t_internal && c == Imm()) {
         ++g_p.tailDraws;
         if (g_p.lateBound) ++g_p.lateDraws;
@@ -6947,6 +7295,28 @@ void LogStats(bool totals) {
             (unsigned long long)l.windowUsed[0], (unsigned long long)l.windowUsed[1], er.empty() ? "" : "; not run: ",
             er.c_str(), em.empty() ? "" : "; not read after a run: ", em.c_str());
     }
+    {
+        const FwdTStats& ft = totals ? g_ttot : g_ts;
+        std::string r;
+        for (const Reason& x : ft.reasons) r += (r.empty() ? "" : ", ") + x.text + " " + std::to_string(x.n);
+        auto passMs = [&](int e) { return ft.passes[e] ? ft.ms[e] / (double)ft.passes[e] : 0.0; };
+        const unsigned long long ok = ft.ok[0] + ft.ok[1];
+        const unsigned long long ran = ft.ok[0] + ft.ok[1] + ft.lowRes;  // the passes with an MVR part
+        auto perRan = [&](unsigned long long v) { return ran ? (double)v / (double)ran : 0.0; };
+        if (g_fwdT || ft.passes[0] || ft.passes[1])
+            Log("MVR forward transparent%s (O3, %llu frames, mvr_forward_transparent %d): outer's CForwardRender L %llu "
+                "/ R %llu, focus's transparent objects into its clones L %llu / R %llu, CPU per pass L %.3f / R %.3f ms, "
+                "draws with two views per pass %.1f, per pass ran: targets on the game's arrays %.1f, in focus's slice "
+                "%.1f, copied in %.1f, cleared first %.1f, copied back %.1f; low-resolution objects %llu; focus groups with an empty queue L "
+                "%llu / R %llu, without culling L %llu / R %llu%s%s",
+                totals ? " (session)" : "", (unsigned long long)s.frames, g_fwdT, (unsigned long long)ft.passes[0],
+                (unsigned long long)ft.passes[1], (unsigned long long)ft.ok[0], (unsigned long long)ft.ok[1],
+                passMs(0), passMs(1), ok ? (double)ft.draws / (double)ok : 0.0, perRan(ft.native), perRan(ft.slices),
+                perRan(ft.copyIns), perRan(ft.clearFills), perRan(ft.copiedBack), (unsigned long long)ft.lowRes,
+                (unsigned long long)ft.focusEmptied[0], (unsigned long long)ft.focusEmptied[1],
+                (unsigned long long)ft.cullSkipped[0], (unsigned long long)ft.cullSkipped[1],
+                r.empty() ? "" : "; not from outer: ", r.c_str());
+    }
     if (!totals) {
         g_trkTot.checks += g_trk.checks;
         g_trkTot.misPs += g_trk.misPs;
@@ -6967,6 +7337,7 @@ void LogStats(bool totals) {
         s = Stats{};
         g_fs = FwdStats{};
         g_lts = LtStats{};
+        g_ts = FwdTStats{};
         g_trk = TrackStats{};
     }
 }
@@ -7174,6 +7545,8 @@ TestLiveState TestLiveGet() {
     t.otherDraws = s.otherDraws;
     t.otherTargets = s.otherTargets;
     t.why = s.why;
+    t.transparentPasses = s.transparentPasses;
+    t.transparentOk = s.transparentOk;
     return t;
 }
 

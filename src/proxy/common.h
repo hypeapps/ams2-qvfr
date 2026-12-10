@@ -300,6 +300,9 @@ struct Config {
     // 2 (diagnosis): the pass runs into scratch textures, the early run draws focus's map as before, and every 5 s a
     // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
     int mvrLiveTrackMvr = 1;
+    // Live (O3, docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR
+    // and the focus group records its forward without objects and without culling (mvr_pass.h SetForwardTransparent).
+    int mvrForwardTransparent = 1;
     // O2 step 2 (diagnosis, docs/mvr_optimizations.md): a focus group whose G-buffer and forward come from outer gets
     // an empty draw queue before its CForwardBuildCommandThread (focus loses its transparent objects).
     bool mvrEmptyQueue = false;

@@ -352,6 +352,7 @@ bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
+int g_mvrFwdTCfg = 1;        // Cfg().mvrForwardTransparent last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -609,8 +610,11 @@ TaskSpans SpansOf(uint8_t* task, const ProfTask* prof) {
 // objects: a measurement only). The queue copy clears it the same way (count 0, cursor at begin); the entries stay in
 // memory and the count and the cursor go back at the group's CEndEye, unless the engine refilled the queue by then.
 void EmptyQueueLocked(int group) {
-    if (!g_emptyQueue || group < FocusL || group > FocusR || g_fault.load(std::memory_order_relaxed)) return;
+    if (group < FocusL || group > FocusR || g_fault.load(std::memory_order_relaxed)) return;
     const int eye = group - FocusL;
+    // O3: outer's CForwardRender drew focus's transparent objects into its clones in this frame
+    const bool o3 = !mvrpass::TransparentFromOuterWhy(eye);
+    if (!g_emptyQueue && !o3) return;
     const char* why = mvrpass::FromOuterWhy(eye);
     if (!why && (!g_swap.ctx || g_swap.group != group)) why = "no view swap in the group";
     if (!why && g_eq.ctx) why = "an earlier queue not put back yet";
@@ -641,14 +645,15 @@ void EmptyQueueLocked(int group) {
     g_eq = {ctx, group, count, begin, cursor};
     *(uint32_t*)(ctx + kCtxQueueCount) = 0;
     *(uint64_t*)(ctx + kCtxQueueCursor) = begin;
+    if (o3) mvrpass::TransparentFocus(eye, true, false);
     ++g_st.eqEmptied[eye];
     g_st.eqEntries[eye] += count;
     if (!g_eqLogged) {
         g_eqLogged = true;
-        Log("Quad: %s draw queue emptied before CForwardBuildCommandThread (frame %llu): %u entries of %llu B (O2 step "
-            "2, mvr_empty_queue: focus draws no transparent objects)",
-            kGroupNames[group], (unsigned long long)g_frameNo, count,
-            (unsigned long long)(count ? bytes / count : 0));
+        Log("Quad: %s draw queue emptied before CForwardBuildCommandThread (frame %llu): %u entries of %llu B (%s)",
+            kGroupNames[group], (unsigned long long)g_frameNo, count, (unsigned long long)(count ? bytes / count : 0),
+            o3 ? "O3: outer's CForwardRender drew focus's transparent objects"
+               : "O2 step 2, mvr_empty_queue: focus draws no transparent objects");
     }
 }
 
@@ -1105,6 +1110,12 @@ void BuildProfileLocked() {
     for (int g = 0; g < kGroups; ++g)
         if (ltTwice[g]) g_eyeTasks[g].ltBuild = g_eyeTasks[g].ltRender = nullptr;
     mvrpass::SetLiveTrackVtables(ltRender, ltBuild);
+    // O3: the outer groups' CForwardRender (draws focus's transparent objects as view 1).
+    uintptr_t fwdRender = 0;
+    for (size_t i = 0; i < p->n && !fwdRender; ++i)
+        if (p->entries[i].group <= OuterR && !strcmp(p->entries[i].name, "CForwardRender"))
+            hooks::TryRead(items[i].task, &fwdRender, 8);
+    mvrpass::SetForwardRenderVtable(fwdRender);
     std::vector<uint32_t> idx(p->n);
     for (uint32_t i = 0; i < p->n; ++i) idx[i] = i;
     std::sort(idx.begin(), idx.end(), [&](uint32_t a, uint32_t b) { return items[a].task < items[b].task; });
@@ -1463,6 +1474,11 @@ void CullMissLocked(int group, const char* why) {
 // written. Near and far, the camera (distances and LOD) and the include and exclude flags stay the eye's.
 void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcEye, const uint8_t* focusEye, Run& run) {
     if (!g_cullOn || g_cull.failed || g_cullFault || !focus_cull::Available()) return;
+    // O3: the group's queue goes empty before its forward recording (EmptyQueueLocked), so a culled one is not needed
+    if (!mvrpass::TransparentFromOuterWhy(group - FocusL)) {
+        mvrpass::TransparentFocus(group - FocusL, false, true);
+        return;
+    }
     char why[256] = "";
     if (cam[kCamRotDirty] || cam[kCamPosDirty]) {
         CullMissLocked(group, "camera view matrix not up to date (flags +0x400/+0x401)");
@@ -1840,6 +1856,17 @@ void HandleToolsLocked() {
         Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
             mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
     }
+    if (mvrpass::On() && c.mvrForwardTransparent != g_mvrFwdTCfg) {
+        g_mvrFwdTCfg = c.mvrForwardTransparent;
+        mvrpass::SetForwardTransparent(c.mvrForwardTransparent);
+        Log("Quad: MVR focus's transparent objects from outer's CForwardRender %s (ini)",
+            c.mvrForwardTransparent ? "on" : "off");
+    }
+    // O3: the game's TAA (not DLSS) reads a mask of the objects the forward pass draws, which view 1 does not draw.
+    if (mvrpass::On())
+        mvrpass::SetTransparentDlssWhy(!dlaa::DlssNow()    ? "DLSS does not stand in for the game's TAA"
+                                       : dlaa::CockpitTaa() ? "the game's TAA in the cockpit (cockpit_taa)"
+                                                            : nullptr);
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrLiveTrackSkipKey, g_mvrLiveTrackKeyDown)) {
         mvrpass::SetLiveTrackSkip(!mvrpass::GetLiveTrackSkip());
         Log("Quad: MVR focus skips its own live track map %s (hotkey)", mvrpass::GetLiveTrackSkip() ? "on" : "off");
@@ -3224,6 +3251,7 @@ void Install() {
             g_mvrLiveTrackCfg = Cfg().mvrLiveTrackSkip;
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
             g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
+            g_mvrFwdTCfg = Cfg().mvrForwardTransparent;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
         else if (Cfg().mvrGbuffer)
@@ -3598,6 +3626,14 @@ const Switch kSwitches[] = {
     {"mvr_native_targets", true, 0, 1, [] { return (int)mvrpass::GetNativeTargets(); },
      [](int v) { mvrpass::SetNativeTargets(v != 0); }},
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
+    {"mvr_forward_transparent", true, 0, 1, [] { return mvrpass::GetForwardTransparent(); },
+     [](int v) { mvrpass::SetForwardTransparent(v); }},
+    // 1: a task map with PS resources (and CForwardRender's binds, MVR forward map) in the next frame, once.
+    {"mvr_map", true, 0, 1, [] { return 0; }, [](int v) {
+         if (!v) return;
+         g_mapNext = true;
+         Log("Quad: MVR task map with PS resources in the next frame (switch)");
+     }},
     {"mvr_velocity_record_skip", true, 0, 1, [] { return (int)g_vrOn; }, [](int v) {
          g_vrOn = v != 0;
          if (g_vrOn) g_vrStopped = false;
