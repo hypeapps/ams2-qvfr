@@ -4761,6 +4761,22 @@ struct TaskMap {
     void* postDsv = nullptr;  // the depth target of the first of them (only compared)
     bool postDsvMixed = false;
     std::string sizesBegin;
+    // O3: a mapped CForwardRender (detail) is listed per target bind: what its draws would need to draw view 1.
+    struct Seg {
+        unsigned first = 0;     // the task's draw count at the bind
+        std::string targets;    // rt/ds: size, format, samples, id
+        void* res[9] = {};      // the bound originals (only compared): rt 0..7, ds
+        unsigned draws = 0;
+        unsigned ps[4] = {};    // mvrps::Kind: unknown, patched, not needed, original
+        unsigned vsPlain = 0;   // VS without the MVR patch (one view only)
+        unsigned selfReads = 0; // a PS shader resource is a bound target
+        unsigned screenOther = 0;  // draws with a target-size PS texture outside the patch's slots
+        std::string tex;        // distinct target-size (or half) PS textures: slot, size, format, id, "!" = not patched
+        unsigned ntex = 0;
+    };
+    bool fwd = false;
+    std::vector<Seg> segs;
+    bool segMore = false;
 };
 TaskMap g_map;
 
@@ -4877,11 +4893,102 @@ void MapNote(ID3D11View* v, const char* kind) {
     g_map.targets += b;
 }
 
+// O3: a new segment of a mapped CForwardRender at each target bind.
+void MapSegBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    if (g_map.segs.size() >= 64) {
+        g_map.segMore = true;
+        return;
+    }
+    TaskMap::Seg s;
+    s.first = g_map.draws;
+    auto note = [&](ID3D11View* v, const char* kind, int k) {
+        if (!v) return;
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        s.res[k] = clones::Original(r.Get());
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
+        char b[96];
+        if (ok)
+            snprintf(b, sizeof(b), "%s%s%d %ux%u f%d x%u%s %s", s.targets.empty() ? "" : " ", kind, k == 8 ? 0 : k,
+                     d.Width, d.Height, (int)d.Format, d.SampleDesc.Count, d.ArraySize > 1 ? " array" : "",
+                     ResId(s.res[k]).c_str());
+        else
+            snprintf(b, sizeof(b), "%s%s%d (not 2D)", s.targets.empty() ? "" : " ", kind, k == 8 ? 0 : k);
+        s.targets += b;
+    };
+    for (UINT i = 0; i < n && i < 8 && rtv; ++i) note(rtv[i], "rt", (int)i);
+    note(dsv, "ds", 8);
+    if (s.targets.empty()) s.targets = "none";
+    g_map.segs.push_back(std::move(s));
+}
+
+// O3: a draw of a mapped CForwardRender: the PS kind, the VS patch, self-reads and the target-size PS textures.
+void MapSegDraw(ID3D11DeviceContext* c) {
+    if (g_map.segs.empty()) MapSegBind(0, nullptr, nullptr);
+    TaskMap::Seg& s = g_map.segs.back();
+    ++s.draws;
+    const mvrps::Info info = mvrps::InfoOf(GetPs(c));
+    ++s.ps[std::min(3, (int)info.kind)];
+    ID3D11VertexShader* vs = nullptr;
+    c->VSGetShader(&vs, nullptr, nullptr);
+    if (vs) {
+        if (!mvrvs::IsPatched(vs)) ++s.vsPlain;
+        vs->Release();
+    } else {
+        ++s.vsPlain;
+    }
+    UINT tw = 0, th = 0;
+    for (void* r : s.res) {
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = r ? DescOf((ID3D11Resource*)r, &ok) : D3D11_TEXTURE2D_DESC{};
+        if (ok) {
+            tw = d.Width;
+            th = d.Height;
+            break;
+        }
+    }
+    constexpr UINT kSrvs = 32;
+    ID3D11ShaderResourceView* srv[kSrvs] = {};
+    c->PSGetShaderResources(0, kSrvs, srv);
+    bool self = false, other = false;
+    for (UINT i = 0; i < kSrvs; ++i) {
+        if (!srv[i]) continue;
+        ComPtr<ID3D11Resource> r;
+        srv[i]->GetResource(&r);
+        srv[i]->Release();
+        void* o = clones::Original(r.Get());
+        for (void* t : s.res)
+            if (t && t == o) self = true;
+        bool ok = false;
+        const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
+        if (!ok || !tw) continue;
+        const bool full = d.Width == tw && d.Height == th;
+        const bool half = d.Width == (tw + 1) / 2 && d.Height == (th + 1) / 2;
+        if (!full && !half) continue;
+        bool patched = false;
+        for (unsigned k = 0; k < mvrps::kTextures; ++k)
+            if (info.slot[k] == i) patched = true;
+        if (!patched) other = true;
+        char b[80];
+        snprintf(b, sizeof(b), "t%u %ux%u f%d %s%s", i, d.Width, d.Height, (int)d.Format, ResId(o).c_str(),
+                 patched ? "" : "!");
+        if (s.tex.find(b) != std::string::npos) continue;
+        if (s.ntex >= 12) continue;
+        ++s.ntex;
+        s.tex += s.tex.empty() ? "" : ", ";
+        s.tex += b;
+    }
+    if (self) ++s.selfReads;
+    if (other) ++s.screenOther;
+}
+
 void MapBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     if (!g_map.on || t_internal || c != Imm()) return;
     ++g_map.binds;
     for (UINT i = 0; i < n && rtv; ++i) MapNote(rtv[i], "rt");
     MapNote(dsv, "ds");
+    if (g_map.fwd) S1Protect("forward map bind", [&] { MapSegBind(n, rtv, dsv); });
 }
 
 // ---------------------------------------------------------------- D3D11 hooks
@@ -5671,6 +5778,7 @@ void TaskMapBegin(const char* group, const char* name, bool detail) {
     snprintf(g_map.group, sizeof(g_map.group), "%s", group ? group : "?");
     snprintf(g_map.name, sizeof(g_map.name), "%s", name ? name : "?");
     g_map.tid = GetCurrentThreadId();
+    g_map.fwd = detail && !strcmp(g_map.name, "CForwardRender");
     if (g_s1Frame.load(std::memory_order_relaxed))
         S1Protect("task begin", [&] { g_map.sizesBegin = EngineSizesText(); });
 }
@@ -5732,6 +5840,16 @@ void TaskMapEnd() {
     Log("MVR task map (frame %llu): %s %s: draws %u, binds %u, clears %u; targets: %s%s%s", (unsigned long long)g_frame,
         g_map.group, g_map.name, g_map.draws, g_map.binds, g_map.clears,
         g_map.targets.empty() ? "none" : g_map.targets.c_str(), g_map.more ? ", more" : "", det.c_str());
+    for (size_t i = 0; i < g_map.segs.size(); ++i) {
+        const TaskMap::Seg& s = g_map.segs[i];
+        if (!s.draws) continue;
+        Log("MVR forward map (frame %llu): %s %s bind %zu at draw %u: %s; draws %u: PS patched %u, not needed %u, "
+            "original %u, unknown %u; VS without the patch %u; self-reads %u; target-size PS textures outside the patch "
+            "%u (%s)",
+            (unsigned long long)g_frame, g_map.group, g_map.name, i, s.first, s.targets.c_str(), s.draws, s.ps[1],
+            s.ps[2], s.ps[3], s.ps[0], s.vsPlain, s.selfReads, s.screenOther, s.tex.empty() ? "none" : s.tex.c_str());
+    }
+    if (g_map.segMore) Log("MVR forward map: %s %s: more than 64 binds", g_map.group, g_map.name);
 }
 
 // Forward test (B9c): outer L's CPhase3Render starts the MVR pass, focus L's is noted for the comparison after it.
@@ -6573,6 +6691,7 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (g_map.on && !t_internal && c == Imm()) {
         ++g_map.draws;
         if (g_map.detail) MapDetail(c);
+        if (g_map.fwd) S1Protect("forward map draw", [&] { MapSegDraw(c); });
         if (g_s1Color && g_s1Frame.load(std::memory_order_relaxed)) {
             S1Protect("draw target", [&] {
                 ID3D11RenderTargetView* rtv = nullptr;

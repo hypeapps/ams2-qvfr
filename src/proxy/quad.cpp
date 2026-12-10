@@ -3598,6 +3598,12 @@ const Switch kSwitches[] = {
     {"mvr_native_targets", true, 0, 1, [] { return (int)mvrpass::GetNativeTargets(); },
      [](int v) { mvrpass::SetNativeTargets(v != 0); }},
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
+    // 1: a task map with PS resources (and CForwardRender's binds, MVR forward map) in the next frame, once.
+    {"mvr_map", true, 0, 1, [] { return 0; }, [](int v) {
+         if (!v) return;
+         g_mapNext = true;
+         Log("Quad: MVR task map with PS resources in the next frame (switch)");
+     }},
     {"mvr_velocity_record_skip", true, 0, 1, [] { return (int)g_vrOn; }, [](int v) {
          g_vrOn = v != 0;
          if (g_vrOn) g_vrStopped = false;
