@@ -290,6 +290,23 @@ bool GetLiveTrackEarly();
 // Why focus eye `eye` (0 L, 1 R) draws its own G-buffer, SSAO, lights or forward in this frame; null when all of them
 // come from outer's passes (decided once the group's CPhase1Render ran or was skipped). Not in a shot or task map frame.
 const char* FromOuterWhy(int eye);
+// O3 (docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR. Its MVR
+// part runs from the task's first bind of the eye's CPhase3Render color and depth (the live forward pass's, B9d) to the
+// next bind of other targets, and slice 1 goes into focus's clones at the task's end; the velocity pass, the TAA resolve
+// and the low-resolution targets draw as the game's. The focus group then records its forward with an empty draw queue
+// and without focus culling (quad). It needs the live forward pass of the eye in the same frame and DLSS in place of
+// the game's TAA (the game's TAA reads a mask of the objects that view 1 does not draw). [debug]
+// mvr_forward_transparent (live): 0 off, 1 on.
+void SetForwardRenderVtable(uintptr_t vt);  // quad: CForwardRender's, by class name
+void SetForwardTransparent(int mode);
+int GetForwardTransparent();
+// quad, every frame start: why DLSS does not stand in for the game's TAA now (null: it does).
+void SetTransparentDlssWhy(const char* why);
+// Focus group (quad): null when outer's CForwardRender put the eye's transparent objects into focus's clones in this
+// frame, else why not.
+const char* TransparentFromOuterWhy(int eye);
+// quad: the focus group's queue was emptied, or its culling skipped, for O3 (counted in the stats line).
+void TransparentFocus(int eye, bool emptied, bool cullSkipped);
 void SetTaskMapFrame(bool on);  // quad: a task map frame (mvr_map_key) lists every task, the map's too
 void EyeGroupEnd();             // quad: an eye group's CEndEye, before the engine's
 // A focus group's CBeginEye, after its clones went in (the eye of the velocity pass's depth, above).
@@ -411,6 +428,7 @@ struct TestLiveState {
     // The last live pass: draws into targets of another size with two views, those targets put into focus's clones.
     unsigned otherDraws = 0, otherTargets = 0;
     std::string why;  // the latest live pass's failure
+    unsigned transparentPasses = 0, transparentOk = 0;  // O3: outer's CForwardRender passes, those into focus's clones
 };
 TestLiveState TestLiveGet();
 // mvr_forward_other and mvr_gbuffer_with_forward as the ini would set them.

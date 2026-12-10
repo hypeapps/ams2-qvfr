@@ -55,6 +55,9 @@ void SetJitterSwitch(int mode);
 // DLSS replaces the game's TAA in this frame (setting, hotkey, no failure); its evaluation stores outer's motion
 // vectors for focus (mvr_motion.h StoreOuter), so without it focus's velocity pass gets none from outer.
 bool DlssNow();
+// The game's TAA resolves the cockpit in this frame (cockpit_taa without the displays pass or DLSS SR): it reads the TAA
+// mask the forward pass draws per object.
+bool CockpitTaa();
 void LogStats(bool totals);
 std::string Describe();  // one line for summary.txt
 void Shutdown();         // VR_Shutdown: DLSS features and NGX released
