@@ -879,6 +879,7 @@ ID3D11Resource* g_fwdPair[2][2] = {};
 uint64_t g_fwdPairFrame[2] = {};
 struct FwdTStats {
     unsigned long long passes[2] = {}, ok[2] = {}, draws = 0, lowRes = 0, focusEmptied[2] = {}, cullSkipped[2] = {};
+    unsigned long long native = 0, slices = 0, copyIns = 0, clearFills = 0, copiedBack = 0;  // the passes that ran
     double ms[2] = {};
     std::vector<Reason> reasons;
 };
@@ -2868,9 +2869,11 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
             if (v) v->Release();
         if (ds) ds->Release();
     }
-    // GPU spans (gpu.h) of the G-buffer pass only; the forward pass's parts are B9d's.
-    const bool spans = !p.forward && p.eye >= 0 && p.eye <= 1;
-    if (spans) gpu::SpanBegin(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    // GPU spans (gpu.h) of the G-buffer pass and O3; the forward pass's parts are B9d's.
+    const bool spans = (!p.forward || p.fwdT) && p.eye >= 0 && p.eye <= 1;
+    const gpu::Span backSpan = p.fwdT ? (p.eye ? gpu::O3BackR : gpu::O3BackL) : (p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    if (spans && p.fwdT) gpu::SpanEnd(p.eye ? gpu::O3MvrR : gpu::O3MvrL);
+    if (spans) gpu::SpanBegin(backSpan);
     {
         Internal in;
         clones::RawScope raw;  // outer's group: the engine's array (B20 K5b) would be read as outer's clone
@@ -2918,7 +2921,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
             st->nativeT[p.forward] += p.nativeUsed;
             st->copiedT[p.forward] += p.copiedBack;
         }
-    if (spans) gpu::SpanEnd(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
+    if (spans) gpu::SpanEnd(backSpan);
     p.part = PartTail;
     if (p.mapFailures) PassFailed(p, "a target could not be mapped to a copy");
     if (p.viewsFailures) PassFailed(p, "SetMultiViewMode failed");
@@ -3744,7 +3747,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         cs.push_back({&oc, v});
     }
     clones::RawScope raw;  // outer's group: the bind fix would put the originals in place of focus's clones
-    const gpu::Span span = p.eye ? gpu::FwdOutR : gpu::FwdOutL;
+    const gpu::Span span = p.fwdT ? (p.eye ? gpu::O3OutR : gpu::O3OutL) : (p.eye ? gpu::FwdOutR : gpu::FwdOutL);
     gpu::SpanBegin(span);
     for (const Target& t : ts) {
         if (t.dsv && t.other) {  // as drawn (the velocity pass reads the pass's own depth)
@@ -3926,6 +3929,11 @@ void TransparentEnd(ID3D11DeviceContext* c) {
         st->ms[e] += ms;
         st->draws += p.draws;
         if (!p.failed) ++st->ok[e];
+        st->native += p.nativeUsed;
+        st->slices += p.sliceTargets;
+        st->copyIns += p.copyIns;
+        st->clearFills += p.clearFills;
+        st->copiedBack += p.copiedBack;
     }
     ++g_testLive.transparentPasses;
     if (!p.failed) {
@@ -6618,9 +6626,22 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             if (!p.fwdT) NoteTail(n, rtv, dsv);  // O3: the rest of CForwardRender draws as the game's
             return;
         }
+        // O3's GPU spans: the first bind's copies, then the MVR draws up to EndMvr.
+        struct O3InSpan {
+            int eye = -1;
+            ~O3InSpan() {
+                if (eye < 0) return;
+                gpu::SpanEnd(eye ? gpu::O3InR : gpu::O3InL);
+                if (g_p.fwdT && g_p.part == PartMvr) gpu::SpanBegin(eye ? gpu::O3MvrR : gpu::O3MvrL);
+            }
+        } o3In;
         if (p.part == PartWait) {
             // O3: only the eye's CPhase3Render color and depth start the MVR part
             if (p.fwdT && !FwdPairBound(p.eye, n, rtv, dsv)) return;
+            if (p.fwdT) {
+                o3In.eye = p.eye & 1;
+                gpu::SpanBegin(o3In.eye ? gpu::O3InR : gpu::O3InL);
+            }
             const ComPtr<ID3D11Resource> main = MainOf(n, rtv, dsv);
             if (!main || !StartAtFirst(c, main.Get(), n, rtv, dsv)) return;  // an unbind waits on; a refused start runs plain
         }
@@ -7280,14 +7301,18 @@ void LogStats(bool totals) {
         for (const Reason& x : ft.reasons) r += (r.empty() ? "" : ", ") + x.text + " " + std::to_string(x.n);
         auto passMs = [&](int e) { return ft.passes[e] ? ft.ms[e] / (double)ft.passes[e] : 0.0; };
         const unsigned long long ok = ft.ok[0] + ft.ok[1];
+        const unsigned long long ran = ft.ok[0] + ft.ok[1] + ft.lowRes;  // the passes with an MVR part
+        auto perRan = [&](unsigned long long v) { return ran ? (double)v / (double)ran : 0.0; };
         if (g_fwdT || ft.passes[0] || ft.passes[1])
             Log("MVR forward transparent%s (O3, %llu frames, mvr_forward_transparent %d): outer's CForwardRender L %llu "
                 "/ R %llu, focus's transparent objects into its clones L %llu / R %llu, CPU per pass L %.3f / R %.3f ms, "
-                "draws with two views per pass %.1f, low-resolution objects %llu; focus groups with an empty queue L "
+                "draws with two views per pass %.1f, per pass ran: targets on the game's arrays %.1f, in focus's slice "
+                "%.1f, copied in %.1f, cleared first %.1f, copied back %.1f; low-resolution objects %llu; focus groups with an empty queue L "
                 "%llu / R %llu, without culling L %llu / R %llu%s%s",
                 totals ? " (session)" : "", (unsigned long long)s.frames, g_fwdT, (unsigned long long)ft.passes[0],
                 (unsigned long long)ft.passes[1], (unsigned long long)ft.ok[0], (unsigned long long)ft.ok[1],
-                passMs(0), passMs(1), ok ? (double)ft.draws / (double)ok : 0.0, (unsigned long long)ft.lowRes,
+                passMs(0), passMs(1), ok ? (double)ft.draws / (double)ok : 0.0, perRan(ft.native), perRan(ft.slices),
+                perRan(ft.copyIns), perRan(ft.clearFills), perRan(ft.copiedBack), (unsigned long long)ft.lowRes,
                 (unsigned long long)ft.focusEmptied[0], (unsigned long long)ft.focusEmptied[1],
                 (unsigned long long)ft.cullSkipped[0], (unsigned long long)ft.cullSkipped[1],
                 r.empty() ? "" : "; not from outer: ", r.c_str());

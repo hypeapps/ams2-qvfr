@@ -48,6 +48,9 @@ enum Span {
     DlssMvOuterL, DlssMvOuterR, DlssMvFocusL, DlssMvFocusR,          // mvr_motion: outer's stored, focus's made
     DlssDispOuterL, DlssDispOuterR, DlssDispFocusL, DlssDispFocusR,  // the displays pass
     CarryOuterL, CarryOuterR, CarryFocusL, CarryFocusR,              // DLSS SR: the textures carried to the view's size
+    // O3, outer's CForwardRender (mvr_pass): the targets into the copies at its first bind, the MVR draws, slice 0 back
+    // into the game's targets, slice 1 into focus's clones.
+    O3InL, O3InR, O3MvrL, O3MvrR, O3BackL, O3BackR, O3OutL, O3OutR,
     kSpans
 };
 const char* SpanName(int s);  // "p1 outer L", ...
