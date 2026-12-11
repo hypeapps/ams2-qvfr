@@ -3636,6 +3636,7 @@ const Switch kSwitches[] = {
      [](int v) { clones::SetMapCache(v != 0); }},
     {"clones_lt_full", false, 0, 1, [] { return (int)clones::GetLiveTrackFull(); },
      [](int v) { clones::SetLiveTrackFull(v != 0); }},
+    {"ms_dims", false, 0, 1, [] { return (int)clones::GetMsDims(); }, [](int v) { clones::SetMsDims(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},

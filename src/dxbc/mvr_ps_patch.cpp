@@ -19,6 +19,7 @@ enum : uint32_t {
     kOpLd = 0x2D,
     kOpLdMs = 0x2E,
     kOpMad = 0x32,
+    kOpMin = 0x33,
     kOpCustomData = 0x35,
     kOpMov = 0x36,
     kOpMovc = 0x37,
@@ -27,6 +28,8 @@ enum : uint32_t {
     kOpSample = 0x45,
     kOpSampleD = 0x49,
     kOpSampleB = 0x4A,
+    kOpUmin = 0x54,
+    kOpUtof = 0x56,
     kOpDclResource = 0x58,
     kOpDclConstantBuffer = 0x59,
     kOpDclInputPs = 0x62,
@@ -658,6 +661,136 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
     shex->data.resize(res.size() * 4);
     memcpy(shex->data.data(), res.data(), shex->data.size());
     *isgn = WriteSignature(isgn->fourcc, sig);
+    out = Build(chunks);
+    if (info) *info = inf;
+    return R::Patched;
+}
+
+MvrPsPatchResult PatchPsMsDims(const void* code, size_t size, uint32_t cbSlot, std::vector<uint8_t>& out,
+                               MsDimsPatchInfo* info, std::string* err) {
+    using R = MvrPsPatchResult;
+    auto refuse = [&](const std::string& msg) {
+        SetErr(err, msg);
+        return R::Refused;
+    };
+    if (cbSlot > 13) return refuse("cbSlot must be 0..13");
+    std::vector<Chunk> chunks;
+    if (!Parse(code, size, chunks, err)) return R::Refused;
+    Chunk* shex = Find(chunks, FourCC('S', 'H', 'E', 'X'));
+    if (!shex) shex = Find(chunks, FourCC('S', 'H', 'D', 'R'));
+    if (!shex) return refuse("no SHEX/SHDR chunk");
+    if (shex->data.size() % 4 || shex->data.size() < 8) return refuse("bad program chunk size");
+    std::vector<uint32_t> in(shex->data.size() / 4);
+    memcpy(in.data(), shex->data.data(), shex->data.size());
+    if ((in[0] >> 16) != kPixelShader) return refuse("not a pixel shader");
+    if (((in[0] >> 4) & 0xF) == 5 && (in[0] & 0xF) >= 1) return refuse("shader model 5.1 is not supported");
+    if (in[1] != in.size()) return refuse("program length does not match the chunk");
+
+    // Pass 1: declarations (the multisampled textures, the constant buffers, the temps).
+    constexpr uint32_t kDimTexture2DMS = 4, kDimTexture2DMSArray = 9;
+    std::vector<uint32_t> msRegs;
+    size_t lastCb = 0, globalFlagsEnd = 2, firstInstr = 0;
+    uint32_t temps = 0;
+    bool haveTemps = false;
+    for (size_t pc = 2; pc < in.size();) {
+        const uint32_t op = Opcode(in[pc]);
+        const uint32_t len = InstrLength(&in[pc], in.size() - pc);
+        if (len == 0 || pc + len > in.size()) return refuse("bad instruction length");
+        if (!IsDeclaration(op) && op != kOpCustomData) {
+            firstInstr = pc;
+            break;
+        }
+        if (op == kOpDclConstantBuffer) {
+            if (len < 4) return refuse("bad constant buffer declaration");
+            if (in[pc + 2] == cbSlot) return refuse(kSlotUsed);
+            lastCb = pc + len;
+        } else if (op == kOpDclResource) {
+            const uint32_t dim = (in[pc] >> 11) & 0x1F;
+            if ((dim == kDimTexture2DMS || dim == kDimTexture2DMSArray) && len >= 3 && ((in[pc + 1] >> 20) & 3) == 1)
+                msRegs.push_back(in[pc + 2]);
+        } else if (op == kOpDclTemps) {
+            haveTemps = true;
+            temps = in[pc + 1];
+        } else if (op == kOpDclGlobalFlags) {
+            globalFlagsEnd = pc + len;
+        }
+        pc += len;
+    }
+    if (!firstInstr) return refuse("no instructions");
+    if (msRegs.empty()) return R::NotNeeded;
+    auto isMs = [&](uint32_t reg) { return std::find(msRegs.begin(), msRegs.end(), reg) != msRegs.end(); };
+
+    // The clamp of one resinfo (its operands), or an empty list: it stays as it is.
+    MsDimsPatchInfo inf;
+    const uint32_t tG = temps;
+    constexpr uint32_t kRetFloat = 0, kRetUint = 2;
+    auto clampFor = [&](const std::vector<uint32_t>& ins, const std::vector<Operand>& ops) {
+        std::vector<uint32_t> c;
+        if (ops.size() != 3) return c;
+        const Operand &d = ops[0], &r = ops[2];
+        const uint32_t ret = (ins[0] >> 11) & 3;
+        const bool maskMode = (d.token & 3) == 2 && ((d.token >> 2) & 3) == 0;
+        const bool swzMode = (r.token & 3) == 2 && ((r.token >> 2) & 3) == 1;
+        if ((ret != kRetFloat && ret != kRetUint) || d.type != kOperandTemp || !d.immIndex || !maskMode || !swzMode ||
+            (d.token >> 31) != 0)
+            return c;
+        const uint32_t mask = (d.token >> 4) & 0xF, swz = (r.token >> 4) & 0xFF;
+        uint32_t cmask = 0, from = 0;  // the components that get the width (x) or height (y), from tG.y or tG.z
+        for (uint32_t k = 0; k < 4; ++k) {
+            const uint32_t sel = (swz >> (2 * k)) & 3;
+            if (!(mask & (1u << k)) || sel > 1) continue;
+            cmask |= 1u << k;
+            from |= (sel + 1) << (2 * k);
+        }
+        if (!cmask) return c;
+        // ieq tG.x, cb[slot][0].z, l(magic); movc tG.yz, tG.xxxx, cb[slot][0].xxyx, l(-1, -1, -1, -1)
+        const uint32_t cbZ = 2u | (2u << 2) | (2u << 4) | (kOperandConstantBuffer << 12) | (2u << 20);
+        const uint32_t cbXxyx = 2u | (1u << 2) | (Swz(0, 0, 1, 0) << 4) | (kOperandConstantBuffer << 12) | (2u << 20);
+        c = {kOpIeq | (8u << 24), Dst(kOperandTemp, 0x1), tG, cbZ, cbSlot, 0, kSrcImm1, kMsDimsMagic,
+             kOpMovc | (13u << 24), Dst(kOperandTemp, 0x6), tG, Src(kOperandTemp, Swz(0, 0, 0, 0)), tG, cbXxyx, cbSlot, 0,
+             kSrcImm4, ~0u, ~0u, ~0u, ~0u};
+        // The float return type: utof tG.yz, tG.xyzx (no clamp: 4294967296.0)
+        if (ret == kRetFloat) c.insert(c.end(), {kOpUtof | (5u << 24), Dst(kOperandTemp, 0x6), tG, Src(kOperandTemp, kXyzw), tG});
+        // umin (min) d.<cmask>, d.xyzw, tG.<from>
+        c.insert(c.end(), {(ret == kRetUint ? kOpUmin : kOpMin) | (7u << 24), Dst(kOperandTemp, cmask), d.index,
+                           Src(kOperandTemp, kXyzw), d.index, Src(kOperandTemp, from), tG});
+        return c;
+    };
+
+    // Pass 2: copy with the clamps after each resinfo of a multisampled texture.
+    std::vector<uint32_t> res(in.begin(), in.begin() + 2);
+    const size_t cbInsert = lastCb ? lastCb : globalFlagsEnd;
+    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, cbSlot, 1};
+    std::vector<Operand> ops;
+    for (size_t pc = 2; pc < in.size();) {
+        if (pc == cbInsert) res.insert(res.end(), cbDecl, cbDecl + 4);
+        if (pc == firstInstr && !haveTemps) res.insert(res.end(), {kOpDclTemps | (2u << 24), 1});
+        const uint32_t op = Opcode(in[pc]);
+        const uint32_t len = InstrLength(&in[pc], in.size() - pc);
+        if (len == 0 || pc + len > in.size()) return refuse("bad instruction length");
+        std::vector<uint32_t> ins(in.begin() + pc, in.begin() + pc + len);
+        pc += len;
+        if (op == kOpDclTemps) ++ins[1];
+        res.insert(res.end(), ins.begin(), ins.end());
+        if (op != kOpResinfo) continue;
+        OperandParser p;
+        if (!ParseInstruction(ins, ops, p)) return refuse("cannot parse a resinfo");
+        if (ops.size() != 3 || ops[2].type != kOperandResource || !ops[2].immIndex || !isMs(ops[2].index)) continue;
+        const std::vector<uint32_t> c = clampFor(ins, ops);
+        if (c.empty()) {
+            ++inf.skipped;
+            continue;
+        }
+        res.insert(res.end(), c.begin(), c.end());
+        ++inf.clamped;
+    }
+    if (!inf.clamped) {
+        if (info) *info = inf;
+        return R::NotNeeded;
+    }
+    res[1] = static_cast<uint32_t>(res.size());
+    shex->data.resize(res.size() * 4);
+    memcpy(shex->data.data(), res.data(), shex->data.size());
     out = Build(chunks);
     if (info) *info = inf;
     return R::Patched;

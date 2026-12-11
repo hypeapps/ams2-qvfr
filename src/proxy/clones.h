@@ -2,7 +2,7 @@
 //
 // The game renders at the larger of the outer and focus sizes per axis. A set of views (outer or focus) whose own size
 // differs from it renders into clones in its own size. Hooks on the engine's texture and render target factory list
-// every texture and render target in the game's render size or its 1/2, 1/4, 1/8; the destructor hooks drop them. In
+// every texture and render target in the game's render size or its 1/2 ... 1/32; the destructor hooks drop them. In
 // the first eye groups of a list (learning) the D3D11 hooks note which of them outer and focus write: a set gets clones
 // of the targets it writes. Outer keeps a target focus reads but does not write (focus needs outer's data).
 // Issue #10: a learning group counts only when its kind writes a listed texture in the game's size (the groups of
@@ -184,6 +184,16 @@ bool IsReady(bool outerIn = false);
 // For a shot: up to `max` clones of `set` (not referenced; valid until the next frame start) with a label each
 // ("<set>_NN_<w>x<h>_f<format>_<role>", NN as in the list order of the log). Returns the count.
 int ListForShot(Set set, ID3D11Resource** out, char (*labels)[64], int max);
+
+// While an outer group runs with an array whose slice 0 is outer's clone (the multisampled forward targets in the
+// corner layout), PS constant buffer mvrps::kMsDimsSlot holds outer's size with dxbc::kMsDimsMagic, so
+// the pixel shaders with the size clamp (dxbc::PatchPsMsDims: the bloom and luminance passes that turn a UV into texels
+// by the texture's size) read outer's corner, not the whole array. From the PSSetConstantBuffers(1) hooks, after the
+// game's call: a bind over the slot during such a group puts the buffer back. Render thread.
+void OnPsConstantBuffers(ID3D11DeviceContext* c, UINT start, UINT num);
+// Live switch (quad "ms_dims"): off leaves the slot unbound, so the clamped shaders read as the original.
+void SetMsDims(bool on);
+bool GetMsDims();
 
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line, with the session totals at the end
