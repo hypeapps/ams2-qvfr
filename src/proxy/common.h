@@ -152,6 +152,9 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
+    // The render thread's frame outside the eye groups by phase, engine task, OpenVR call and proxy part, a few log
+    // lines with the stats (frame_prof.h).
+    bool frameProfile = false;
     // O1: binds whose views all map to themselves skip the clones' lock, 0..3 (clones.h SetMapCache).
     int clonesMapCache = 2;
     // With the hook profile off: detours skip its thread state, shader memos hash addresses (hook_prof.h SetFast).

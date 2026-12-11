@@ -14,6 +14,7 @@
 #include "sr.h"
 #include "experiment.h"
 #include "frame.h"
+#include "frame_prof.h"
 #include "gpu.h"
 #include "fps_hud.h"
 #include "toast.h"
@@ -48,6 +49,17 @@ const IfaceInfo kIfaces[vr::gen::kIfaceCount] = {
     {vr::gen::kCompositorVersion, vr::gen::kCompositorMethodNames, vr::gen::kCompositorMethodCount},
     {vr::gen::kOverlayVersion, vr::gen::kOverlayMethodNames, vr::gen::kOverlayMethodCount},
 };
+
+// Frame profile bucket names: interface without its version, then the method.
+const char* VrName(int iface, int method) {
+    thread_local char buf[96];
+    if (iface < 0 || iface >= vr::gen::kIfaceCount || method < 0 || method >= kIfaces[iface].count) return nullptr;
+    std::string v = kIfaces[iface].version;
+    v = v.substr(0, v.rfind('_'));
+    snprintf(buf, sizeof(buf), "%s::%s", v.c_str(), kIfaces[iface].names[method]);
+    return buf;
+}
+const bool g_vrNamerSet = (frameprof::SetVrNamer(&VrName), true);
 
 }  // namespace
 
@@ -86,6 +98,7 @@ void LogCallStats(bool totals) {
     callers::LogStats(totals);
     probe::LogStats(totals);
     quad::LogStats(totals);
+    if (!totals) frameprof::LogStats();
     dlaa::LogStats(totals);
     samplers::LogStats(totals);
 }
@@ -227,16 +240,22 @@ public:
                                         uint32_t nGame) override {
         static callers::Site site{"IVRCompositor::WaitGetPoses"};
         callers::Note(site);
-        frame::OnWaitGetPosesBegin();
-        probe::OnFrameStart();
-        // DLAA's hotkey first: quad's frame start puts the DLSS SR scene sets in only for a frame in which DLSS runs
-        // (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).
-        dlaa::OnFrameStart();
-        quad::OnFrameStart();
-        sr::OnFrameStart(dlaa::SrWanted());
+        frameprof::WgpEnter();
+        {
+            frameprof::PartScope fp(frameprof::Part::WgpBefore);
+            frame::OnWaitGetPosesBegin();
+            probe::OnFrameStart();
+            // DLAA's hotkey first: quad's frame start puts the DLSS SR scene sets in only for a frame in which DLSS
+            // runs (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).
+            dlaa::OnFrameStart();
+            quad::OnFrameStart();
+            sr::OnFrameStart(dlaa::SrWanted());
+        }
         double t0 = NowMs();
         vr::EVRCompositorError err = CompositorWrapBase::WaitGetPoses(render, nRender, game, nGame);
         double t1 = NowMs();
+        frameprof::WgpReturned();
+        frameprof::PartScope fp(frameprof::Part::WgpAfter);
         Guarded("WaitGetPoses (log)", [&] {
             LogValue(wgp_, "IVRCompositor::WaitGetPoses(render %u, game %u), thread %lu", nRender, nGame,
                      GetCurrentThreadId());
@@ -258,25 +277,43 @@ public:
                                   vr::EVRSubmitFlags flags) override {
         static callers::Site site{"IVRCompositor::Submit"};
         callers::Note(site);
-        // Focus experiment: the compositor gets the game image placed into a full-FOV texture.
+        frameprof::SubmitEnter((int)eye);
         vr::Texture_t padded{};
-        const vr::Texture_t* out = experiment::PrepareSubmit(eye, tex, bounds, padded);
-        // The game's device, checked at every Submit (guards itself, also after a diagnostics fault).
-        if (tex && tex->eType == vr::API_DirectX) gpu::OnSubmitTexture(tex->handle);
-        probe::OnSubmitBegin(eye, tex);
-        quad::OnSubmitBegin(eye, tex);
-        if (tex && tex->eType == vr::API_DirectX) sr::OnSubmit((int)eye, tex->handle);  // DLSS SR shot
+        const vr::Texture_t* out = nullptr;
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitPre);
+            // Focus experiment: the compositor gets the game image placed into a full-FOV texture.
+            out = experiment::PrepareSubmit(eye, tex, bounds, padded);
+            // The game's device, checked at every Submit (guards itself, also after a diagnostics fault).
+            if (tex && tex->eType == vr::API_DirectX) gpu::OnSubmitTexture(tex->handle);
+            probe::OnSubmitBegin(eye, tex);
+            quad::OnSubmitBegin(eye, tex);
+            if (tex && tex->eType == vr::API_DirectX) sr::OnSubmit((int)eye, tex->handle);  // DLSS SR shot
+        }
         // Quad mode: the compositor gets the composed eye (outer upscaled to the grid, focus 1:1 in its window).
         vr::Texture_t composed{};
-        out = quad::PrepareSubmit(eye, out, bounds, composed);
-        if (eye == vr::Eye_Right) gpu::FrameEnd();
-        panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
-        if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
-        if (eye == vr::Eye_Right) toast::OnSubmitVr();  // the test hotkey's message ahead of the eyes
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitCompose);
+            out = quad::PrepareSubmit(eye, out, bounds, composed);
+        }
+        if (eye == vr::Eye_Right) {
+            frameprof::PartScope fp(frameprof::Part::SubmitGpuEnd);
+            gpu::FrameEnd();
+        }
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitOverlays);
+            panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
+            if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
+            if (eye == vr::Eye_Right) toast::OnSubmitVr();  // the test hotkey's message ahead of the eyes
+        }
         double t0 = NowMs();
         vr::EVRCompositorError err = CompositorWrapBase::Submit(eye, out, bounds, flags);
-        probe::OnSubmitEnd(eye);
-        frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitPost);
+            probe::OnSubmitEnd(eye);
+            frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
+        }
+        frameprof::SubmitLeave((int)eye);
         return err;
     }
 
