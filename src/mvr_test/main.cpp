@@ -14,6 +14,7 @@
 // over a folder of compiled vertex shaders (*.dxbc, e.g. dumped from a RenderDoc capture) and creates each result.
 //
 // B9b: --ps-patch and --ps-dir check the pixel shader patch (src/dxbc/mvr_ps_patch.h, ps_patch_test.cpp).
+// --ms-dims and --ms-dims-dir check the clamp of a multisampled texture's size (PatchPsMsDims).
 
 #include <windows.h>
 #include <timeapi.h>
@@ -42,6 +43,8 @@ using Microsoft::WRL::ComPtr;
 
 int RunPsPatchTests(bool debug);                                                     // ps_patch_test.cpp
 int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose);  // ps_patch_test.cpp
+int RunMsDimsTests(bool debug);                                                      // ps_patch_test.cpp
+int RunMsDimsDir(const std::string& dir, const std::string& outDir);                 // ps_patch_test.cpp
 
 namespace {
 
@@ -1638,6 +1641,9 @@ int main(int argc, char** argv) {
     }
 
     if (HasArg(argc, argv, "--ps-patch")) return RunPsPatchTests(debug);
+    if (HasArg(argc, argv, "--ms-dims")) return RunMsDimsTests(debug);
+    const std::string msDir = ArgStr(argc, argv, "--ms-dims-dir");
+    if (!msDir.empty()) return RunMsDimsDir(msDir, ArgStr(argc, argv, "--ms-dims-out"));
     const std::string psDir = ArgStr(argc, argv, "--ps-dir");
     if (!psDir.empty()) return RunPsPatchDir(psDir, ArgStr(argc, argv, "--ps-out"), g_verbose);
 

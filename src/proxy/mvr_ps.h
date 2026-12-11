@@ -31,6 +31,10 @@ constexpr unsigned kTexBase = 21;   // the extra view's screen textures (the sce
 constexpr unsigned kTextures = 6;
 constexpr unsigned kLiveTrack = 5;
 constexpr const char* kLiveTrackName = "GLOBAL_liveTrackTextureMap_tex";
+// The constant buffer of the multisampled texture size clamp (dxbc::PatchPsMsDims; free in the game's PS).
+// Every pixel shader that reads the size of a texture2dms(array) gets the clamp, whatever the MVR patch did with it;
+// clones binds the buffer in outer's groups of the corner layout.
+constexpr unsigned kMsDimsSlot = 7;
 
 // VR_Init in quad mode with the setting on (after sunfx::Install and mvrvs::Install), once per process. False: the
 // module stays off.
@@ -54,6 +58,7 @@ struct Info {
     uint8_t slot[kTextures] = {kNoSlot, kNoSlot, kNoSlot, kNoSlot, kNoSlot, kNoSlot};
     bool liveTrack = false;  // reads the live track map (its name in the bytecode; any kind, refused ones too)
     bool slotClash = false;  // refused: it declares kCbSlot or one of kTexBase.. itself (Original)
+    bool msDims = false;     // has the multisampled texture size clamp (kMsDimsSlot), any kind
 };
 Info InfoOf(ID3D11PixelShader* ps);
 // O1: the same from the immediate context's thread only (its draws), without the lock on a hit.

@@ -2295,6 +2295,8 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         info = mvrps::InfoOfRt(ps);
     }
     if (info.slotClash) SlotClash("pixel shader", nullptr);
+    // Its multisampled textures' size would be clamped to outer's in view 1 too (mvrps::kMsDimsSlot).
+    if (info.msDims) PassFailed(p, "a PS that reads a multisampled texture's size draws in the forward pass");
     const bool psOk = info.kind == mvrps::Kind::Patched || info.kind == mvrps::Kind::NotNeeded;
     if (p.other) {
         ++p.otherDraws;
@@ -4667,6 +4669,7 @@ void STDMETHODCALLTYPE D_PSSetCb(ID3D11DeviceContext* c, UINT start, UINT num, I
         o_psCb(c, start, num, b);
     }
     NotePsCb(c, start, num, b);
+    clones::OnPsConstantBuffers(c, start, num);
 }
 void STDMETHODCALLTYPE D_PSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num, ID3D11Buffer* const* b,
                                   const UINT* first, const UINT* cnt) {
@@ -4676,6 +4679,7 @@ void STDMETHODCALLTYPE D_PSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num,
         o_psCb1(c, start, num, b, first, cnt);
     }
     NotePsCb(c, start, num, b);
+    clones::OnPsConstantBuffers(c, start, num);
 }
 
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, INT e, UINT f) {

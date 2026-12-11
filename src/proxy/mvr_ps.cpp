@@ -58,6 +58,7 @@ std::atomic<uint64_t> g_inputs{0}, g_wrapped{0}, g_scaled{0};
 std::atomic<uint64_t> g_tex[kTextures] = {};
 std::atomic<uint64_t> g_gsMade{0}, g_gsLayered{0};  // geometry shaders, of them writing the array or viewport index
 std::atomic<uint64_t> g_slotCb{0}, g_slotTex{0};      // refused as they declare kCbSlot or a kTexBase.. slot themselves
+std::atomic<uint64_t> g_msDims{0}, g_msDimsClamped{0}, g_msDimsRefused{0};  // size clamp: shaders, resinfo, refusals
 uint64_t g_loggedMade = 0;
 
 std::mutex g_m;
@@ -183,19 +184,30 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
     if (r == dxbc::MvrPsPatchResult::NotNeeded) {
         g_notNeeded.fetch_add(1, std::memory_order_relaxed);
         kind = Kind::NotNeeded;
-        return nullptr;
+    } else {
+        kind = Kind::Original;
     }
-    kind = Kind::Original;
     if (r == dxbc::MvrPsPatchResult::Refused) {
         const bool cb = err.rfind(dxbc::kSlotUsed, 0) == 0, tex = err.rfind(dxbc::kTexSlotUsed, 0) == 0;
         if (cb) g_slotCb.fetch_add(1, std::memory_order_relaxed);
         if (tex) g_slotTex.fetch_add(1, std::memory_order_relaxed);
         made.slotClash = cb || tex;
         Refuse(g_refused, err, code, len);
-        return nullptr;
     }
+    // The multisampled texture size clamp, over the MVR patch's shader or the original.
+    const bool mvrPatched = r == dxbc::MvrPsPatchResult::Patched;
+    std::vector<uint8_t> dims;
+    dxbc::MsDimsPatchInfo dimsInfo;
+    std::string dimsErr;
+    const dxbc::MvrPsPatchResult rd = dxbc::PatchPsMsDims(mvrPatched ? patched.data() : code,
+                                                          mvrPatched ? patched.size() : len, kMsDimsSlot, dims,
+                                                          &dimsInfo, &dimsErr);
+    if (rd == dxbc::MvrPsPatchResult::Refused) Refuse(g_msDimsRefused, "size clamp: " + dimsErr, code, len);
+    const bool msDims = rd == dxbc::MvrPsPatchResult::Patched;
+    if (!mvrPatched && !msDims) return nullptr;
+    const std::vector<uint8_t>& use = msDims ? dims : patched;
     ID3D11PixelShader* ps = nullptr;
-    const HRESULT hr = create(dev, patched.data(), patched.size(), nullptr, &ps);
+    const HRESULT hr = create(dev, use.data(), use.size(), nullptr, &ps);
     if (FAILED(hr) || !ps) {
         if (ps) ps->Release();
         char why[64];
@@ -204,6 +216,18 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
         return nullptr;
     }
     QueryPerformanceCounter(&t1);
+    if (msDims) {
+        made.msDims = true;
+        g_msDimsClamped.fetch_add(dimsInfo.clamped, std::memory_order_relaxed);
+        if (g_msDims.fetch_add(1, std::memory_order_relaxed) == 0) {
+            char sum[40];
+            SumText(code, len, sum);
+            Log("MVR PS patch: first pixel shader with the multisampled texture size clamp %s (%u resinfo, constant "
+                "buffer %u)",
+                sum, dimsInfo.clamped, kMsDimsSlot);
+        }
+    }
+    if (!mvrPatched) return ps;  // kind stays NotNeeded or Original: the clamp alone
     kind = Kind::Patched;
     for (unsigned k = 0; k < kTextures && k < info.textureRegs.size(); ++k)
         if (info.textureRegs[k] < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) made.slot[k] = (uint8_t)info.textureRegs[k];
@@ -297,7 +321,8 @@ void LogLine(const char* what) {
         "%llu/%llu/%llu/%llu/%llu/%llu), "
         "not needed %llu, refused %llu, creation failed %llu, device without MVR %llu, proxy's own %llu; other calls "
         "%llu; geometry shaders %llu, writing the array or viewport index %llu; refused as they use PS constant buffer "
-        "%u themselves %llu, textures t%u..t%u %llu",
+        "%u themselves %llu, textures t%u..t%u %llu; multisampled texture size clamp in %llu (%llu resinfo), refused "
+        "%llu",
         what, g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_made.load(), (unsigned long long)patched,
         (unsigned long long)g_beforeSubmit.load(), patched ? (double)g_patchUs.load() / (double)patched : 0.0,
         (unsigned long long)g_inputs.load(), (unsigned long long)g_wrapped.load(), (unsigned long long)g_scaled.load(),
@@ -307,7 +332,8 @@ void LogLine(const char* what) {
         (unsigned long long)g_refused.load(), (unsigned long long)g_failed.load(), (unsigned long long)g_noMvr.load(),
         (unsigned long long)g_own.load(), (unsigned long long)g_other.load(), (unsigned long long)g_gsMade.load(),
         (unsigned long long)g_gsLayered.load(), kCbSlot, (unsigned long long)g_slotCb.load(), kTexBase,
-        kTexBase + kTextures - 1, (unsigned long long)g_slotTex.load());
+        kTexBase + kTextures - 1, (unsigned long long)g_slotTex.load(), (unsigned long long)g_msDims.load(),
+        (unsigned long long)g_msDimsClamped.load(), (unsigned long long)g_msDimsRefused.load());
 }
 
 }  // namespace
