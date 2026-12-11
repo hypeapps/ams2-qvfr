@@ -578,7 +578,12 @@ const char* g_eqWhy = "";  // the latest reason a focus group kept its queue
 bool g_qbOn = false, g_qbCfg = false;  // O2 step 3, [debug] queue_breakdown (live) and as last applied
 unsigned g_qbWant = 0;  // groups (bits) whose next forward build logs the breakdown
 bool g_vrOn = false, g_vrCfg = false;  // O2 step 3, [debug] mvr_velocity_record_skip (live) and as last applied
-bool g_vrStopped = false;              // an armed group got no outer vectors: off until the setting goes on again
+// An armed group got no outer vectors: off until the velocity pass gets them again for kVrResumeFrames frames in a row in
+// both focus groups. After kVrMaxStops stops it stays off until the setting goes on again.
+bool g_vrStopped = false;
+constexpr unsigned kVrResumeFrames = 300, kVrMaxStops = 3;
+unsigned g_vrStops = 0;
+unsigned g_vrClean[2] = {};  // while stopped: frames in a row whose velocity pass got outer's vectors, per focus eye
 bool g_vrLogged = false;
 int g_vrEye = -1;                      // the focus eye armed for its forward recording
 const char* g_vrWhy = "";              // the latest reason a focus group kept its velocity sub-passes
@@ -737,6 +742,15 @@ void VelocityRecordLocked(int group) {
     if (group < FocusL || group > FocusR) return;
     const int eye = group - FocusL;
     if (!g_vrOn || g_fault.load(std::memory_order_relaxed)) return;
+    if (g_vrStopped && g_vrStops < kVrMaxStops) {
+        g_vrClean[eye] = mvrpass::VelocityFilled(eye, true) ? g_vrClean[eye] + 1 : 0;
+        if (g_vrClean[0] >= kVrResumeFrames && g_vrClean[1] >= kVrResumeFrames) {
+            g_vrStopped = false;
+            Log("Quad: mvr_velocity_record_skip on again (frame %llu): focus's velocity passes got outer's vectors for "
+                "%u frames in a row (stop %u of %u)",
+                (unsigned long long)g_frameNo, kVrResumeFrames, g_vrStops, kVrMaxStops);
+        }
+    }
     const char* why = g_vrStopped ? "stopped: an armed group got no outer vectors" : mvrpass::FromOuterWhy(eye);
     // A live switch at this frame's start (forward depth mode, B10, B11) leaves this frame's velocity pass without
     // outer's vectors although the previous one had them.
@@ -777,9 +791,15 @@ void VelocityRecordEndLocked(int group) {
         ++g_st.vrNoFill;
         if (!g_vrStopped) {
             g_vrStopped = true;
+            g_vrClean[0] = g_vrClean[1] = 0;
+            ++g_vrStops;
             Log("Quad: WARNING: %s skipped %u velocity submits of its forward recording, but its velocity pass did not "
-                "get outer's vectors (frame %llu, %u kept, %u recorded); mvr_velocity_record_skip stopped until it is set "
-                "on again", kGroupNames[group], r.skipped, (unsigned long long)g_frameNo, r.kept, r.drew);
+                "get outer's vectors (frame %llu, %u kept, %u recorded); mvr_velocity_record_skip stopped %s (stop %u of "
+                "%u)",
+                kGroupNames[group], r.skipped, (unsigned long long)g_frameNo, r.kept, r.drew,
+                g_vrStops < kVrMaxStops ? "until the velocity passes get outer's vectors again"
+                                        : "until it is set on again",
+                g_vrStops, kVrMaxStops);
         }
     }
     if (!g_vrLogged && r.seen) {
@@ -1814,7 +1834,10 @@ void HandleToolsLocked() {
     }
     if (c.mvrVelocityRecordSkip != g_vrCfg) {
         g_vrCfg = g_vrOn = c.mvrVelocityRecordSkip;
-        if (g_vrOn) g_vrStopped = false;
+        if (g_vrOn) {
+            g_vrStopped = false;
+            g_vrStops = 0;
+        }
         Log("Quad: focus's forward recording without its velocity sub-passes %s (ini)", g_vrOn ? "on" : "off");
     }
     if (c.queueBreakdown != g_qbCfg) {
@@ -2936,13 +2959,13 @@ void LogStatsLocked(const Stats& s, const char* what) {
         const double armed = (double)std::max<uint64_t>(1, s.vrArmed[0] + s.vrArmed[1]);
         Log("Quad focus forward recording%s (O2 step 3, mvr_velocity_record_skip %s%s): armed L %llu / R %llu, "
             "recordings seen L %llu / R %llu, velocity submits skipped per group L %.0f / R %.0f (kept %.1f), own "
-            "velocity sub-passes L %llu / R %llu (latest reason: %s), armed without outer's vectors %llu",
+            "velocity sub-passes L %llu / R %llu (latest reason: %s), armed without outer's vectors %llu (stops %u of %u)",
             what, g_vrOn ? "on" : "off", g_vrStopped ? ", STOPPED" : "", (unsigned long long)s.vrArmed[0],
             (unsigned long long)s.vrArmed[1], (unsigned long long)s.vrSeen[0], (unsigned long long)s.vrSeen[1],
             s.vrSkipped[0] / (double)std::max<uint64_t>(1, s.vrArmed[0]),
             s.vrSkipped[1] / (double)std::max<uint64_t>(1, s.vrArmed[1]), s.vrKept / armed,
             (unsigned long long)s.vrOwn[0], (unsigned long long)s.vrOwn[1], *g_vrWhy ? g_vrWhy : "none",
-            (unsigned long long)s.vrNoFill);
+            (unsigned long long)s.vrNoFill, g_vrStops, kVrMaxStops);
     }
 }
 
@@ -3664,7 +3687,10 @@ const Switch kSwitches[] = {
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
     {"mvr_velocity_record_skip", true, 0, 1, [] { return (int)g_vrOn; }, [](int v) {
          g_vrOn = v != 0;
-         if (g_vrOn) g_vrStopped = false;
+         if (g_vrOn) {
+             g_vrStopped = false;
+             g_vrStops = 0;
+         }
      }},
     {"nr", false, 0, 1, [] { return (int)nr::Active(); }, [](int v) { nr::SetActive(v != 0); }},
     {"nr_outer", false, 0, 1, [] { return nr::GetKnob(nr::Knob::Outer); },
