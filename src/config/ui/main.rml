@@ -40,7 +40,7 @@
         <div class="game" data-class-on="game">
             <span class="dot"/><span class="gtext" data-if="game">Game running</span><span class="gtext" data-if="!game">Game not running</span>
         </div>
-        <div class="ver">Version 0.6.0</div>
+        <div class="ver">Version {{ version }}<span class="vnew" data-if="upd == 'available'" data-event-click="page = 3"> · {{ upd_version }} available</span></div>
     </div>
 
     <div id="main">
@@ -48,6 +48,27 @@
             <span class="banner-title">Restart the game to apply:</span> {{ restart }}
         </div>
         <div class="banner" data-if="save_error != ''">{{ save_error }}</div>
+
+        <!-- Updates: a release found, the install and its outcome (Files has the rest and the switch). -->
+        <div class="banner info withbtn" data-if="upd == 'available'">
+            <span class="btext"><span class="banner-title">Version {{ upd_version }} is available.</span><span class="bwarn" data-if="upd_block != ''">{{ upd_block }}</span></span>
+            <button class="ghost" data-if="upd_notes" data-event-click="upd_open_notes()">What's new</button>
+            <button class="ghost" data-event-click="upd_skip()">Skip</button>
+            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Install</button>
+        </div>
+        <div class="banner info" data-if="upd == 'installing'">
+            <span class="banner-title">Installing version {{ upd_version }}.</span>{{ upd_progress }}
+            <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
+        </div>
+        <div class="banner withbtn" data-if="upd == 'install_failed'">
+            <span class="btext"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
+            <button class="ghost" data-event-click="upd_dismiss()">Close</button>
+            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
+        </div>
+        <div class="banner info withbtn" data-if="upd_message != ''">
+            <span class="btext">{{ upd_message }}</span>
+            <button class="ghost" data-event-click="upd_dismiss()">OK</button>
+        </div>
 
         <div data-if="page == 5">
             <div class="phead"><h1>Performance overlay</h1></div>
@@ -697,7 +718,7 @@
                 <button class="primary" data-class-off="!can_repair" data-event-click="ask('repair')">Repair (turn the mod on)</button>
                 <button class="ghost" data-class-off="!can_valve" data-event-click="ask('valve')">Turn the mod off</button>
             </div>
-            <div class="banner" data-if="game">Close the game to repair or turn the mod off.</div>
+            <div class="banner" data-if="game">Close the game to repair, update or turn the mod off.</div>
             <div class="confirm" data-if="confirm != ''">
                 <span class="ctext" data-if="confirm == 'repair'">Put the mod's openvr_api.dll into the game's x64 folder?</span>
                 <span class="ctext" data-if="confirm == 'valve'">Put the original Valve openvr_api.dll back? The mod is off until Repair.</span>
@@ -705,6 +726,37 @@
                 <button class="ghost" data-event-click="answer(false)">Cancel</button>
             </div>
             <p class="msg" data-if="files_msg != ''">{{ files_msg }}</p>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Updates</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label"><div class="name">Version {{ version }}</div><div class="desc">{{ upd_status }}</div></div>
+                        <div class="control">
+                            <button class="ghost" data-if="upd_build" data-class-off="upd_busy" data-event-click="upd_check_now()">Check now</button>
+                            <button class="primary" data-if="upd_have" data-class-off="!upd_can_install" data-event-click="upd_install()">Install {{ upd_version }}</button>
+                        </div>
+                    </div>
+                    <div class="row" data-if="upd_build">
+                        <div class="label"><div class="name">Look for updates</div><div class="desc">Each time this window opens, ask GitHub for the mod's newest release. Nothing downloads until you choose Install.</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="upd_check"/><div class="knob"/></div></div>
+                    </div>
+                    <div class="row" data-if="upd_backup">
+                        <div class="label">
+                            <div class="name" data-if="!upd_backup_newer">Go back to version {{ upd_backup_version }}</div>
+                            <div class="name" data-if="upd_backup_newer">Return to version {{ upd_backup_version }}</div>
+                            <div class="desc">Puts back the files the last update replaced and opens this window again. Your settings stay, and you can switch back the same way.</div>
+                        </div>
+                        <div class="control"><button class="ghost" data-class-off="!upd_can_back" data-event-click="upd_back_ask()">Go back</button></div>
+                    </div>
+                </div>
+            </div>
+            <div class="confirm" data-if="upd_ask_back">
+                <span class="ctext">Put version {{ upd_backup_version }} back? This window closes and opens again.</span>
+                <button class="primary" data-event-click="upd_back(true)">Yes</button>
+                <button class="ghost" data-event-click="upd_back(false)">Cancel</button>
+            </div>
+            <p class="msg" data-if="upd_back_error != ''">{{ upd_back_error }}</p>
             <p class="foot">Uninstall: turn the mod off, then delete x64\qvfr (or verify the game files in Steam and delete it).</p>
         </div>
 

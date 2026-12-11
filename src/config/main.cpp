@@ -10,7 +10,9 @@
 //   qvfr_config.exe --home <folder>   another mod folder (tests)
 //   qvfr_config.exe --tab <0..6>      open on that page (screenshots)
 //   qvfr_config.exe --ui <folder>     load the .rml and .rcss files from that folder (styling without a rebuild)
-//   qvfr_config.exe --selftest <dir>  tests of the ini, settings, log and file code in <dir> without a window
+//   qvfr_config.exe --selftest <dir>  tests of the ini, settings, log, file and update code in <dir> without a window
+//   qvfr_config.exe --updated <old>   started by an update from version <old> (the window says so)
+//   qvfr_config.exe --went-back <v>   started by going back from version <v>
 // QVFR_GUI_TRACE=<file> logs mouse events and their targets (for tests that click through window messages).
 
 #include <windows.h>
@@ -22,6 +24,7 @@
 #include <RmlUi/Core/Elements/ElementFormControl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -32,6 +35,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "RmlUi_Backend.h"
@@ -40,6 +44,7 @@
 #include "log_reader.h"
 #include "presets.h"
 #include "settings.h"
+#include "update.h"
 
 namespace fs = std::filesystem;
 using namespace qvfr::config;
@@ -158,6 +163,18 @@ constexpr size_t kLogLines = 400;  // the Log page shows the end of the log
 // Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Performance overlay, 6 DLSS.
 constexpr int kPages = 7;
 
+// An update check, install or going back on a worker thread (update.h). The worker sets `done` last; Poll takes the
+// outcome on the window's thread.
+struct UpdateJob {
+    enum class Kind { Check, Install, Restore } kind = Kind::Check;
+    std::atomic<bool> done{false};
+    std::atomic<unsigned long long> got{0};  // bytes downloaded (Install)
+    bool found = false;                      // Check: a newer release
+    std::string error;
+    Release release;
+    InstallResult result;
+};
+
 struct App {
     fs::path home, iniPath, logDir;
     IniFile ini;
@@ -195,6 +212,16 @@ struct App {
     std::vector<DlssModeRow> dlssModes;
     int page = 0;
     Rml::DataModelHandle model;
+    // Updates. upd: idle, checking, failed, newest, available, skipped, installing, install_failed.
+    HWND hwnd = nullptr;
+    std::string upd = "idle";
+    Release release;  // the newest release found
+    std::string updError, updMessage, backError;
+    Backup backup;
+    bool haveBackup = false, askBack = false;
+    unsigned long long shownStep = 0;  // the download's progress shown, in tenths of a MB
+    std::shared_ptr<UpdateJob> job;
+    std::wstring restartArgs;  // set: the loop ends and the GUI in place starts with these arguments
 };
 
 App g;
@@ -283,7 +310,137 @@ void CheckNow() {
     Dirty();
 }
 
+// ---------------------------------------------------------------- updates (update.h)
+
+bool HaveRelease() { return !g.release.version.empty(); }
+
+// [update] check: the window looks for updates when it opens unless this is 0.
+bool CheckOn() { return g.ini.GetOr("update", "check", "1") != "0"; }
+
+void RefreshBackup() { g.haveBackup = UpdatesAvailableInThisBuild() && FindBackup(g.home, g.backup); }
+
+template <class Work>
+void StartJob(UpdateJob::Kind kind, Work work) {
+    auto job = std::make_shared<UpdateJob>();
+    job->kind = kind;
+    g.job = job;
+    std::thread([job, work, hwnd = g.hwnd] {
+        work(*job);
+        job->done = true;
+        if (hwnd) PostMessageW(hwnd, WM_NULL, 0, 0);  // wakes the window's message loop
+    }).detach();
+    Dirty();
+}
+
+void StartCheck() {
+    if (!UpdatesAvailableInThisBuild() || g.job) return;
+    g.upd = "checking";
+    g.updError.clear();
+    StartJob(UpdateJob::Kind::Check, [](UpdateJob& job) {
+        std::string body;
+        if (!FetchReleases(body, job.error)) return;
+        job.found = NewestRelease(body, CurrentVersion(), job.release);
+        if (!job.found && (body.empty() || body[0] != '[')) job.error = "GitHub's answer is not a list of releases";
+    });
+}
+
+bool CanInstall() { return HaveRelease() && !g.job && !g.game && g.files.gameFolder; }
+
+void StartInstall() {
+    if (!CanInstall()) return;
+    g.upd = "installing";
+    g.updError.clear();
+    g.updMessage.clear();
+    g.shownStep = 0;
+    StartJob(UpdateJob::Kind::Install, [release = g.release, home = g.home, hwnd = g.hwnd](UpdateJob& job) {
+        unsigned long long lastStep = 0;
+        job.result = InstallRelease(home, release, CurrentVersion(), [&](unsigned long long got) {
+            job.got = got;
+            if (got / 104858 != lastStep) {
+                lastStep = got / 104858;
+                if (hwnd) PostMessageW(hwnd, WM_NULL, 0, 0);
+            }
+        });
+    });
+}
+
+void StartRestore() {
+    if (!g.haveBackup || g.job || g.game) return;
+    g.askBack = false;
+    g.backError.clear();
+    g.updMessage.clear();
+    StartJob(UpdateJob::Kind::Restore, [backup = g.backup, home = g.home](UpdateJob& job) {
+        job.result = RestoreBackup(home, backup, CurrentVersion());
+    });
+}
+
+// The worker's outcome (and the download's progress) on the window's thread.
+void PollJob() {
+    if (!g.job) return;
+    if (!g.job->done) {
+        const unsigned long long step = g.job->got / 104858;
+        if (step != g.shownStep) {
+            g.shownStep = step;
+            Dirty();
+        }
+        return;
+    }
+    const std::shared_ptr<UpdateJob> job = std::move(g.job);
+    switch (job->kind) {
+    case UpdateJob::Kind::Check:
+        if (!job->error.empty()) {
+            g.upd = "failed";
+            g.updError = job->error;
+        } else if (!job->found) {
+            g.upd = "newest";
+            g.release = {};
+        } else {
+            g.release = job->release;
+            g.upd = g.ini.GetOr("update", "skip", "") == g.release.version ? "skipped" : "available";
+        }
+        break;
+    case UpdateJob::Kind::Install:
+        if (job->result.ok) {
+            g.restartArgs = L"--tab 3 --updated " + fs::u8path(CurrentVersion()).wstring();
+        } else {
+            g.upd = "install_failed";
+            g.updError = job->result.error;
+        }
+        break;
+    case UpdateJob::Kind::Restore:
+        if (job->result.ok) {
+            // Going back from this version: it is not offered again (a newer one is). Returning to a newer one: offered again.
+            if (CompareVersions(g.backup.version, CurrentVersion()) < 0) g.ini.Set("update", "skip", CurrentVersion());
+            else if (g.ini.GetOr("update", "skip", "") == g.backup.version) g.ini.Set("update", "skip", "");
+            g.dirty = true;
+            g.restartArgs = L"--tab 3 --went-back " + fs::u8path(CurrentVersion()).wstring();
+        } else {
+            g.backError = job->result.error;
+        }
+        RefreshBackup();
+        break;
+    }
+    Dirty();
+}
+
+// After an install or going back: the GUI now in place, started once this one has closed its window.
+void StartReplacement() {
+    const fs::path exe = g.home / L"qvfr_config.exe";
+    std::wstring cmd = L"\"" + exe.wstring() + L"\" " + g.restartArgs;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g.home.c_str(), &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        MessageBoxA(nullptr, "The mod's files are in place. Open the settings again (x64\\qvfr\\qvfr_config.exe).", kTitle,
+                    MB_ICONINFORMATION);
+    }
+}
+
 void Poll() {
+    PollJob();
     const double now = Now();
     if (g.dirty && now - g.lastSave > 0.15) {
         if (g.ini.Save(g.iniPath)) {
@@ -704,9 +861,91 @@ void BindModel(Rml::Context* ctx) {
     c.BindEventCallback("confirm_reset", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (!g.askReset) return;
         const std::string path = g.ini.GetOr("runtime", "path", "openxr");
+        const bool check = CheckOn();
+        const std::string skip = g.ini.GetOr("update", "skip", "");
         g.ini.LoadText(DefaultIniText());
         g.ini.Set("runtime", "path", path);
+        // The update check turned off and a skipped version are no settings of the mod.
+        if (!check) g.ini.Set("update", "check", "0");
+        if (!skip.empty()) g.ini.Set("update", "skip", skip);
         Changed();
+    });
+
+    // --- Updates (update.h): the banner on every page and the Updates card on the Files page.
+    c.BindFunc("version", [](Rml::Variant& v) { v = Rml::String(CurrentVersion()); });
+    c.BindFunc("upd_build", [](Rml::Variant& v) { v = UpdatesAvailableInThisBuild(); });
+    c.BindFunc("upd", [](Rml::Variant& v) { v = Rml::String(g.upd); });
+    c.BindFunc("upd_check", [](Rml::Variant& v) { v = CheckOn(); }, [](const Rml::Variant& v) {
+        const bool on = v.Get<bool>();
+        if (on == CheckOn()) return;
+        Set("update", "check", on ? "1" : "0");
+        if (on && g.upd == "idle") StartCheck();
+    });
+    c.BindFunc("upd_version", [](Rml::Variant& v) { v = Rml::String(g.release.version); });
+    c.BindFunc("upd_error", [](Rml::Variant& v) { v = Rml::String(g.updError); });
+    c.BindFunc("upd_busy", [](Rml::Variant& v) { v = g.job != nullptr; });
+    c.BindFunc("upd_have", [](Rml::Variant& v) { v = HaveRelease(); });
+    c.BindFunc("upd_notes", [](Rml::Variant& v) { v = TrustedPage(g.release.page); });
+    c.BindFunc("upd_can_install", [](Rml::Variant& v) { v = CanInstall(); });
+    // Why Install is off for a release found.
+    c.BindFunc("upd_block", [](Rml::Variant& v) {
+        v = Rml::String(!HaveRelease() || g.job ? ""
+                        : g.game               ? "Close the game to install."
+                        : !g.files.gameFolder  ? "The settings are not in the game's x64\\qvfr folder, so they cannot install."
+                                               : "");
+    });
+    c.BindFunc("upd_progress", [](Rml::Variant& v) {
+        const unsigned long long got = g.job ? g.job->got.load() : 0;
+        v = got < g.release.size ? Fmt("Downloading %.1f of %.0f MB", got / 1048576.0, g.release.size / 1048576.0)
+                                 : Rml::String("Checking the download and putting the files in place");
+    });
+    c.BindFunc("upd_progress_pct", [](Rml::Variant& v) {
+        const unsigned long long got = g.job ? g.job->got.load() : 0;
+        v = Fmt("%.1f%%", g.release.size ? 100.0 * (double)(std::min)(got, g.release.size) / (double)g.release.size : 0.0);
+    });
+    c.BindFunc("upd_status", [](Rml::Variant& v) {
+        const std::string& u = g.upd;
+        v = Rml::String(!UpdatesAvailableInThisBuild() ? "This build does not look for updates (a diagnostic or development build)."
+                        : u == "checking"              ? "Asking GitHub for the newest release..."
+                        : u == "failed"                ? "Could not check: " + g.updError + "."
+                        : u == "newest"                ? "You have the newest release."
+                        : HaveRelease()                ? "Version " + g.release.version + " is available" +
+                                                  (u == "skipped" ? " (you skipped it)." : ".")
+                                                       : "Not checked yet.");
+    });
+    c.BindFunc("upd_message", [](Rml::Variant& v) { v = Rml::String(g.updMessage); });
+    c.BindEventCallback("upd_check_now", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { StartCheck(); });
+    c.BindEventCallback("upd_install", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { StartInstall(); });
+    c.BindEventCallback("upd_skip", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (g.upd != "available") return;
+        Set("update", "skip", g.release.version);
+        g.upd = "skipped";
+        Dirty();
+    });
+    c.BindEventCallback("upd_dismiss", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        g.updMessage.clear();
+        if (g.upd == "install_failed") g.upd = "available";
+        Dirty();
+    });
+    c.BindEventCallback("upd_open_notes", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (TrustedPage(g.release.page))
+            ShellExecuteW(nullptr, L"open", fs::u8path(g.release.page).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    });
+    // Go back: the version the last update replaced (or, after going back, the one left).
+    c.BindFunc("upd_backup", [](Rml::Variant& v) { v = g.haveBackup; });
+    c.BindFunc("upd_backup_version", [](Rml::Variant& v) { v = Rml::String(g.backup.version); });
+    c.BindFunc("upd_backup_newer", [](Rml::Variant& v) { v = g.haveBackup && CompareVersions(g.backup.version, CurrentVersion()) > 0; });
+    c.BindFunc("upd_can_back", [](Rml::Variant& v) { v = g.haveBackup && !g.job && !g.game; });
+    c.BindFunc("upd_ask_back", [](Rml::Variant& v) { v = g.askBack; });
+    c.BindFunc("upd_back_error", [](Rml::Variant& v) { v = Rml::String(g.backError); });
+    c.BindEventCallback("upd_back_ask", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        g.askBack = g.haveBackup && !g.job && !g.game;
+        Dirty();
+    });
+    c.BindEventCallback("upd_back", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& args) {
+        if (g.askBack && !args.empty() && args[0].Get<bool>()) StartRestore();
+        g.askBack = false;
+        Dirty();
     });
 
     // --- Resolution.
@@ -864,6 +1103,7 @@ void LoadFonts() {
 void StyleWindow() {
     HWND hwnd = FindWindowW(L"AMS2 QVFR", nullptr);
     if (!hwnd) return;
+    g.hwnd = hwnd;
     const HINSTANCE inst = GetModuleHandleW(nullptr);
     SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)LoadIconW(inst, MAKEINTRESOURCEW(1)));
     SendMessageW(hwnd, WM_SETICON, ICON_SMALL,
@@ -888,6 +1128,14 @@ struct Trace : Rml::EventListener {
     }
 };
 
+// A version given on the command line: its plain characters only (it is shown in the window).
+std::string VersionArg(const wchar_t* arg) {
+    std::string v;
+    for (; *arg && v.size() < 40; ++arg)
+        if ((*arg < 128 && iswalnum(*arg)) || *arg == L'.' || *arg == L'-') v += (char)*arg;
+    return v;
+}
+
 fs::path ExeDir() {
     wchar_t buf[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
@@ -905,6 +1153,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--home") && i + 1 < argc) g.home = argv[++i];
         else if (!wcscmp(argv[i], L"--tab") && i + 1 < argc) g.page = std::clamp(_wtoi(argv[++i]), 0, kPages - 1);
         else if (!wcscmp(argv[i], L"--ui") && i + 1 < argc) files.uiDir = argv[++i];
+        else if (!wcscmp(argv[i], L"--updated") && i + 1 < argc) {
+            const std::string old = VersionArg(argv[++i]);
+            g.updMessage = std::string("Version ") + CurrentVersion() + " is installed (you had " + old +
+                           "). Your settings stayed. If it does not suit you, Go back below puts " + old + " back.";
+        } else if (!wcscmp(argv[i], L"--went-back") && i + 1 < argc) {
+            const std::string left = VersionArg(argv[++i]);
+            g.updMessage = std::string("Version ") + CurrentVersion() + " is back. Your settings stayed.";
+            if (CompareVersions(left, CurrentVersion()) > 0)
+                g.updMessage += " The update check skips " + left + " and offers the next newer release.";
+        }
         else if (!wcscmp(argv[i], L"--selftest") && i + 1 < argc) {
             // Redirected output (a pipe) is already stdout; a console window needs attaching.
             const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -954,6 +1212,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         doc->AddEventListener(Rml::EventId::Change, &trace, true);
     }
 
+    // Updates: what an earlier install left cleared (but the backup for Go back), then the check if the player wants it.
+    if (UpdatesAvailableInThisBuild()) {
+        CleanUpdateFolder(g.home);
+        RefreshBackup();
+        if (CheckOn()) StartCheck();
+    }
+
     // The pages share one scrolling #main; each keeps its own position.
     Rml::Element* main = doc->GetElementById("main");
     float pageScroll[kPages] = {};
@@ -961,6 +1226,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     for (bool running = true, onLog = false; running;) {
         running = Backend::ProcessEvents(ctx, nullptr, true);
         Poll();
+        if (!g.restartArgs.empty()) running = false;
         if (g.page == 4 && !onLog) g.scrollLog = true;  // opening the Log page shows the end
         onLog = g.page == 4;
         const bool switched = g.page != shownPage && main;
@@ -976,9 +1242,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         ctx->Render();
         Backend::PresentFrame();
     }
+    // An install or going back that is still moving files finishes first: stopping it halfway would leave the mod's
+    // files mixed.
+    while (g.job && g.job->kind != UpdateJob::Kind::Check && !g.job->done) Sleep(50);
     if (g.dirty) g.ini.Save(g.iniPath);
     if (trace.f) fclose(trace.f);
     Rml::Shutdown();
     Backend::Shutdown();
+    if (!g.restartArgs.empty()) StartReplacement();
     return 0;
 }

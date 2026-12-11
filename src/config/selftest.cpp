@@ -1,16 +1,18 @@
-// qvfr_config --selftest <dir>: the ini, settings, log and file code without a window (run by the agent after a build).
+// qvfr_config --selftest <dir>: the ini, settings, log, file and update code without a window (run by the agent after a build).
 
 #include <windows.h>
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "files.h"
 #include "ini_file.h"
 #include "log_reader.h"
 #include "settings.h"
+#include "update.h"
 
 namespace fs = std::filesystem;
 using namespace qvfr::config;
@@ -19,9 +21,10 @@ namespace {
 
 int g_fail = 0;
 
-void Expect(bool ok, const char* what) {
+bool Expect(bool ok, const char* what) {
     printf("%s %s\n", ok ? "  ok  " : "  FAIL", what);
     if (!ok) ++g_fail;
+    return ok;
 }
 
 bool Near(float a, float b) { return a > b - 1e-4f && a < b + 1e-4f; }
@@ -34,8 +37,145 @@ int CountComments(const std::string& t) {
 }
 
 void Write(const fs::path& p, const std::string& text) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
     std::ofstream o(p, std::ios::binary);
     o << text;
+}
+
+std::string Read(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// A zip of `entries` in `folder` (its x64\, as the release zip has it) by Windows' tar.exe.
+bool Zip(const fs::path& folder, const fs::path& zip, const wchar_t* entries = L"x64") {
+    wchar_t system[MAX_PATH] = {};
+    GetSystemDirectoryW(system, MAX_PATH);
+    const fs::path tar = fs::path(system) / L"tar.exe";
+    std::wstring cmd = L"\"" + tar.wstring() + L"\" -a -cf \"" + zip.wstring() + L"\" -C \"" + folder.wstring() + L"\" " + entries;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    DWORD code = 1;
+    WaitForSingleObject(pi.hProcess, 60000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+// A releases list as GitHub's API gives it (the fields the GUI reads), newest first.
+const char* kReleasesJson = R"([
+  {"tag_name": "v0.9.0", "draft": true, "html_url": "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.9.0",
+   "assets": [{"name": "ams2-qvfr-0.9.0.zip", "size": 10, "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.9.0/ams2-qvfr-0.9.0.zip"}]},
+  {"tag_name": "v0.8.0", "draft": false, "body": "Café 🏎 \"quoted\"",
+   "assets": [{"name": "ams2-qvfr-0.8.0-diag.zip", "size": 10, "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.8.0/ams2-qvfr-0.8.0-diag.zip"}]},
+  {"tag_name": "v0.7.1", "draft": false,
+   "assets": [{"name": "ams2-qvfr-0.7.1.zip", "size": 10, "digest": null,
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.7.1/ams2-qvfr-0.7.1.zip"}]},
+  {"tag_name": "v0.7.2", "draft": false,
+   "assets": [{"name": "ams2-qvfr-0.7.2.zip", "size": 10, "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+               "browser_download_url": "https://github.com/someone/else/releases/download/v0.7.2/ams2-qvfr-0.7.2.zip"}]},
+  {"tag_name": "v0.7.0-alpha2", "draft": false, "prerelease": true,
+   "assets": [{"name": "ams2-qvfr-0.7.0-alpha2.zip", "size": 20, "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.7.0-alpha2/ams2-qvfr-0.7.0-alpha2.zip"}]},
+  {"tag_name": "v0.6.1", "draft": false, "html_url": "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
+   "assets": [{"name": "ams2-qvfr-0.6.1.zip", "size": 43224841, "digest": "sha256:f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.1/ams2-qvfr-0.6.1.zip"}]},
+  {"tag_name": "v0.6.0-alpha3", "draft": false, "assets": []}
+])";
+
+void TestUpdates(const fs::path& dir, const fs::path& mod) {
+    Expect(ValidVersion("0.6.0") && ValidVersion("v0.6.0-alpha3") && !ValidVersion("dev") && !ValidVersion("0.6.") &&
+               !ValidVersion("0.6.0-") && !ValidVersion("0.6.0-al pha"),
+           "versions: valid ones and not");
+    Expect(CompareVersions("0.6.0-alpha3", "0.6.0") < 0 && CompareVersions("0.6.0-alpha", "0.6.0-alpha2") < 0 &&
+               CompareVersions("0.6.0-alpha3", "0.6.0-alpha2") > 0 && CompareVersions("0.6.0-alpha9", "0.6.0-beta") < 0 &&
+               CompareVersions("0.6.0", "0.7.0-alpha1") < 0 && CompareVersions("v0.6.0", "0.6.0") == 0 &&
+               CompareVersions("0.10.0", "0.9.0") > 0 && CompareVersions("0.6", "0.6.0") == 0,
+           "versions: order with labels");
+
+    Release r;
+    Expect(NewestRelease(kReleasesJson, "0.6.0", r) && r.version == "0.6.1" && r.size == 43224841 &&
+               r.sha256 == "f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904" &&
+               r.page == "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
+           "releases: a release gets the newest release with its zip (no draft, digest, other repository or name)");
+    Expect(NewestRelease(kReleasesJson, "0.6.0-alpha3", r) && r.version == "0.7.0-alpha2" && r.page.empty(),
+           "releases: a pre-release gets newer pre-releases too");
+    Expect(!NewestRelease(kReleasesJson, "0.7.0-alpha2", r) && !NewestRelease(kReleasesJson, "0.6.1", r),
+           "releases: nothing newer");
+    Expect(!NewestRelease("{\"message\": \"API rate limit exceeded\"}", "0.6.0", r) && !NewestRelease("[{", "0.6.0", r),
+           "releases: not a list");
+    Expect(TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/ams2-qvfr-0.6.0.zip") &&
+               !TrustedDownload("http://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/a.zip") &&
+               !TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/../../x.zip") &&
+               !TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/a.zip?x=1") &&
+               !TrustedPage("https://github.com/hypeapps/ams2-qvfr/releases/tag/v1\" & calc"),
+           "release addresses: only the repository's, plain");
+
+    if (GameRunning()) {
+        printf("  skip  install and Go back (the game is running)\n");
+        return;
+    }
+    // The game folder as the earlier tests left it, plus the GUI and the player's ini.
+    const fs::path x64 = dir / L"x64";
+    Write(mod / L"qvfr_config.exe", "gui 1");
+    Write(mod / L"qvfr.ini", "[quad]\npreset=quality\n");
+    Write(mod / L"nvngx_dlssnr.dll", "player's model");
+    const std::string proxy1 = Read(x64 / L"openvr_api.dll");
+    // Version 2: another proxy and GUI, a new file, an ini (never installed).
+    const fs::path pkg = dir / L"pkg", zip = dir / L"ams2-qvfr-0.7.0.zip";
+    Write(pkg / L"x64" / L"openvr_api.dll", "MZ...ams2-qvfr openvr_api.dll proxy, build 2");
+    Write(pkg / L"x64" / L"qvfr" / L"qvfr_config.exe", "gui 2");
+    Write(pkg / L"x64" / L"qvfr" / L"new" / L"added.txt", "added");
+    Write(pkg / L"x64" / L"qvfr" / L"qvfr.ini", "[quad]\npreset=performance\n");
+    if (!Expect(Zip(pkg, zip), "update: a test zip from tar.exe")) return;
+
+    InstallResult res = InstallZip(mod, zip, "0.6.0");
+    Expect(res.ok && res.files == 3, ("update: installed (" + res.error + ")").c_str());
+    Expect(Read(x64 / L"openvr_api.dll") == "MZ...ams2-qvfr openvr_api.dll proxy, build 2" && Read(mod / L"qvfr_config.exe") == "gui 2" &&
+               Read(mod / L"new" / L"added.txt") == "added",
+           "update: the zip's files in place");
+    Expect(Read(mod / L"qvfr.ini") == "[quad]\npreset=quality\n" && Read(mod / L"nvngx_dlssnr.dll") == "player's model",
+           "update: the player's ini and files stay");
+    Backup b;
+    Expect(FindBackup(mod, b) && b.version == "0.6.0" && Read(b.dir / L"x64" / L"openvr_api.dll") == proxy1 &&
+               Read(b.dir / L"x64" / L"qvfr" / L"qvfr_config.exe") == "gui 1",
+           "update: the replaced files in update\\backup-0.6.0");
+    std::error_code ec;
+    Expect(!fs::exists(mod / L"update" / L"staged", ec), "update: nothing left staged");
+
+    res = RestoreBackup(mod, b, "0.7.0");
+    Expect(res.ok, ("go back: done (" + res.error + ")").c_str());
+    Expect(Read(x64 / L"openvr_api.dll") == proxy1 && Read(mod / L"qvfr_config.exe") == "gui 1" &&
+               !fs::exists(mod / L"new" / L"added.txt", ec) && Read(mod / L"qvfr.ini") == "[quad]\npreset=quality\n",
+           "go back: the old files back, the added one gone, the ini as it was");
+    Backup back;
+    Expect(FindBackup(mod, back) && back.version == "0.7.0" && !fs::exists(b.dir, ec), "go back: 0.7.0 in its own backup");
+    res = RestoreBackup(mod, back, "0.6.0");
+    Expect(res.ok && Read(x64 / L"openvr_api.dll") == "MZ...ams2-qvfr openvr_api.dll proxy, build 2" &&
+               Read(mod / L"new" / L"added.txt") == "added",
+           "go back: undone the same way");
+
+    // Leftovers of a download and an older backup go at the next start; the newest backup stays.
+    Write(mod / L"update" / L"staged" / L"x64" / L"left.txt", "x");
+    Write(mod / L"update" / L"ams2-qvfr-0.9.0.zip", "x");
+    CleanUpdateFolder(mod);
+    size_t entries = 0;
+    for (const auto& e : fs::directory_iterator(mod / L"update", ec)) entries += e.is_directory(ec) || e.is_regular_file(ec);
+    Expect(FindBackup(mod, back) && back.version == "0.6.0" && entries == 1, "update folder: only the newest backup left");
+
+    // A zip with a file outside x64 changes nothing.
+    Write(pkg / L"evil.txt", "x");
+    const fs::path badZip = dir / L"bad.zip";
+    Zip(pkg, badZip, L"x64 evil.txt");
+    Write(mod / L"qvfr_config.exe", "gui 3");
+    res = InstallZip(mod, badZip, "0.7.0");
+    Expect(!res.ok && Read(mod / L"qvfr_config.exe") == "gui 3", ("update: a zip with a file outside x64 refused (" + res.error + ")").c_str());
 }
 
 }  // namespace
@@ -320,6 +460,7 @@ int RunSelfTest(const fs::path& dir) {
         for (const auto& e : fs::directory_iterator(mod / L"backup", ec)) kept += e.path().extension() == L".dll";
         Expect(kept == 1, "Repair kept the OpenComposite DLL in backup");
     }
+    TestUpdates(dir, mod);
     printf("%s (%d failures)\n", g_fail ? "qvfr_config self-test FAILED" : "qvfr_config self-test OK", g_fail);
     return g_fail ? 1 : 0;
 }

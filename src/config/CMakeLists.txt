@@ -3,16 +3,21 @@
 # post-build copy puts it into the game layout next to the proxy build (proxy/qvfr/qvfr_config.exe).
 set(RML_BACKENDS ${CMAKE_SOURCE_DIR}/third_party/rmlui-6.3/Backends)
 add_executable(qvfr_config WIN32
-  main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp selftest.cpp
+  main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp selftest.cpp update.cpp json.cpp
   ${RML_BACKENDS}/RmlUi_Platform_Win32.cpp
   ${RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   ${RML_BACKENDS}/RmlUi_Backend_Win32_DX11.cpp
   qvfr_config.rc)
 target_include_directories(qvfr_config PRIVATE ../proxy ${RML_BACKENDS})
-target_link_libraries(qvfr_config PRIVATE RmlUi::Core d3d11 dxgi d3dcompiler dwmapi bcrypt shell32)
+target_link_libraries(qvfr_config PRIVATE RmlUi::Core d3d11 dxgi d3dcompiler dwmapi bcrypt shell32 winhttp)
 target_compile_definitions(qvfr_config PRIVATE QVFR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-  QVFR_VERSION_MINOR=${PROJECT_VERSION_MINOR} QVFR_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-foreach(src main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp selftest.cpp)
+  QVFR_VERSION_MINOR=${PROJECT_VERSION_MINOR} QVFR_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+  "QVFR_VERSION=\"${QVFR_VERSION_FULL}\"")
+# A diagnostic build is no release: it does not look for updates.
+if(QVFR_DIAG_BUILD)
+  target_compile_definitions(qvfr_config PRIVATE QVFR_DIAG_BUILD)
+endif()
+foreach(src main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp selftest.cpp update.cpp json.cpp)
   set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS /W4)
 endforeach()
 # The backend's own Windows header defines UNICODE and WIN32_LEAN_AND_MEAN again (C4005).

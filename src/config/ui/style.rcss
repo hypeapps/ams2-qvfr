@@ -131,6 +131,8 @@ body {
 .game.on { color: #d6f0dd; }
 .game.on .dot { background-color: #3ccb68; }
 .ver { padding: 8dp 24dp 0 24dp; font-size: 12dp; color: #8d919b; }
+.vnew { color: #ff8a7e; cursor: pointer; }
+.vnew:hover { color: #ffffff; }
 
 /* ---------------------------------------------------------------- page */
 
@@ -173,6 +175,12 @@ h1 {
 /* A warning with a button on its right (the text in a block span: bare text in a flex box is not drawn). */
 .banner.withbtn { display: flex; flex-direction: row; align-items: center; }
 .banner.withbtn .btext { display: block; flex: 1; margin-right: 16dp; }
+.banner.withbtn button { margin-left: 10dp; flex-shrink: 0; }
+/* News rather than a problem (updates): the card grey. */
+.banner.info { background-color: #19181a; border-color: #ffffff1f; color: #c4c7ce; }
+.bwarn { color: #ff8a7e; }
+.progress { margin-top: 10dp; height: 4dp; border-radius: 2dp; background-color: #ffffff1a; }
+.progress-done { height: 4dp; border-radius: 2dp; background-color: #e2231a; }
 
 /* Card like the tiles of the game's Options menu: a grey header strip with the title over a darker body, rounded
    corners, hairlines between the rows (the first one lies on the strip's edge). */
@@ -232,6 +240,7 @@ h1 {
     align-items: center;
     justify-content: flex-end;
 }
+.control button + button { margin-left: 10dp; }
 
 /* Value readout: a large condensed number with a small unit. */
 .value { width: 78dp; margin-left: 16dp; text-align: right; }

@@ -1,5 +1,5 @@
 // Resources of qvfr_config.exe: icon, the window's layout and fonts, version. The version numbers come from
-// project(VERSION) in the root CMakeLists.txt (QVFR_VERSION_* definitions); an unsigned exe without a version resource
+// project(VERSION) in the root CMakeLists.txt (QVFR_VERSION_* definitions; QVFR_VERSION with the pre-release label); an unsigned exe without a version resource
 // looks more suspicious to antivirus heuristics.
 #include <winver.h>
 
@@ -43,7 +43,7 @@ BEGIN
             VALUE "LegalCopyright", "ams2-qvfr contributors, noncommercial mod"
             VALUE "OriginalFilename", "qvfr_config.exe"
             VALUE "ProductName", "ams2-qvfr: quad views foveated rendering for Automobilista 2"
-            VALUE "ProductVersion", QVFR_VERSION_STR
+            VALUE "ProductVersion", QVFR_VERSION
         END
     END
     BLOCK "VarFileInfo"
