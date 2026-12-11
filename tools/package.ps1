@@ -44,8 +44,12 @@ $DlssSha256 = "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
 function Md5($p) { (Get-FileHash $p -Algorithm MD5).Hash.ToLower() }
 function Need($p) { if (-not (Test-Path $p)) { throw "$p not found. Run .\build.ps1 first." }; $p }
 
-$version = ([regex]::Match((Get-Content (Join-Path $root "CMakeLists.txt") -Raw), "project\(\w+ VERSION ([0-9.]+)")).Groups[1].Value
+$cmakeText = Get-Content (Join-Path $root "CMakeLists.txt") -Raw
+$version = ([regex]::Match($cmakeText, "project\(\w+ VERSION ([0-9.]+)")).Groups[1].Value
 if (-not $version) { throw "No project version in CMakeLists.txt." }
+# The pre-release label (QVFR_VERSION_LABEL, e.g. alpha3): the version is then 0.6.0-alpha3, as the GUI shows it.
+$versionLabel = ([regex]::Match($cmakeText, 'set\(QVFR_VERSION_LABEL "([0-9A-Za-z.]*)"\)')).Groups[1].Value
+if ($versionLabel) { $version = "$version-$versionLabel" }
 
 $proxy = Need (Join-Path $build "openvr_api.dll")
 $valve = Need (Join-Path $build "qvfr\openvr\openvr_api.dll")
