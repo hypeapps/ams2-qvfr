@@ -591,9 +591,10 @@ void* g_vtFwdRender[32];
 int g_fwdTHalf = 1;
 ComPtr<ID3D11RenderTargetView> g_fwdTVel;
 ComPtr<ID3D11DepthStencilState> g_fwdTNoWrite;  // set: the transparent objects test depth but write none
+ComPtr<ID3D11DepthStencilState> g_fwdTTail;     // set: the pair's second draw without a depth test
 void __fastcall FwdRenderExecute(void* task) {
     ID3D11DeviceContext* c = g_s.ctx;
-    const Set& s = g_s.game;
+    const Set& s = g_outerSet ? *g_outerSet : g_s.game;
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->IASetInputLayout(nullptr);
     c->OMSetDepthStencilState(g_s.ds.Get(), 0);
@@ -619,6 +620,7 @@ void __fastcall FwdRenderExecute(void* task) {
     c->OMSetRenderTargets(1, &vel, s.dsv.Get());
     c->Draw(6, 0);
     c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
+    if (g_fwdTTail) c->OMSetDepthStencilState(g_fwdTTail.Get(), 0);
     ID3D11Buffer* pcb[2] = {nullptr, s.g.Get()};
     c->PSSetConstantBuffers(0, 2, pcb);
     BindTint(c);
@@ -2216,6 +2218,97 @@ int RunMvrForward() {
         qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
         qvfr::mvrpass::TestOriginal(nullptr);
     }
+    // O3 in the corner layout: outer L's CForwardRender after the corner live pass, its transparent objects (zero PS)
+    // into focus's targets as view 1. Mode 1 copies the corners in and out; mode 2 keeps what the live pass left and,
+    // with objects that write no depth, skips the depth's copies back and out: the same targets as mode 1. Last mode 2
+    // with DLSS SR's scene sizes (outer's render size smaller than the game's, the views at the game's size).
+    struct O3Corner {
+        qvfr::mvrpass::TestLiveState lv;
+        std::vector<uint64_t> liveC, oc, od, fc, fd;
+    };
+    O3Corner o3c[5];  // mode 1, mode 2, mode 2 and mode 1 without depth writes, mode 2 without them with SR
+    if (cornerMade) {
+        ComPtr<ID3D11Texture2D> vt = Tex(kOW, kOH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
+        if (vt) dev->CreateRenderTargetView(vt.Get(), nullptr, &g_fwdTVel);
+        for (int i = 0; i < 32; ++i) g_vtFwdRender[i] = (void*)&FakeFinish;
+        g_vtFwdRender[0x48 / 8] = (void*)&FwdRenderExecute;
+        qvfr::mvrpass::SetForwardRenderVtable((uintptr_t)g_vtFwdRender);
+        ComPtr<ID3D11DepthStencilState> noWrite;
+        D3D11_DEPTH_STENCIL_DESC nw{};
+        nw.DepthEnable = TRUE;
+        nw.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+        nw.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+        dev->CreateDepthStencilState(&nw, &noWrite);
+        // View 0 through the corner's transform rounds its depth like view 1 (B20 K4: a few 1e-6 off outer's own
+        // pass): the second draw at outer's depth test would leave some of the objects' pixels.
+        D3D11_DEPTH_STENCIL_DESC tail{};
+        tail.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        tail.FrontFace = tail.BackFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP,
+                                          D3D11_COMPARISON_ALWAYS};
+        dev->CreateDepthStencilState(&tail, &g_fwdTTail);
+        auto run = [&](int mode, bool writes, bool sr) {
+            O3Corner r;
+            qvfr::mvrpass::SetForwardTransparent(mode);
+            g_fwdTNoWrite = writes ? nullptr : noWrite;
+            ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+            ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+            Restore();
+            ctx->ClearRenderTargetView(g_s.focus.halfRtv.Get(), mark);
+            ctx->ClearDepthStencilView(g_s.focus.halfDsv.Get(), D3D11_CLEAR_DEPTH, 0.25f, 0);
+            qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
+                const Set& o = s_oc;
+                const Set& f = g_s.focus;
+                if (r == o.color.Get()) return f.color.Get();
+                if (r == o.depth.Get()) return f.depth.Get();
+                if (r == o.gt0.Get()) return f.gt0.Get();
+                if (r == o.gt2.Get()) return f.gt2.Get();
+                if (r == o.half.Get()) return f.half.Get();
+                if (r == o.halfDepth.Get()) return f.halfDepth.Get();
+                return r;
+            });
+            if (sr) {
+                qvfr::mvrpass::SetSizes(kFW, kFH, kFW, kFH, kFW, kFH);
+                qvfr::mvrpass::SetSceneSizes(kOW, kOH, kFW, kFH);
+                qvfr::mvrpass::SetSrActive(true);
+            } else {
+                qvfr::mvrpass::SetSizes(kFW, kFH, kOW, kOH, kFW, kFH);
+            }
+            qvfr::mvrpass::OnFrameStart(true);
+            qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kFW, kFH);
+            qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+            g_outerSet = &s_oc;
+            FakeTask live{g_vtPhase3};
+            if (!qvfr::mvrpass::BeforeTask((uint8_t*)&live, 0)) RunTask(live);
+            qvfr::mvrpass::AfterTask((uint8_t*)&live);
+            r.liveC = Read(g_s.focus.color.Get());
+            g_fwdTHalf = 1;
+            FakeTask t{g_vtFwdRender};
+            if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+            qvfr::mvrpass::AfterTask((uint8_t*)&t);
+            g_outerSet = nullptr;
+            r.lv = qvfr::mvrpass::TestLiveGet();
+            r.oc = Read(s_oc.color.Get());
+            r.od = Read(s_oc.depth.Get());
+            r.fc = Read(g_s.focus.color.Get());
+            r.fd = Read(g_s.focus.depth.Get());
+            qvfr::mvrpass::TestEnd();
+            qvfr::mvrpass::SetSrActive(false);
+            qvfr::mvrpass::SetSceneSizes(0, 0, 0, 0);
+            qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+            qvfr::mvrpass::TestOriginal(nullptr);
+            return r;
+        };
+        o3c[0] = run(1, true, false);
+        o3c[1] = run(2, true, false);
+        o3c[2] = run(2, false, false);
+        o3c[3] = run(1, false, false);
+        o3c[4] = run(2, false, true);
+        g_fwdTNoWrite.Reset();
+        g_fwdTTail.Reset();
+        qvfr::mvrpass::SetForwardTransparent(2);
+        qvfr::mvrpass::SetForwardRenderVtable(0);
+        g_fwdTVel.Reset();
+    }
     // B20 K5b: the same corner pass with focus's screen texture gt0 as slice 1 of a three-slice array (a G-buffer color
     // with mvr_gbuffer_slices; slices 0 and 2 hold something else). The patched PS declares a Texture2D, which no view of
     // an array is: view 1 must read the slice through a texture of its own. Focus's targets as in the corner run above.
@@ -2376,6 +2469,24 @@ int RunMvrForward() {
     const bool o3Ok = o3KeepOk && o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
                       o3b.transparentOk == 1 && o3Zeros > 0 && o3Zeros == o3Changed && o3OuterZeros == 0 &&
                       o3DepthOff == 0;
+    auto o3cSame = [](const O3Corner& a, const O3Corner& b) {
+        return !a.fc.empty() && a.oc == b.oc && a.od == b.od && a.fc == b.fc && a.fd == b.fd;
+    };
+    const O3Corner &cm1 = o3c[0], &cm2 = o3c[1], &cm2n = o3c[2], &cm1n = o3c[3], &csr = o3c[4];
+    int o3cZeros = 0, o3cChanged = 0, o3cOuterZeros = 0, o3cDepthOff = 0;
+    for (size_t i = 0; i < cm1.fc.size() && i < cm1.liveC.size(); ++i) {
+        o3cZeros += cm1.fc[i] == 0 && cm1.liveC[i] != 0;
+        o3cChanged += cm1.fc[i] != cm1.liveC[i];
+    }
+    for (uint64_t v : cm1.oc) o3cOuterZeros += v == 0;
+    for (size_t i = 0; i < cm1.fd.size() && i < cfD.size(); ++i) o3cDepthOff += cm1.fd[i] != cfD[i];
+    const bool o3cOk = cornerMade && cm1.lv.transparentPasses == 1 && cm1.lv.transparentOk == 1 &&
+                       cm1.lv.transparentKept == 0 && o3cZeros > 0 && o3cZeros == o3cChanged && o3cOuterZeros == 0 &&
+                       o3cDepthOff == 0 && cm2.lv.transparentOk == 1 && cm2.lv.transparentKept >= 3 &&
+                       o3cSame(cm1, cm2) && cm2n.lv.transparentOk == 1 && cm2n.lv.transparentBackSkips == 1 &&
+                       cm2n.lv.transparentOutSkips == 1 && !cm2n.lv.transparentDepthWritten && o3cSame(cm1n, cm2n) &&
+                       csr.lv.transparentOk == 1 && csr.lv.transparentKept == cm2n.lv.transparentKept &&
+                       o3cSame(cm2n, csr);
     const int velPx = (int)(kFW * kFH);
     const bool velSkipOk = g_fill.calls == 1 && g_fill.eye == 0 && g_fill.depth == g_s.focus.gt2.Get() &&
                            g_fill.target == velTex.Get() && lv.velFilled == 1 && lv.velSkippedDraws == 2 &&
@@ -2481,7 +2592,7 @@ int RunMvrForward() {
     qvfr::mvrpass::TestStateCheck(trkChecks, trkMis);
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
-    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
+    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3cOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
                     ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
@@ -2605,5 +2716,13 @@ int RunMvrForward() {
            o3Same(o3m1, o3m2) ? "yes" : "NO", o3m2c.lv.transparentKept, o3ClearPx, o3m2w.lv.transparentKept,
            o3m2w.lv.transparentBackSkips, o3m2w.lv.transparentOutSkips, o3Same(o3m1w, o3m2w) ? "yes" : "NO",
            o3KeepOk ? "OK" : "WRONG");
+    printf("  O3 in the corner layout: mode 1 into focus's targets %u of %u, focus's color: %d px of the transparent "
+           "objects (%d changed), depth %d px off the live pass's, outer's color zeros %d; mode 2: copy-ins skipped %u, "
+           "same as mode 1: %s; without depth writes: back / out skipped %u / %u, same as mode 1: %s; with DLSS SR's "
+           "scene sizes: into focus's targets %u, skipped %u, same: %s (%s)\n",
+           cm1.lv.transparentOk, cm1.lv.transparentPasses, o3cZeros, o3cChanged, o3cDepthOff, o3cOuterZeros,
+           cm2.lv.transparentKept, o3cSame(cm1, cm2) ? "yes" : "NO", cm2n.lv.transparentBackSkips,
+           cm2n.lv.transparentOutSkips, o3cSame(cm1n, cm2n) ? "yes" : "NO", csr.lv.transparentOk,
+           csr.lv.transparentKept, o3cSame(cm2n, csr) ? "yes" : "NO", o3cOk ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }
