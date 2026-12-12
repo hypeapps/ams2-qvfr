@@ -50,8 +50,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
   the debug options. Eye tracking includes the time the focus waits when the tracker loses your eyes, and a switch that
   shows your gaze and the focus edges in the game.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
-- **DLSS** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) and [NVIDIA DLSS5](#nvidia-dlss5) on or off and
-  their options.
+- **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
+  [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
 - **Performance overlay** sets up the performance overlay in the headset (right Ctrl + F3, see
   [below](#performance-overlay)).
 - **Status** lists the problems found at the last game start and what the mod detected, such as the headset, the
@@ -80,7 +80,7 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 
 - **Requirements.** You need an NVIDIA RTX graphics card. Other cards run [AMD FSR](#amd-fsr) instead. In the game's graphics options, turn **TAA on and MSAA off**.
   Without them, the game keeps its own anti-aliasing.
-- **Turn it on.** Open the **DLSS** page of the settings app and turn on **NVIDIA DLSS**. Then restart the game.
+- **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **DLSS or FSR**. Then restart the game.
   DLSS is off by default and starts in the DLAA mode.
 - **Mode.** DLAA renders at 100% and does not upscale. It gives calmer edges and a sharper image than the game's TAA.
   With Super Resolution, the game renders fewer pixels and DLSS upscales them to the size of each view. The Super
@@ -108,14 +108,17 @@ same modes as DLSS, and the same image data from the game. AMD's files come with
 
 - **Experimental.** We tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. We have no AMD or Intel graphics card, so
   FSR there, and FSR 4 in general, is untested. If you try it, please [send us your log](#issue-reporting).
-- **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS** page of the settings
-  app, turn on **NVIDIA DLSS** and restart the game. The modes work as described above. The presets belong to DLSS and
-  have no effect on FSR.
+- **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
+  settings app, turn on **DLSS or FSR** and restart the game. The modes work as described above. The presets belong to
+  DLSS and have no effect on FSR.
+- **Upscaler.** **Auto**, the default, takes DLSS on NVIDIA RTX and FSR on other graphics cards. You can also choose
+  **NVIDIA DLSS** or **AMD FSR**. The change works while you drive, with a short hitch.
 - **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
   `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
-- **On NVIDIA RTX.** DLSS stays the default. `[dlaa] upscaler=fsr` in `qvfr.ini` chooses FSR. It cost more than DLSS in
-  our test on an RTX 5090: 0.9 ms more GPU time and 0.75 ms more CPU time per frame.
-- **Sharpening.** `[dlaa] fsr_sharpness` in `qvfr.ini` turns on FSR's own sharpening, from 0 (off, the default) to 1.
+- **On NVIDIA RTX.** To compare the two, change **Upscaler** on the **Rendering** tab of the settings in the headset
+  (right Ctrl + F2). FSR cost more than DLSS in our test on an RTX 5090: 0.9 ms more GPU time and 0.75 ms more CPU time
+  per frame.
+- **Sharpening.** With FSR, the **DLSS and FSR** page has a slider for FSR's own sharpening. It is off by default.
 
 ## NVIDIA DLSS5
 
@@ -126,7 +129,7 @@ on, and turning DLSS off also turns DLSS5 off.
 - **Requirements.** DLSS5 needs everything DLSS needs, and NVIDIA's model `nvngx_dlssnr.dll` in `x64\qvfr\`. The mod
   does not include the model. When the model is missing, the settings app shows a **Download** button under the DLSS5
   switch. You can also download it here: https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16
-- **Turn it on.** Open the **DLSS** page of the settings app and turn on **NVIDIA DLSS5**. DLSS5 is off by default.
+- **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **NVIDIA DLSS5**. DLSS5 is off by default.
   Its options are in the **DLSS5** card: intensity, style, preset, strength, local tone and structure, auto mask, and how
   the outer view goes through the model. For the outer view, you choose on or off, the resolution, the area, and
   evaluation together with the focus or separately.

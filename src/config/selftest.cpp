@@ -211,7 +211,21 @@ int RunSelfTest(const fs::path& dir) {
         IniFile d = ini;
         d.Set("dlaa", "mode", "dlaa");
         const auto ch = ChangedRestartKeys(ini, d);
-        Expect(Read(d).dlss && !Read(d).dlssUpscale && ch.size() == 1 && ch[0] == "NVIDIA DLSS", "DLAA on needs a restart");
+        Expect(Read(d).dlss && !Read(d).dlssUpscale && ch.size() == 1 && ch[0] == "DLSS or FSR", "DLAA on needs a restart");
+    }
+    {
+        // The upscaler and FSR's sharpening: live, auto for an unknown name and without the key.
+        IniFile d = ini;
+        WriteDlss(d, true);
+        IniFile e = d;
+        Expect(Read(d).upscaler == "auto" && Near(Read(d).fsrSharpness, 0), "the default upscaler is auto");
+        e.Set("dlaa", "upscaler", "fsr");
+        e.Set("dlaa", "fsr_sharpness", "0.35");
+        Expect(Read(e).upscaler == "fsr" && Near(Read(e).fsrSharpness, 0.35f) && ChangedRestartKeys(d, e).empty(),
+               "FSR and its sharpening need no restart");
+        e.Set("dlaa", "upscaler", "xess");
+        e.Set("dlaa", "fsr_sharpness", "7");
+        Expect(Read(e).upscaler == "auto" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is auto, sharpening up to 1");
     }
     {
         // The DLSS options of the DLSS page, in quad views.
@@ -225,7 +239,7 @@ int RunSelfTest(const fs::path& dir) {
         Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(n.dlssOuterScale) == 1 && DlssModeIndex(n.dlssFocusScale) == 0,
                "peripheral Quality: mode=dlss, the focus stays DLAA");
         auto ch = ChangedRestartKeys(ini, d);
-        Expect(ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode of the periphery",
+        Expect(ch.size() == 2 && ch[0] == "DLSS or FSR" && ch[1] == "DLSS or FSR mode of the periphery",
                "started with DLSS off: a DLSS mode needs a restart");
         IniFile dlaa = ini;
         WriteDlss(dlaa, true);
@@ -234,14 +248,14 @@ int RunSelfTest(const fs::path& dir) {
         Expect(ChangedRestartKeys(d, dlaa).empty(), "quad views: back to DLAA needs no restart");
         IniFile off = dlaa;
         WriteDlss(off, false);
-        Expect(ChangedRestartKeys(dlaa, off) == std::vector<std::string>{"NVIDIA DLSS"},
+        Expect(ChangedRestartKeys(dlaa, off) == std::vector<std::string>{"DLSS or FSR"},
                "quad views started with DLAA: DLSS off needs a restart");
         IniFile st = dlaa;
         WriteQuad(st, false);
         IniFile stUp = st;
         WriteDlssScale(stUp, DlssView::Stereo, kDlssModes[1].scale);
         ch = ChangedRestartKeys(st, stUp);
-        Expect(!LiveDlssModes(Read(st)) && ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode",
+        Expect(!LiveDlssModes(Read(st)) && ch.size() == 2 && ch[0] == "DLSS or FSR" && ch[1] == "DLSS or FSR mode",
                "quad views off, started with DLAA: the first upscaling mode needs a restart");
         Expect(LiveDlssModes(Read(stUp)) && ChangedRestartKeys(stUp, st).empty(),
                "quad views off, started with upscaling: DLAA needs no restart");
@@ -270,7 +284,7 @@ int RunSelfTest(const fs::path& dir) {
         Expect(e.GetOr("dlaa", "mode", "") == "dlaa" && ChangedRestartKeys(d, e).empty(),
                "started with upscaling: DLAA in both views needs no restart");
         WriteDlss(e, false);
-        Expect(ChangedRestartKeys(d, e) == std::vector<std::string>{"NVIDIA DLSS"}, "started with upscaling: DLSS off needs a restart");
+        Expect(ChangedRestartKeys(d, e) == std::vector<std::string>{"DLSS or FSR"}, "started with upscaling: DLSS off needs a restart");
     }
     {
         // An ini made by hand: scales without their own keys, stale scales with mode=dlaa, a scale of no mode.
@@ -344,7 +358,7 @@ int RunSelfTest(const fs::path& dir) {
         WriteNr(d, true);
         Settings n = Read(d);
         const auto ch = ChangedRestartKeys(ini, d);
-        Expect(n.nr && n.dlss && d.GetOr("nr", "mode", "") == "final" && ch.size() == 1 && ch[0] == "NVIDIA DLSS",
+        Expect(n.nr && n.dlss && d.GetOr("nr", "mode", "") == "final" && ch.size() == 1 && ch[0] == "DLSS or FSR",
                "DLSS5 on: [nr] mode=final and DLSS on (only DLSS needs a restart)");
         WriteNr(d, false);
         n = Read(d);
@@ -443,7 +457,8 @@ int RunSelfTest(const fs::path& dir) {
     Write(mod / L"amd_fidelityfx_loader_dx12.dll", "MZ amd");
     Expect(rowOf(CheckFiles(mod, false, true), kFsrRow) == (int)Status::Info, "files: one of AMD FSR's two DLLs is a note");
     Write(mod / L"amd_fidelityfx_upscaler_dx12.dll", "MZ amd");
-    Expect(rowOf(CheckFiles(mod, false, true), kFsrRow) == (int)Status::Ok, "files: AMD FSR's DLLs present");
+    Expect(CheckFiles(mod, false, true).fsr && rowOf(CheckFiles(mod, false, true), kFsrRow) == (int)Status::Ok,
+           "files: AMD FSR's DLLs present");
     Expect(rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == -1 &&
                rowOf(CheckFiles(mod, false, true, true), "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Error,
            "files: the DLSS5 model is no row without DLSS5, an error with it");

@@ -31,7 +31,8 @@ struct Snapshot {
     double cpuLoad = -1;       // all logical processors
     std::vector<float> cores;  // each logical processor's load in %
     double ramUsedGb = -1, ramTotalGb = -1;
-    double dlssMs = -1;   // NVIDIA DLSS (SR or DLAA), every view of the frame; < 0 no row
+    double dlssMs = -1;   // DLSS (SR or DLAA) or FSR, every view of the frame; < 0 no row
+    bool fsr = false;    // dlssMs is AMD FSR's
     bool dlss5 = false;   // DLSS5 on: its row
     double dlss5Ms = -1;  // its cost on the game's queue; < 0 none in the last second
     std::wstring clock;  // the local time in the user's Windows time format, without seconds

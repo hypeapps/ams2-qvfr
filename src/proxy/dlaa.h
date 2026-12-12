@@ -52,6 +52,10 @@ void SetGameTaaSwitch(int on);
 // resolve, an upscaler not available here leaves the current one.
 int GetUpscalerSwitch();
 void SetUpscalerSwitch(int fsrOn);
+// What [dlaa] upscaler of the ini gives on this graphics card (auto resolved): 0 = DLSS, 1 = AMD FSR.
+int IniUpscaler();
+// Both upscalers can run here, so a choice between them makes sense.
+bool UpscalerChoice();
 // Benchmark sequence switch dlss_jitter: the jitter sequence while DLSS runs (jitter_seq.h: 0 the game's, 1 full range
 // with the game's 8 phases, 2 full range with NVIDIA's phase count); -1 = [dlaa] jitter. Latched per engine frame.
 int GetJitterSwitch();

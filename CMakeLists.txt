@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(ams2_qvfr VERSION 0.7.0 LANGUAGES C CXX RC)
+project(ams2_qvfr VERSION 0.6.0 LANGUAGES C CXX RC)
 # The pre-release label of this version ("alpha3" for 0.6.0-alpha3), empty for a release. The release tag is
 # v<version>[-<label>], and the settings GUI compares this whole version with GitHub's releases.
 set(QVFR_VERSION_LABEL "")

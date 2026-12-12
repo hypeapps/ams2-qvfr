@@ -762,7 +762,8 @@ bool ReloadConfig(bool force) {
     // Where the render scales are live, mode=dlaa is a scale of 1 (ReadConfig). dlaaSr stays as the game started.
     const bool liveScales = livecfg::RenderScalesLive(c);
     need(n.dlaa != c.dlaa || (n.dlaaSr && !c.dlaaSr && !liveScales), "[dlaa] mode");
-    need(n.dlaaUpscaler != c.dlaaUpscaler || n.dlaaFsrVersion != c.dlaaFsrVersion, "[dlaa] upscaler, fsr_version");
+    need(n.dlaaFsrVersion != c.dlaaFsrVersion, "[dlaa] fsr_version");
+    c.dlaaUpscaler = n.dlaaUpscaler;
     c.dlaaFsrSharpness = n.dlaaFsrSharpness;
     c.dlaaFsrNear = n.dlaaFsrNear;
     c.dlaaFsrFar = n.dlaaFsrFar;

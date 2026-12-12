@@ -720,6 +720,16 @@ void BindModel(Rml::Context* ctx) {
         CheckNow();
     });
     rs("rs_dlss", [](const Settings& a, const Settings& b) { return a.dlss != b.dlss; });
+    c.BindFunc("upscaler", [](Rml::Variant& v) { v = Rml::String(g.s.upscaler); }, [](const Rml::Variant& v) {
+        const Rml::String u = v.Get<Rml::String>();
+        if (u != g.s.upscaler) Set("dlaa", "upscaler", u);
+    });
+    c.BindFunc("fsr_sharpness", [](Rml::Variant& v) { v = (int)std::lround(g.s.fsrSharpness * 100); },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp((int)std::lround(VarFloat(v)), 0, 100);
+                   if (n != (int)std::lround(g.s.fsrSharpness * 100)) Set("dlaa", "fsr_sharpness", Num(n / 100.0f));
+               });
+    c.BindFunc("fsr_dll", [](Rml::Variant& v) { v = g.files.fsr; });
     // DLSS5 itself is live, but the DLSS it turned on starts with the game.
     rs("rs_nr", [](const Settings& a, const Settings& b) { return b.nr && a.dlss != b.dlss; });
     // One row per kind of view (RefreshDlss), each with the same tiles.
@@ -808,6 +818,10 @@ void BindModel(Rml::Context* ctx) {
             if (kv.key == key) return kv.value;
         return {};
     };
+    // FSR runs with these settings: chosen, or auto took it on this graphics card at the last game start.
+    c.BindFunc("fsr_on", [detected](Rml::Variant& v) {
+        v = g.s.upscaler == "fsr" || (g.s.upscaler == "auto" && detected("Upscaler") == "AMD FSR (auto)");
+    });
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
         v = detected("Game TAA").rfind("off", 0) == 0;
     });

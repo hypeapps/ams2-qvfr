@@ -49,13 +49,15 @@ enum class Tab { Rendering, EyeTracking, Dlss5, Hud, Count };
 const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Performance overlay"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
-// DLSS5 on the final images, the performance overlay shown now, or DLSS instead of the game's TAA (dlaa.h).
-enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn };
+// DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
+// two runs (dlaa.h).
+enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn, Upscaler };
 
 // When a row shows (quad views or stereo) and when it is in effect (else dimmed).
 enum Need : unsigned {
     QuadOnly = 1, StereoOnly = 2,            // shown
-    NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128  // in effect
+    NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128,  // in effect
+    NeedBoth = 256, NeedDlssModel = 512  // both upscalers can run; DLSS runs, not FSR
 };
 
 const char* const kDlssPresets[] = {"F", "J", "K", "L", "M"};
@@ -63,6 +65,7 @@ const int kDlssPresetValues[] = {6, 10, 11, 12, 13};
 // DLSS's modes as the settings app's tiles: name and render scale; the tile's bar is the share of pixels (scale squared).
 const char* const kScales[] = {"DLAA", "Quality", "Balanced", "Performance", "Ultra performance"};
 const int kScaleValues[] = {100, 67, 58, 50, 33};
+const char* const kUpscalers[] = {"NVIDIA DLSS", "AMD FSR"};
 const char* const kLayouts[] = {"Full", "Minimal"};
 const int kLayoutValues[] = {1, 0};
 const char* const kPositions[] = {"Bottom", "Top", "Left", "Right"};
@@ -140,7 +143,8 @@ Item Logged(Item it, const char* name) {
 }
 // A DLSS view as the settings app shows it: the name, what it is and the preset, then the mode tiles.
 Item PresetItem(Tab t, const char* label, const char* desc, L k, unsigned need) {
-    Item it = WithOptions(LiveItem(t, R::Choice, label, nullptr, k, need | NeedDlss), kDlssPresets, kDlssPresetValues);
+    Item it = WithOptions(LiveItem(t, R::Choice, label, nullptr, k, need | NeedDlss | NeedDlssModel), kDlssPresets,
+                          kDlssPresetValues);
     it.desc = desc;
     it.optLabel = "Preset";
     return it;
@@ -167,14 +171,17 @@ std::vector<Item> MakeItems() {
         it.need = QuadOnly | NeedMvr;
         v.push_back(it);
     }
-    v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS",
-                       "Replaces the game's TAA (AMD FSR on other graphics cards). Turns back on only in a game started with it",
-                       Src::DlssOn},
+    v.push_back(Needs({rn, R::Toggle, "DLSS or FSR",
+                       "Replaces the game's TAA. Turns back on only in a game started with it", Src::DlssOn},
                       NeedDlss));
+    v.push_back(Needs(WithOptions({rn, R::Choice, "Upscaler", "FSR has the same modes, without the presets",
+                                   Src::Upscaler},
+                                  kUpscalers),
+                      NeedDlss | NeedBoth));
     v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS5",
                        "NVIDIA's model reworks the light and materials of the image. Turns DLSS on", Src::NrOn},
                       NeedDlss | NeedNrFiles));
-    v.push_back(Head(rn, "DLSS presets and modes"));
+    v.push_back(Head(rn, "Presets and modes"));
     v.push_back(PresetItem(rn, "Focus", "The sharp area you look at", L::FocusPreset, QuadOnly));
     v.push_back(ModeItem(rn, "Focus mode", L::FocusRenderScale, QuadOnly));
     v.push_back(PresetItem(rn, "Periphery", "The whole field of view", L::OuterPreset, QuadOnly));
@@ -395,7 +402,7 @@ bool Unavailable(const Item& it) {
     const Config& c = Cfg();
     return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
-           ((it.need & NeedNrFiles) && !NrFiles());
+           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice());
 }
 
 // Some view renders below its size at the scales chosen now.
@@ -413,6 +420,7 @@ bool InEffect(const Item& it) {
     // DLSS's options wait while the game's TAA runs; the DLSS5 switch turns DLSS on with it.
     if ((it.need & NeedDlss) && it.src != Src::DlssOn && it.src != Src::NrOn && !DlssRuns()) return false;
     if ((it.need & NeedNrOuter) && nr::GetKnob(K::Outer) == 0) return false;
+    if ((it.need & NeedDlssModel) && dlaa::GetUpscalerSwitch() == 1) return false;
     return true;
 }
 
@@ -455,6 +463,7 @@ int ValueOf(const Item& it) {
         case Src::NrOn: return nr::FinalOn() ? 1 : 0;
         case Src::HudShow: return hud::Current().enabled ? 1 : 0;
         case Src::DlssOn: return DlssRuns() ? 1 : 0;
+        case Src::Upscaler: return dlaa::GetUpscalerSwitch();
     }
     return 0;
 }
@@ -468,6 +477,7 @@ bool Changed(const Item& it) {
         case Src::HudShow: return hud::Current().enabled != IniCfg().fpsHud.enabled;
         case Src::NrOn: return nr::FinalOn() != NrIni();
         case Src::DlssOn: return DlssRuns() != IniCfg().dlaa;
+        case Src::Upscaler: return Cfg().dlaa && dlaa::GetUpscalerSwitch() != dlaa::IniUpscaler();
     }
     return false;
 }
@@ -483,6 +493,7 @@ void SetValue(const Item& it, int v) {
         case Src::HudShow: hud::SetEnabled(v != 0); break;
         case Src::NrOn: nr::SetFinal(v != 0); break;
         case Src::DlssOn: dlaa::SetGameTaaSwitch(v ? 0 : 1); break;
+        case Src::Upscaler: dlaa::SetUpscalerSwitch(v); break;
     }
 }
 
@@ -498,6 +509,9 @@ void ClearValue(const Item& it) {
             break;
         case Src::DlssOn:
             if (Cfg().dlaa) dlaa::SetGameTaaSwitch(IniCfg().dlaa ? 0 : 1);
+            break;
+        case Src::Upscaler:
+            if (Changed(it)) dlaa::SetUpscalerSwitch(dlaa::IniUpscaler());
             break;
     }
 }
@@ -546,6 +560,7 @@ IniEntry IniOf(const Item& it) {
         case Src::HudShow: return {"fps_hud", "enabled", v ? "1" : "0"};
         case Src::NrOn: return {"nr", "mode", v ? "final" : "off"};
         case Src::DlssOn: return {"dlaa", "mode", v ? (Upscales() ? "dlss" : "dlaa") : "off"};
+        case Src::Upscaler: return {"dlaa", "upscaler", v ? "fsr" : "dlss"};
     }
     return {};
 }

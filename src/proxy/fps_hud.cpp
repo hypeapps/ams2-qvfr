@@ -375,7 +375,7 @@ int Details(Canvas& c, const perf::Snapshot& v) {
     if (v.dlssMs >= 0) {
         Rule(c, gx, y);
         y += kRowPitch;
-        c.Text(L"DLSS", gx, y, c.label, kLabel);
+        c.Text(v.fsr ? L"FSR" : L"DLSS", gx, y, c.label, kLabel);
         c.ValueUnit(gr, y, F(L"%.2f", v.dlssMs), L"ms", c.value);
     }
     if (v.dlss5) {
