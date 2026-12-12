@@ -124,7 +124,8 @@ same modes as DLSS, and the same image data from the game. AMD's files come with
 
 DLSS5 is NVIDIA's neural rendering model. It reworks the light and materials of the finished image, in the focus and
 in the outer view. It works on the DLSS image and uses its motion vectors and depth. Turning DLSS5 on also turns DLSS
-on, and turning DLSS off also turns DLSS5 off.
+on, and turning DLSS off also turns DLSS5 off. DLSS5 runs with NVIDIA DLSS only: with AMD FSR its options are hidden and
+it pauses, and it comes back with DLSS.
 
 - **Requirements.** DLSS5 needs everything DLSS needs, and NVIDIA's model `nvngx_dlssnr.dll` in `x64\qvfr\`. The mod
   does not include the model. When the model is missing, the settings app shows a **Download** button under the DLSS5

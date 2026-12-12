@@ -107,7 +107,7 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
     if (const uint64_t n = b.dlssFrames - a.dlssFrames) v.dlssMs = (b.dlssMs - a.dlssMs) / (double)n;
     const NrCost nc = MeasureNr(a.nr, b.nr);
     v.fsr = dlaa::GetUpscalerSwitch() == 1;
-    v.dlss5 = nc.valid || (Cfg().dlaa && nr::FinalOn());
+    v.dlss5 = nc.valid || (Cfg().dlaa && nr::FinalOn() && !v.fsr);
     if (nc.valid) v.dlss5Ms = nc.totalMs;
     return v;
 }
@@ -461,6 +461,7 @@ NrCost MeasureNr(const nr::Totals& prev, const nr::Totals& cur) {
 const char* NrIdleNote() {
     return !Cfg().dlaa      ? "DLSS is off: turn it on in the settings and restart the game"
            : !nr::FinalOn() ? "DLSS5 is switched off"
+           : dlaa::GetUpscalerSwitch() == 1 ? "DLSS5 runs with NVIDIA DLSS only, not with AMD FSR"
                             : "No images went through DLSS5 in the last second";
 }
 

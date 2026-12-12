@@ -367,7 +367,7 @@ bool QuadSession() { return Cfg().quadMode == QuadMode::Quad; }
 
 std::vector<Tab> Tabs() {
     std::vector<Tab> t = {Tab::Rendering, Tab::EyeTracking};
-    if (Cfg().nrMode || nr::FinalOn()) t.push_back(Tab::Dlss5);
+    if ((Cfg().nrMode || nr::FinalOn()) && dlaa::GetUpscalerSwitch() != 1) t.push_back(Tab::Dlss5);
     t.push_back(Tab::Hud);
     return t;
 }
@@ -402,7 +402,8 @@ bool Unavailable(const Item& it) {
     const Config& c = Cfg();
     return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
-           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice());
+           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice()) ||
+           (it.src == Src::NrOn && dlaa::GetUpscalerSwitch() == 1);
 }
 
 // Some view renders below its size at the scales chosen now.
@@ -1131,6 +1132,7 @@ V Picture() {
         if (it->tiles && Unavailable(*it) && Cfg().dlaa) r.hint = "Changes only in a game started with DLSS upscaling";
         if ((it->need & NeedNrFiles) && !NrFiles())
             r.hint = "Needs NVIDIA's model nvngx_dlssnr.dll in x64\\qvfr: see NVIDIA DLSS5 in the settings app";
+        if (it->src == Src::NrOn && dlaa::GetUpscalerSwitch() == 1) r.hint = "Runs with NVIDIA DLSS only, not with AMD FSR";
         v.rows.push_back(std::move(r));
     }
     v.selected = g.sel;

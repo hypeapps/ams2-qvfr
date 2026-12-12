@@ -518,7 +518,7 @@
                             <div class="value"><span class="num">{{ fsr_sharpness }}</span><span class="unit">%</span></div>
                         </div>
                     </div>
-                    <div class="row">
+                    <div class="row" data-if="!fsr_on">
                         <div class="label">
                             <div class="name">NVIDIA DLSS5 <span class="tag" data-if="rs_nr">Game restart needed</span></div>
                             <div class="desc">NVIDIA's model reworks the light and materials of the finished image. Turns DLSS on. NVIDIA RTX only. Tune it below, or in the headset with right Ctrl + F2</div>
@@ -527,11 +527,11 @@
                             <div class="switch"><input type="checkbox" data-checked="nr"/><div class="knob"/></div>
                         </div>
                     </div>
-                    <div class="banner gaze-warn withbtn" data-if="nr &amp;&amp; !nr_files">
+                    <div class="banner gaze-warn withbtn" data-if="nr &amp;&amp; !nr_files &amp;&amp; !fsr_on">
                         <span class="btext"><span class="banner-title">{{ nr_missing }} missing in x64\qvfr.</span>DLSS5 cannot start. <span data-if="!nr_model">The mod does not include NVIDIA's DLSS5 model: download nvngx_dlssnr.dll and put it in x64\qvfr.</span><span data-if="nr_model">Install the mod again.</span></span>
                         <button class="primary" data-if="!nr_model" data-event-click="open_url('dlssnr')">Download</button>
                     </div>
-                    <div class="banner gaze-warn" data-if="nr &amp;&amp; nr_driver_old">
+                    <div class="banner gaze-warn" data-if="nr &amp;&amp; nr_driver_old &amp;&amp; !fsr_on">
                         <span class="banner-title">DLSS5 needs a newer NVIDIA driver ({{ log_when }}).</span>
                         The installed driver could not start NVIDIA's DLSS5 model, so the game ran with DLSS only. Update the NVIDIA driver.
                     </div>
@@ -566,7 +566,7 @@
                 </div>
             </div>
 
-            <div class="card" data-if="nr">
+            <div class="card" data-if="nr &amp;&amp; !fsr_on">
                 <div class="chead"><span class="ctitle">DLSS5</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="row">
