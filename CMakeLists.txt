@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.28)
 project(ams2_qvfr VERSION 0.6.0 LANGUAGES C CXX RC)
+# The pre-release label of this version ("alpha3" for 0.6.0-alpha3), empty for a release. The release tag is
+# v<version>[-<label>], and the settings GUI compares this whole version with GitHub's releases.
+set(QVFR_VERSION_LABEL "")
+if(QVFR_VERSION_LABEL)
+  set(QVFR_VERSION_FULL "${PROJECT_VERSION}-${QVFR_VERSION_LABEL}")
+else()
+  set(QVFR_VERSION_FULL "${PROJECT_VERSION}")
+endif()
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "This project builds with MSVC x64 only (AMS2 is 64-bit).")
@@ -29,3 +37,4 @@ add_subdirectory(src/proxy_smoke)
 add_subdirectory(src/config)
 add_subdirectory(src/mvr_test)
 add_subdirectory(src/fsr_check)
+add_subdirectory(src/resolve_test)

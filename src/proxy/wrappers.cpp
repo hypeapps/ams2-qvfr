@@ -15,6 +15,7 @@
 #include "experiment.h"
 #include "frame.h"
 #include "gpu.h"
+#include "fps_hud.h"
 #include "panel.h"
 #include "generated/wrappers_0912.h"
 #include "probe.h"
@@ -268,7 +269,8 @@ public:
         vr::Texture_t composed{};
         out = quad::PrepareSubmit(eye, out, bounds, composed);
         if (eye == vr::Eye_Right) gpu::FrameEnd();
-        panel::OnSubmit(eye);  // the tuning panel's keys, picture and overlay (right eye)
+        panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
+        if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
         double t0 = NowMs();
         vr::EVRCompositorError err = CompositorWrapBase::Submit(eye, out, bounds, flags);
         probe::OnSubmitEnd(eye);

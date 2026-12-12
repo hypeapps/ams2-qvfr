@@ -40,6 +40,10 @@ struct MvrVsPatchOptions {
     uint32_t Rows() const { return View0Row() + (view0 ? View0Rows(clip) : 0); }
 };
 
+// The refusal reason (start of `err`) of a shader that declares the patch's constant buffer slot itself; the same text
+// for the pixel shader patch.
+constexpr const char* kSlotUsed = "constant buffer slot already used";
+
 // Row K.x of the view 0 rows (as uint bits) that turns view 0's transform on ("QVFS").
 constexpr uint32_t kMvrVsMagic = 0x53465651;
 

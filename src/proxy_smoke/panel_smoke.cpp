@@ -1,25 +1,29 @@
-// qvfr_proxy_smoke --panel: the tuning panel's picture (panel_ui.h) without the game. RmlUi draws the rows into the
-// texture on a D3D11 device with the debug layer; the picture must hold the background, the red accent and text, change
-// with the selection and not be drawn again without a change, and the "game's" state (a render target, a viewport, a
-// pixel shader resource) must be the same after drawing. With QVFR_PANEL_BMP=<path> the picture is saved there.
+// qvfr_proxy_smoke --panel: the settings panel's picture (panel_ui.h) without the game. RmlUi draws the tabs, rows,
+// side column and action bar into the texture on a D3D11 device with the debug layer; each picture (three tabs
+// with DLSS5 and a three-tab one with the cursor) must hold the background, the red accent and text, the mouse
+// must find the tabs, rows, options, a bar and the actions, the picture must change with the selection and the
+// keys' zone and not be drawn again without a change, and the "game's" state (a render target, a viewport, a pixel
+// shader resource) must be the same after drawing. With QVFR_PANEL_BMP=<path> the pictures are saved next to it
+// (<name>_<n>.bmp).
 #include <windows.h>
 
 #include <d3d11.h>
 #include <d3d11sdklayers.h>
 #include <dxgi.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 #include "panel_ui.h"
 
 namespace {
 
-constexpr unsigned kW = 1320, kH = 1440;
-constexpr char kFooter[] = "Up/Down choose  \xC2\xB7  Left/Right change  \xC2\xB7  Enter switch  \xC2\xB7  Esc close";
-
+constexpr unsigned kW = 1500, kH = 1400;
 IDXGIAdapter1* NvidiaAdapter() {
     IDXGIFactory1* f = nullptr;
     if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) return nullptr;
@@ -132,8 +136,9 @@ int RunPanel() {
             return 1;
         }
         using R = qvfr::panelui::Row;
-        std::vector<R> rows;
-        auto add = [&](R::Kind k, const char* label, const char* value, float fill, bool on, const char* hint) {
+        using V = qvfr::panelui::View;
+        using H = qvfr::panelui::Hit;
+        auto row = [](R::Kind k, const char* label, const char* value, float fill, bool on, const char* hint) {
             R r;
             r.kind = k;
             r.label = label;
@@ -141,85 +146,291 @@ int RunPanel() {
             r.fill = fill;
             r.on = on;
             r.hint = hint;
-            rows.push_back(r);
+            return r;
         };
-        add(R::Head, "DLSS 5 Neural Rendering", "", -1, false, "");
-        add(R::Toggle, "Neural Rendering", "ON", -1, true, "A/B switch, the same as right Ctrl + F8");
-        add(R::Value, "Intensity", "1.00", 1.0f, false, "How much of the model's change reaches the image");
-        add(R::Value, "Style", "2  Cinematic", -1, false, "The model's look; Cinematic: softer, photographic light");
-        add(R::Value, "Preset", "Default", -1, false, "The model's variant; #1 costs about twice the GPU time");
-        add(R::Value, "Strength  *", "1.5x", 0.5f, false,
-            "Multiplies the model's change; above 1 stronger than the model");
-        add(R::Value, "Local tone", "1.00", 0.5f, false, "Light and shadow in small areas (local contrast)");
-        add(R::Value, "Local structure", "1.00", 0.5f, false, "Fine detail and texture of surfaces");
-        add(R::Toggle, "Auto mask", "ON", -1, true, "Leaves flat text and displays as they are");
-        add(R::Head, "DLSS 5 Foveation and performance", "", -1, false, "");
-        add(R::Toggle, "NR on the outer views", "OFF", -1, false,
-            "The periphery too; hides the tone step at the focus edge, +0.5 ms");
-        add(R::Value, "Outer resolution", "1/2", -1, false,
-            "Lower is cheaper; only the model's change is enlarged back");
-        rows.back().dim = true;
-        add(R::Value, "Outer area", "100%", 1.0f, false,
-            "Only this centre part of the periphery goes through the model");
-        rows.back().dim = true;
-        add(R::Value, "Outer evaluation", "With the focus", -1, false,
-            "Separate: the periphery does not change the focus, +0.9 ms");
-        rows.back().dim = true;
-        add(R::Value, "Focus edge blend", "0.20", 0.2f, false,
-            "Width of the blend between the focus and the periphery");
-        add(R::Head, "Settings", "", -1, false, "");
-        add(R::Button, "Save to qvfr.ini", "Saved 3", -1, false,
-            "Writes the options marked * to qvfr.ini");
-        add(R::Button, "Back to the ini", "Enter", -1, false, "Undoes the changes not saved yet");
-        std::vector<qvfr::panelui::Stat> stats = {{"90 fps", "frame rate, 11.1 ms"},
-                                                  {"6.42 ms", "CPU frame (render thread)"},
-                                                  {"11.09 ms", "GPU frame"},
-                                                  {"3.95 ms", "NR on the GPU"}};
-        const std::vector<qvfr::panelui::Stat> parts = {{"3.31 ms", "Model (D3D12)"}, {"0.34 ms", "Queue switches"},
-                                                        {"0.12 ms", "Guides"},        {"0.07 ms", "Pack"},
-                                                        {"0.09 ms", "Unpack"},        {"2.9 MP", "Atlas"}};
-        const char* const head = "Measured, last second";
-        const char* const partsHead = "NR cost parts";
-        const char* const note = "";
-
-        ui.Set(rows, 1, "DLSS 5 tuning", kFooter, stats, head, parts, partsHead, note);
-        std::vector<uint32_t> a, b;
-        if (!ui.Render(ctx) || !ReadBack(dev, ctx, ui.Texture(), a)) {
-            printf("Panel: first render failed\n");
-            return 1;
+        auto choice = [&](const char* label, std::vector<std::string> options, int option, const char* hint) {
+            R r = row(R::Choice, label, "", -1, false, hint);
+            r.options = std::move(options);
+            r.option = option;
+            return r;
+        };
+        auto base = [&](int tab) {
+            V v;
+            v.title = "Mod settings";
+            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Performance overlay"};
+            v.tab = tab;
+            v.selected = 0;
+            v.actions = {"Save to qvfr.ini", "Restore"};
+            v.actionDim = {false, false};
+            v.status = "2 changes not saved";
+            return v;
+        };
+        std::vector<V> views;
+        {
+            V v = base(0);
+            auto preset = [&](const char* label, const char* desc, int option) {
+                R r = choice(label, {"F", "J", "K", "L", "M"}, option, "");
+                r.desc = desc;
+                r.optionsLabel = "Preset";
+                return r;
+            };
+            auto modes = [&](int option, const char* caption) {
+                R r = choice("Mode", {"DLAA", "Quality", "Balanced", "Performance", "Ultra performance"}, option, "");
+                r.tiles = true;
+                r.optionNumbers = {"100", "67", "58", "50", "33"};
+                r.optionBars = {1.0f, 0.4489f, 0.3364f, 0.25f, 0.1089f};
+                r.caption = caption;
+                return r;
+            };
+            v.rows.push_back(row(R::Toggle, "NVIDIA Multi-View Rendering", "ON", -1, true,
+                                 "The outer view draws the scene of its sharp area in the same pass. Saves CPU time "
+                                 "every frame. Turns back on only in a game started with it"));
+            v.rows.push_back(row(R::Toggle, "NVIDIA DLSS", "ON", -1, true,
+                                 "Replaces the game's TAA. Turns back on only in a game started with it"));
+            v.rows.push_back(row(R::Toggle, "NVIDIA DLSS5", "ON", -1, true,
+                                 "NVIDIA's model reworks the light and materials of the image. Turns DLSS on"));
+            v.rows.push_back(row(R::Head, "DLSS presets and modes", "", -1, false, ""));
+            v.rows.push_back(preset("Focus", "The sharp area you look at", 2));
+            v.rows.push_back(modes(0, "1810 x 1518, no upscaling"));
+            v.rows.push_back(preset("Periphery", "The whole field of view", 0));
+            v.rows.back().changed = true;
+            v.rows.push_back(modes(3, "1207 x 1012, upscaled to 2413 x 2024"));
+            v.sideHead = "This session";
+            v.stats = {{"On, performance", "Quad views"}, {"Upscaling", "DLSS"}};
+            qvfr::panelui::Preview& p = v.preview;
+            p.show = true;
+            p.head = "Quad views preview";
+            p.aspect = 5060.0f / 6032;
+            p.areaX = p.areaY = 0.35f;
+            p.areaW = p.areaH = 0.3f;
+            p.sharp = 0.2f;
+            p.outerDensity = 0.4f;
+            p.focusDensity = 1.0f;
+            p.gridW = 6032;
+            p.gridH = 5060;
+            p.outerW = 1207;
+            p.outerH = 1012;
+            p.focusW = 1810;
+            p.focusH = 1518;
+            p.outerSize = "1207 x 1012 to 2413 x 2024 px";
+            p.focusSize = "1810 x 1518 px";
+            views.push_back(v);
         }
-        // Background (dark), the accent (red) and text (light) must all be there.
-        size_t dark = 0, red = 0, light = 0;
-        for (uint32_t p : a) {
-            const int r = p & 0xFF, g = (p >> 8) & 0xFF, bl = (p >> 16) & 0xFF;
-            if (r < 40 && g < 40 && bl < 40) ++dark;
-            if (r > 180 && g < 70 && bl < 70) ++red;
-            if (r > 200 && g > 200 && bl > 200) ++light;
+        {
+            V v = base(1);
+            v.rows.push_back(row(R::Toggle, "Eye tracking", "ON", -1, true, "Off: the sharp area stays straight ahead."));
+            v.rows.back().keys = {"Right Ctrl", "F1"};
+            v.rows.push_back(row(R::Toggle, "Show the gaze", "OFF", -1, false,
+                                 "A white ring where you look. Red where the focus starts to blend in, green where it is sharp"));
+            v.rows.push_back(row(R::Value, "Hold the last gaze", "0.6 s", 0.3f, false,
+                                 "How long the sharp area waits when the eye tracker loses your eyes"));
+            v.rows.push_back(row(R::Head, "Focus shift with eye tracking", "", -1, false, ""));
+            v.rows.push_back(row(R::Value, "Horizontal", "+0%", 0.5f, false, "+ moves both areas away from the nose"));
+            v.rows.push_back(row(R::Value, "Vertical", "+0%", 0.5f, false, "+ moves both areas up"));
+            v.rows.push_back(row(R::Head, "Focus shift without eye tracking", "", -1, false, ""));
+            v.rows.push_back(row(R::Value, "Horizontal", "+0%", 0.5f, false, ""));
+            v.rows.push_back(row(R::Value, "Vertical", "+0%", 0.5f, false, ""));
+            v.rows.push_back(row(R::Head, "Focus edge", "", -1, false, ""));
+            v.rows.push_back(row(R::Value, "Transition thickness", "0.20", 0.4f, false,
+                                 "Width of the blend between the focus and the periphery"));
+            v.rows.back().changed = true;
+            v.sideHead = "Eye tracker";
+            v.stats = {{"Tracking", "State"}, {"Follows your gaze", "Focus"}, {"30 x 30%", "Focus area"}};
+            views.push_back(v);
         }
-        printf("Panel: %ux%u picture: dark %zu, red %zu, light %zu pixels\n", kW, kH, dark, red, light);
-        if (dark < a.size() / 2 || red < 500 || light < 500) ++fails;
-        if (const char* bmp = getenv("QVFR_PANEL_BMP")) {
-            SaveBmp(bmp, a, kW, kH);
-            printf("Panel: picture saved to %s\n", bmp);
+        {
+            V v = base(2);
+            v.rows.push_back(row(R::Toggle, "DLSS5", "ON", -1, true, "Turns DLSS5 off and on again to compare"));
+            v.rows.push_back(row(R::Value, "Intensity", "1.00", 1.0f, false, "How much of the model's change reaches the image"));
+            v.rows.push_back(choice("Style", {"Default", "1", "Cinematic", "3"}, 2,
+                                    "The model's look. Cinematic: softer, photographic light"));
+            v.rows.push_back(choice("Preset", {"Default", "#1", "#2", "#3"}, 0,
+                                    "The model's variant. #1 costs about twice the GPU time"));
+            v.rows.push_back(row(R::Value, "Strength", "1.5x", 0.5f, false, "Multiplies the model's change; above 1 stronger"));
+            v.rows.push_back(row(R::Value, "Local tone", "1.00", 0.5f, false, "Light and shadow in small areas (local contrast)"));
+            v.rows.push_back(row(R::Value, "Local structure", "1.00", 0.5f, false, "Fine detail and texture of surfaces"));
+            v.rows.push_back(row(R::Toggle, "Auto mask", "ON", -1, true, "Leaves flat text and displays as they are"));
+            v.rows.push_back(row(R::Head, "Periphery", "", -1, false, ""));
+            v.rows.push_back(row(R::Toggle, "DLSS5 on the periphery", "OFF", -1, false,
+                                 "The periphery too; hides the tone step at the focus edge, about +0.5 ms"));
+            v.rows.push_back(choice("Resolution", {"Full", "1/2", "1/3"}, 1,
+                                    "Lower is cheaper; only the model's change is enlarged back"));
+            v.rows.back().dim = true;
+            v.rows.push_back(row(R::Value, "Area", "100%", 1.0f, false, "Only this centre part of the periphery goes through the model"));
+            v.rows.back().dim = true;
+            v.rows.push_back(choice("Evaluation", {"With the focus", "Separate"}, 0,
+                                    "Separate: the periphery does not change the focus, about +0.9 ms"));
+            v.rows.back().dim = true;
+            v.sideHead = "Last second";
+            v.bigValue = "3.95";
+            v.bigLabel = "ms DLSS5 on the GPU";
+            v.stats = {{"90 fps", "Frame rate"}, {"11.09 ms", "GPU frame"}, {"6.42 ms", "CPU frame"}};
+            v.detailsHead = "DLSS5 cost";
+            v.details = {{"3.31 ms", "Model"}, {"0.34 ms", "Queue switches"}, {"0.12 ms", "Guides"},
+                         {"0.16 ms", "Pack and unpack"}, {"2.9 MP", "Atlas"}};
+            views.push_back(v);
         }
+        {
+            V v = base(2);  // without DLSS5: three tabs
+            v.tabs = {"Rendering", "Eye tracking", "Performance overlay"};
+            v.rows.push_back(row(R::Toggle, "Show", "OFF", -1, false, ""));
+            v.rows.push_back(choice("Layout", {"Full", "Minimal"}, 0, ""));
+            v.rows.push_back(choice("Position", {"Bottom", "Top", "Left", "Right"}, 0, ""));
+            v.rows.push_back(row(R::Toggle, "Fade when not looking", "OFF", -1, false,
+                                 "With eye tracking, the overlay fades to 10% while you look elsewhere and comes back "
+                                 "when you look at it. Without a gaze it stays fully visible."));
+            v.rows.push_back(row(R::Value, "Size", "100%", 1.0f / 3.0f, false, ""));
+            v.sideHead = "Hotkey";
+            v.keys = {"Right Ctrl", "F3"};
+            v.sideNote = "Shows or hides the overlay at any time";
+            v.cursor = true;
+            v.cursorX = 1250;
+            v.cursorY = 440;
+            views.push_back(v);
+        }
+        std::vector<std::vector<uint32_t>> pictures;
+        std::vector<unsigned> heights;  // each picture's height (the overlay shows the texture down to it)
+        const char* bmp = getenv("QVFR_PANEL_BMP");
+        for (size_t t = 0; t < views.size(); ++t) {
+            ui.Set(views[t]);
+            std::vector<uint32_t> a;
+            if (!ui.Render(ctx) || !ReadBack(dev, ctx, ui.Texture(), a)) {
+                printf("Panel: render of picture %zu failed\n", t);
+                return 1;
+            }
+            // Background (dark), the accent (red) and text (light) must all be there.
+            size_t dark = 0, red = 0, light = 0;
+            for (uint32_t p : a) {
+                const int r = p & 0xFF, g = (p >> 8) & 0xFF, bl = (p >> 16) & 0xFF;
+                if (r < 40 && g < 40 && bl < 40) ++dark;
+                if (r > 180 && g < 70 && bl < 70) ++red;
+                if (r > 200 && g > 200 && bl > 200) ++light;
+            }
+            heights.push_back(ui.ContentHeight());
+            printf("Panel: picture %zu (%ux%u, %u high): dark %zu, red %zu, light %zu pixels\n", t, kW, kH, heights.back(),
+                   dark, red, light);
+            if (dark < a.size() / 2 || red < 500 || light < 500) ++fails;
+            if (bmp) {
+                std::string path = bmp;
+                const size_t dot = path.rfind('.');
+                path.insert(dot == std::string::npos ? path.size() : dot, "_" + std::to_string(t));
+                const std::vector<uint32_t> shown(a.begin(), a.begin() + (size_t)kW * heights.back());
+                SaveBmp(path.c_str(), shown, kW, heights.back());
+                printf("Panel: picture %zu saved to %s\n", t, path.c_str());
+            }
+            pictures.push_back(std::move(a));
+        }
+        // What the mouse finds in the DLSS5 picture (its layout drawn last but one: draw it again).
+        ui.Set(views[2]);
+        ui.Render(ctx, true);
+        int tabsFound = 0, lastTab = -1, rowsFound = 0, options = 0, bars = 0, actions = 0;
+        for (float x = 4; x < kW; x += 8) {
+            const H h = ui.HitTest(x, 84 + 40);
+            if (h.kind == H::Tab && h.index != lastTab) {
+                lastTab = h.index;
+                ++tabsFound;
+            }
+        }
+        for (float y = 160; y < kH - 120; y += 6)
+            if (ui.HitTest(60, y).kind == H::Row) ++rowsFound;
+        float barY = -1;
+        for (float y = 160; y < kH - 120 && (barY < 0 || !options); y += 4)
+            for (float x = 500; x < 1000; x += 6) {
+                const H h = ui.HitTest(x, y);
+                if (h.kind == H::Option) ++options;
+                if (h.kind == H::Bar && barY < 0) {
+                    barY = y;
+                    ++bars;
+                    const float f0 = h.fraction, f1 = ui.HitTest(x + 60, y).fraction;
+                    if (!(f1 > f0) || ui.BarFraction(h.index, x - 1000) != 0.0f || ui.BarFraction(h.index, x + 1000) != 1.0f)
+                        bars = -1000;  // the bar's fraction must grow to the right and stay in 0..1 past its ends
+                }
+            }
+        int close = 0;
+        for (float x = 900; x < kW; x += 8) {  // the action bar right above the key line (82 px each), Close in that line
+            if (ui.HitTest(x, (float)ui.ContentHeight() - 82 - 41).kind == H::Action) ++actions;
+            const H k = ui.HitTest(x, (float)ui.ContentHeight() - 41);
+            if (k.kind == H::Action && k.index == 2) ++close;
+        }
+        printf("Panel: hits: %d tabs, %d row points, %d option points, bar %s, %d action points, %d Close points\n",
+               tabsFound, rowsFound, options, bars > 0 ? "ok" : "MISSING OR WRONG", actions, close);
+        if (tabsFound != 4 || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
+        // The panel is as tall as its tab: the short HUD tab well below the Rendering tab, which fits the texture.
+        printf("Panel: heights: Rendering %u, Performance overlay %u of %u px\n", heights[0], heights[3], kH);
+        if (!(heights[3] + 300 < heights[0]) || heights[0] > kH) ++fails;
+        // The DLSS5 rows are taller than their part: they scroll, the panel keeps its height, and
+        // the keys' row comes into view. Rows scrolled out of it are not found.
+        ui.Set(views[2]);
+        ui.Render(ctx, true);
+        const int lastRow = (int)views[2].rows.size() - 1;
+        auto points = [&](int index) {
+            int n = 0;
+            for (float y = 160; y < (float)kH; y += 4) {
+                const H h = ui.HitTest(60, y);
+                n += (h.kind == H::Row || h.kind == H::Option) && h.index == index;
+            }
+            return n;
+        };
+        const float max = ui.ScrollMax();
+        const bool top = ui.ScrollTop() == 0 && points(0) > 4 && points(lastRow) == 0;
+        const bool barHit = ui.HitTest(988, 400).kind == H::Scroll;
+        ui.Reveal(lastRow);
+        const bool drawn = ui.Render(ctx);
+        const bool end = drawn && std::fabs(ui.ScrollTop() - max) < 1 && points(lastRow) > 4 && points(0) == 0;
+        if (bmp) {
+            std::vector<uint32_t> a;
+            ReadBack(dev, ctx, ui.Texture(), a);
+            a.resize((size_t)kW * ui.ContentHeight());
+            std::string path = bmp;
+            path.insert(path.rfind('.') == std::string::npos ? path.size() : path.rfind('.'), "_2end");
+            SaveBmp(path.c_str(), a, kW, ui.ContentHeight());
+        }
+        ui.DragScroll(170, true);  // the track's top
+        ui.DragScroll(0, false);
+        const bool dragged = ui.Render(ctx) && ui.ScrollTop() == 0;
+        ui.ScrollBy(84);
+        ui.Render(ctx);
+        const bool wheel = std::fabs(ui.ScrollTop() - (std::min)(84.0f, max)) < 1;
+        ui.ScrollBy(-10000);
+        ui.Set(views[0]);
+        ui.Render(ctx, true);
+        const bool none = ui.ScrollMax() == 0 && ui.HitTest(988, 400).kind != H::Scroll;
+        printf("Panel: scroll: DLSS5 tab %u px high, %.0f px out of view; top %s, bar %s, last row %s, drag %s, wheel %s, "
+               "no bar on Rendering %s\n",
+               heights[2], max, top ? "ok" : "WRONG", barHit ? "ok" : "MISSING", end ? "ok" : "WRONG",
+               dragged ? "ok" : "WRONG", wheel ? "ok" : "WRONG", none ? "ok" : "WRONG");
+        if (max < 20 || heights[2] > 1330 || !top || !barHit || !end || !dragged || !wheel || !none) ++fails;
+        for (unsigned h : heights)
+            if (h >= kH) ++fails;  // cut at the texture's end
+        ui.Set(views[2]);
+        ui.Render(ctx, true);
         // No change: no new picture. A new measured value: a new picture. Another selection: a different picture.
-        ui.Set(rows, 1, "DLSS 5 tuning", kFooter, stats, head, parts, partsHead, note);
+        ui.Set(views[2]);
         const bool again = ui.Render(ctx);
-        stats[0].value = "45 fps";
-        ui.Set(rows, 1, "DLSS 5 tuning", kFooter, stats, head, parts, partsHead, note);
+        views[2].stats[0].value = "45 fps";
+        ui.Set(views[2]);
         const bool statDrawn = ui.Render(ctx);
-        stats[0].value = "90 fps";
-        ui.Set(rows, 3, "DLSS 5 tuning", kFooter, stats, head, parts, partsHead, note);
+        views[2].stats[0].value = "90 fps";
+        views[2].selected = 3;
+        ui.Set(views[2]);
+        std::vector<uint32_t> b;
         if (!ui.Render(ctx) || !ReadBack(dev, ctx, ui.Texture(), b)) {
             printf("Panel: second render failed\n");
             return 1;
         }
         size_t diff = 0;
-        for (size_t i = 0; i < a.size(); ++i) diff += a[i] != b[i];
-        printf("Panel: unchanged rows drawn again: %s; a new measured value drawn: %s; another selection changed %zu "
-               "pixels\n",
-               again ? "yes" : "no", statDrawn ? "yes" : "no", diff);
-        if (again || !statDrawn || diff < 1000) ++fails;
+        for (size_t i = 0; i < b.size(); ++i) diff += pictures[2][i] != b[i];
+        views[2].zone = V::Actions;
+        ui.Set(views[2]);
+        std::vector<uint32_t> c;
+        ui.Render(ctx);
+        ReadBack(dev, ctx, ui.Texture(), c);
+        size_t zoneDiff = 0;
+        for (size_t i = 0; i < b.size(); ++i) zoneDiff += b[i] != c[i];
+        printf("Panel: unchanged picture drawn again: %s; a new measured value drawn: %s; another selection changed %zu "
+               "pixels; the action bar's focus %zu\n",
+               again ? "yes" : "no", statDrawn ? "yes" : "no", diff, zoneDiff);
+        if (again || !statDrawn || diff < 1000 || zoneDiff < 200) ++fails;
         // The game's state after drawing.
         ID3D11RenderTargetView* rtv = nullptr;
         ID3D11ShaderResourceView* srv = nullptr;

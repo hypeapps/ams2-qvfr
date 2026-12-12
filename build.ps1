@@ -1,8 +1,11 @@
 # Builds the project: loads the MSVC x64 environment (vcvars64) and runs CMake + Ninja.
-# Usage: .\build.ps1 [-Config Release|Debug] [-Reconfigure]
+# Usage: .\build.ps1 [-Config Release|Debug] [-Reconfigure] [-Diagnostic]
+# -Diagnostic: the diagnostic build for beta testers (QVFR_DIAG_BUILD: the test hotkey on by default); a later build
+# without it configures the normal build again.
 param(
     [ValidateSet('Release', 'Debug')][string]$Config = 'Release',
-    [switch]$Reconfigure
+    [switch]$Reconfigure,
+    [switch]$Diagnostic
 )
 
 if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
@@ -18,8 +21,10 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 
 Push-Location $PSScriptRoot
 try {
-    if ($Reconfigure -or -not (Test-Path build\CMakeCache.txt)) {
-        cmake --preset default
+    $cache = 'build\CMakeCache.txt'
+    $wasDiag = (Test-Path $cache) -and (Select-String -Path $cache -Pattern '^QVFR_DIAG_BUILD:BOOL=ON' -Quiet)
+    if ($Reconfigure -or -not (Test-Path $cache) -or ($wasDiag -ne [bool]$Diagnostic)) {
+        cmake --preset default "-DQVFR_DIAG_BUILD=$(if ($Diagnostic) { 'ON' } else { 'OFF' })"
         if ($LASTEXITCODE) { Write-Error "cmake configure: $LASTEXITCODE"; exit $LASTEXITCODE }
     }
     cmake --build --preset ($Config.ToLower())

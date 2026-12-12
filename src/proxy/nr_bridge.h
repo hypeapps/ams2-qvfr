@@ -157,6 +157,7 @@ public:
     bool ready() const { return ready_; }
     bool failed() const { return failed_; }
     const std::string& why() const { return why_; }
+    bool driverOld() const { return driverOld_; }  // the driver's NGX core answered OutOfDate to the feature
     const std::string& adapter() const { return adapter_; }
     const char* modelPath() const;  // "core", "model", "passthrough" or "not created"
     Stats stats() const { return stats_; }
@@ -167,6 +168,7 @@ private:
     Settings set_;
     bool ready_ = false;
     bool failed_ = false;
+    bool driverOld_ = false;
     std::string why_;
     std::string adapter_;
     Stats stats_;

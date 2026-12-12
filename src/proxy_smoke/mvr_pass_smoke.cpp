@@ -29,6 +29,8 @@
 // are focus L's and focus R's clones (the fake clones module's IsArray and FocusSlice). Outer L's pass, outer R's (focus
 // R's window moved), the focus groups: outer's clones as without MVR, slice 1 untouched by outer R's pass, slices 1 and 2
 // and the depth (the game's: focus at the game's size) as each focus's own pass.
+// MVR's slots (after the first frame): outer's pass draws its quad with a VS that declares VS constant buffer 3 itself
+// (refused by the patch, mvrvs::SlotClash); MVR must be off from the next frame start. Then back on for the next frames.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -80,6 +82,14 @@ ClipOut VSClip(uint id : SV_VertexID) {
     o.pos = float4(lerp(-0.2, 0.2, uv.x), lerp(0.2, -0.2, uv.y), 0.0, 1);
     o.vp = float3(0, 0, 0);
     o.clip = float4(1, 1, 1, 1);
+    return o;
+}
+cbuffer Own3 : register(b3) { float4 own; };
+VsOut VSSlot3(uint id : SV_VertexID) {
+    float2 uv = float2(id & 1, id >> 1);
+    VsOut o;
+    o.pos = float4(lerp(-0.2, 0.2, uv.x), lerp(0.2, -0.2, uv.y), own.x, 1);
+    o.vp = float3(0, 0, 1);
     return o;
 }
 PsOut PSMagenta(ClipOut i) {
@@ -158,7 +168,7 @@ struct Targets {
 struct Scene {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
-    ComPtr<ID3D11VertexShader> vs, vsClip, vsFull;
+    ComPtr<ID3D11VertexShader> vs, vsClip, vsFull, vsSlot3;
     ComPtr<ID3D11PixelShader> ps, psMagenta, psMask;
     ComPtr<ID3D11Buffer> camOuter, camFocus;
     Targets game, focus;  // the game's (outer size) and the fake focus clones
@@ -221,6 +231,8 @@ void BindG(const Targets& t) {
 bool g_bindFirst = false;
 
 // The G-buffer part of a pass: clear and bind `t`, VS slots 0-3 (3 cleared), the grid, the refused quad.
+bool g_slotVs = false;  // the magenta quad with the VS on MVR's slot (VSSlot3)
+
 void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
     ID3D11DeviceContext* c = g_s.ctx;
     if (g_bindFirst) BindG(t);
@@ -247,8 +259,8 @@ void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
     c->Draw(kQuads * 6, 0);
     if (!magenta) return;
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    c->VSSetShader(g_s.vsClip.Get(), nullptr, 0);
-    c->PSSetShader(g_s.psMagenta.Get(), nullptr, 0);
+    c->VSSetShader(g_slotVs ? g_s.vsSlot3.Get() : g_s.vsClip.Get(), nullptr, 0);
+    c->PSSetShader(g_slotVs ? g_s.ps.Get() : g_s.psMagenta.Get(), nullptr, 0);
     c->Draw(4, 0);
 }
 
@@ -549,8 +561,9 @@ int RunMvrPass() {
 
     ComPtr<ID3DBlob> vsCode = Compile("VS", "vs_5_0"), clipCode = Compile("VSClip", "vs_5_0"),
                      fullCode = Compile("VSFull", "vs_5_0"), psCode = Compile("PS", "ps_5_0"),
-                     magCode = Compile("PSMagenta", "ps_5_0"), maskCode = Compile("PSMask", "ps_5_0");
-    if (!vsCode || !clipCode || !fullCode || !psCode || !magCode || !maskCode) return 1;
+                     magCode = Compile("PSMagenta", "ps_5_0"), maskCode = Compile("PSMask", "ps_5_0"),
+                     slot3Code = Compile("VSSlot3", "vs_5_0");
+    if (!vsCode || !clipCode || !fullCode || !psCode || !magCode || !maskCode || !slot3Code) return 1;
     qvfr::mvrvs::TestSetEnabled(true);
     auto vsMake = [&](ID3DBlob* b, ComPtr<ID3D11VertexShader>& out) {
         return SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &out));
@@ -559,7 +572,11 @@ int RunMvrPass() {
         return SUCCEEDED(dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &out));
     };
     bool made = vsMake(vsCode.Get(), g_s.vs) && vsMake(clipCode.Get(), g_s.vsClip) && vsMake(fullCode.Get(), g_s.vsFull) &&
-                psMake(psCode.Get(), g_s.ps) && psMake(magCode.Get(), g_s.psMagenta) && psMake(maskCode.Get(), g_s.psMask);
+                psMake(psCode.Get(), g_s.ps) && psMake(magCode.Get(), g_s.psMagenta) && psMake(maskCode.Get(), g_s.psMask) &&
+                vsMake(slot3Code.Get(), g_s.vsSlot3);
+    const bool slotMarked = !qvfr::mvrvs::IsPatched(g_s.vsSlot3.Get()) && qvfr::mvrvs::SlotClash(g_s.vsSlot3.Get()) &&
+                            !qvfr::mvrvs::SlotClash(g_s.vsClip.Get()) && !qvfr::mvrvs::SlotClash(g_s.vs.Get()) &&
+                            qvfr::mvrvs::TestGet().slotClash == 1;
     const bool vsPatched = qvfr::mvrvs::IsPatched(g_s.vs.Get()) && !qvfr::mvrvs::IsPatched(g_s.vsClip.Get()) &&
                            qvfr::mvrvs::IsPatched(g_s.vsFull.Get());
 
@@ -666,6 +683,29 @@ int RunMvrPass() {
     const std::vector<uint32_t> fC = Read(g_s.focus.color.Get()), fL = Read(g_s.focus.lin.Get()),
                                 fD = Read(g_s.focus.depth.Get()), fM = Read(g_s.focus.mask.Get());
     qvfr::mvrpass::TestEnd();
+    // MVR's slots: a frame whose outer pass draws with the VS on VS constant buffer 3; MVR off from the next frame.
+    const bool slotOffBefore = qvfr::mvrpass::TestSlotOff();
+    g_slotVs = true;
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    BindG(g_s.game);
+    if (!qvfr::mvrpass::BeforeTask((uint8_t*)&g_outer, 0)) RunTask(g_outer);
+    qvfr::mvrpass::AfterTask((uint8_t*)&g_outer);
+    const unsigned slotPasses = qvfr::mvrpass::TestGet().passes;
+    const uint64_t slotDraws = qvfr::mvrpass::TestSlotDraws();
+    qvfr::mvrpass::TestEnd();
+    g_slotVs = false;
+    qvfr::mvrpass::OnFrameStart(true);
+    qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+    BindG(g_s.game);
+    if (!qvfr::mvrpass::BeforeTask((uint8_t*)&g_outer, 0)) RunTask(g_outer);
+    qvfr::mvrpass::AfterTask((uint8_t*)&g_outer);
+    const unsigned slotOffPasses = qvfr::mvrpass::TestGet().passes;
+    const bool slotOff = qvfr::mvrpass::TestSlotOff();
+    qvfr::mvrpass::TestEnd();
+    qvfr::mvrpass::TestSlotReset();
+    const bool slotOk = slotMarked && !slotOffBefore && slotPasses == 1 && slotDraws >= 1 && slotOff &&
+                        slotOffPasses == 0;
     // Negative check, next frame: without the engine's offset view 1 keeps outer's jitter (gate B7) and focus differs.
     g_jitterOff = true;
     qvfr::mvrpass::OnFrameStart(true);
@@ -1527,7 +1567,7 @@ int RunMvrPass() {
     const bool k5Ok = evalK5b(k5, false, k5Text);
     const bool k5sOk = evalK5b(k5s, true, k5sText);
     const bool ok = countsOk && outerOk && focusOk && jitterOk && lateOk && owOk && biasOk && slopeOk && dilateOk &&
-                    directOk && nativeOk && cornerOk && k5Ok && k5sOk && !warnings;
+                    directOk && nativeOk && cornerOk && k5Ok && k5sOk && slotOk && !warnings;
     printf("MVR pass: %s; outer pass %u, stash %s (%u targets, %u masks), binds %u, clears %u, map failures %u, VS sets "
            "patched %u / unpatched %u, slot 3 rebinds %u, copied back %u, SetMultiViewMode failures %u, jitter %s; "
            "focus: build %s, pass %s (runs %d / %d, Finish %d), fills %u (failed %u) (%s)\n",
@@ -1553,6 +1593,10 @@ int RunMvrPass() {
            nFocus[0], stN[1].native, stN[1].copiedBack, nOuter[1], nFocus[1], nativeOk ? "OK" : "WRONG");
     printf("%s", cornerText.c_str());
 printf("%s%s", k5Text.c_str(), k5sText.c_str());
+    printf("  MVR's slots: the VS on constant buffer 3 %s; its frame: MVR passes %u, draws with it %llu; next frame: MVR "
+           "%s, passes %u (%s)\n",
+           slotMarked ? "refused and marked" : "NOT MARKED", slotPasses, (unsigned long long)slotDraws,
+           slotOff ? "off" : "STILL ON", slotOffPasses, slotOk ? "OK" : "WRONG");
     printf("  without the jitter fix (next frame, offset %s): focus color %d px differ, with it %d (%s)\n",
            noJitter ? "unknown" : "STILL KNOWN", nOff, cOff, jitterOk ? "OK" : "WRONG");
     printf("  game's order (nothing bound before outer's task): MVR part %s, stash %s (%u targets), clears %u, map "

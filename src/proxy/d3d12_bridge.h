@@ -27,8 +27,8 @@ namespace qvfr {
 
 // What the bridge keeps of a view: its shared textures, its timing, and its release.
 struct BridgeView {
-    Microsoft::WRL::ComPtr<ID3D12Resource> colour, depth, vectors, exposure, output;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> colour11, depth11, vectors11, exposure11, output11;
+    Microsoft::WRL::ComPtr<ID3D12Resource> colour, depth, vectors, output;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> colour11, depth11, vectors11, output11;
     // Its evaluations' GPU time: two timestamps a submission, read once that submission is through.
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> queries;
     Microsoft::WRL::ComPtr<ID3D12Resource> times;
@@ -74,11 +74,11 @@ public:
     bool wait_for(UINT64 value, DWORD ms);
     void barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to);
 
-    // A view's shared textures (colour, depth R32F, vectors RG16F at w x h; with `exposure` a 1 x 1 R32F exposure;
-    // output at outW x outH) and its timestamp queries. The depth also takes a D3D11 UAV (a shader writes it). False with
+    // A view's shared textures (colour, depth R32F, vectors RG16F at w x h; output at outW x outH) and its timestamp
+    // queries. The depth also takes a D3D11 UAV (a shader writes it). False with
     // Direct3D's result in `hr` (the failed texture logged).
-    bool make_view(BridgeView* v, unsigned w, unsigned h, DXGI_FORMAT colour, bool exposure, unsigned outW, unsigned outH,
-                   DXGI_FORMAT output, HRESULT& hr);
+    bool make_view(BridgeView* v, unsigned w, unsigned h, DXGI_FORMAT colour, unsigned outW, unsigned outH, DXGI_FORMAT output,
+                   HRESULT& hr);
 
     // An evaluation's start: our device alive, the backlog under `backlog` (else `result` = `behind`), a list begun, the
     // queue waiting for D3D11's work so far, the textures in the runtime's states, the first timestamp. False: nothing

@@ -578,7 +578,192 @@ bool RunCase(bool debug, bool rtRegHigh) {
     return ok;
 }
 
+// The clamp of a multisampled texture's size (PatchPsMsDims). One pixel of a shader that writes what
+// GetDimensions returns, for each case: the original, the patched shader without its constant buffer, with the magic
+// value and with another value in it.
+bool RunMsDimsCase(bool debug, const char* name, const char* src) {
+    Out("\n[MS dims] %s\n", name);
+    Dev g;
+    if (!MakeDevice(g, debug)) return false;
+    static const char* kTriVs =
+        "float4 main(uint id : SV_VertexID) : SV_Position {"
+        "  float2 p = float2((id << 1) & 2, id & 2);"
+        "  return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }";
+    ComPtr<ID3DBlob> vsCode = Build(kTriVs, "vs_5_0"), psCode = Build(src, "ps_5_0");
+    if (!vsCode || !psCode) return false;
+    std::vector<uint8_t> patched;
+    qvfr::dxbc::MsDimsPatchInfo inf;
+    std::string err;
+    const auto r = qvfr::dxbc::PatchPsMsDims(psCode->GetBufferPointer(), psCode->GetBufferSize(), 7, patched, &inf, &err);
+    if (r != qvfr::dxbc::MvrPsPatchResult::Patched)
+        return Out("  patch: %s %s\n", r == qvfr::dxbc::MvrPsPatchResult::NotNeeded ? "not needed" : "REFUSED",
+                   err.c_str()),
+               false;
+    Out("  resinfo clamped %u, left %u\n", inf.clamped, inf.skipped);
+    const std::string dis = Disasm(patched.data(), patched.size());
+    Out("  %s\n", LineWith(dis, "min").c_str());
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> orig, ps;
+    if (FAILED(g.dev->CreateVertexShader(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), nullptr, &vs)) ||
+        FAILED(g.dev->CreatePixelShader(psCode->GetBufferPointer(), psCode->GetBufferSize(), nullptr, &orig)) ||
+        FAILED(g.dev->CreatePixelShader(patched.data(), patched.size(), nullptr, &ps)))
+        return Out("  shader creation failed\n"), false;
+    // The multisampled texture: 256 x 128, 4 samples, 3 slices (the array case views all of them).
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 256;
+    td.Height = 128;
+    td.MipLevels = 1;
+    td.ArraySize = 3;
+    td.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+    td.SampleDesc.Count = 4;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> ms;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = td.Format;
+    const bool array = strstr(src, "Texture2DMSArray") != nullptr;
+    sd.ViewDimension = array ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY : D3D11_SRV_DIMENSION_TEXTURE2DMS;
+    sd.Texture2DMSArray.ArraySize = array ? 3 : 0;
+    if (!array) {
+        // A view of slice 0 alone: TEXTURE2DMS of a texture with more slices is not allowed, so a texture of its own.
+        td.ArraySize = 1;
+    }
+    if (FAILED(g.dev->CreateTexture2D(&td, nullptr, &ms)) || FAILED(g.dev->CreateShaderResourceView(ms.Get(), &sd, &srv)))
+        return Out("  texture creation failed\n"), false;
+    D3D11_TEXTURE2D_DESC od = {};
+    od.Width = od.Height = 1;
+    od.MipLevels = od.ArraySize = 1;
+    od.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    od.SampleDesc.Count = 1;
+    od.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> target, staging;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(g.dev->CreateTexture2D(&od, nullptr, &target)) ||
+        FAILED(g.dev->CreateRenderTargetView(target.Get(), nullptr, &rtv)))
+        return Out("  target creation failed\n"), false;
+    od.BindFlags = 0;
+    od.Usage = D3D11_USAGE_STAGING;
+    od.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(g.dev->CreateTexture2D(&od, nullptr, &staging))) return false;
+    auto makeCb = [&](uint32_t magic) {
+        const uint32_t v[4] = {100, 50, magic, 0};
+        D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        D3D11_SUBRESOURCE_DATA init = {v, 0, 0};
+        ComPtr<ID3D11Buffer> b;
+        g.dev->CreateBuffer(&bd, &init, &b);
+        return b;
+    };
+    ComPtr<ID3D11Buffer> cbMagic = makeCb(qvfr::dxbc::kMsDimsMagic), cbOther = makeCb(0x1234);
+    auto draw = [&](ID3D11PixelShader* p, ID3D11Buffer* cb, float out[4]) {
+        g.ctx->ClearState();
+        const D3D11_VIEWPORT vp = {0, 0, 1, 1, 0, 1};
+        g.ctx->RSSetViewports(1, &vp);
+        g.ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+        g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        g.ctx->VSSetShader(vs.Get(), nullptr, 0);
+        g.ctx->PSSetShader(p, nullptr, 0);
+        g.ctx->PSSetShaderResources(0, 1, srv.GetAddressOf());
+        if (cb) g.ctx->PSSetConstantBuffers(7, 1, &cb);
+        g.ctx->Draw(3, 0);
+        g.ctx->CopyResource(staging.Get(), target.Get());
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (FAILED(g.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        memcpy(out, m.pData, 16);
+        g.ctx->Unmap(staging.Get(), 0);
+        return true;
+    };
+    struct Want {
+        const char* what;
+        ID3D11PixelShader* ps;
+        ID3D11Buffer* cb;
+        float w, h;
+    };
+    const Want cases[] = {
+        {"original", orig.Get(), nullptr, 256, 128},
+        {"patched, no constant buffer", ps.Get(), nullptr, 256, 128},
+        {"patched, another value in slot 7", ps.Get(), cbOther.Get(), 256, 128},
+        {"patched, magic value (100 x 50)", ps.Get(), cbMagic.Get(), 100, 50},
+        {"original, magic value in slot 7", orig.Get(), cbMagic.Get(), 256, 128},
+    };
+    bool ok = true;
+    for (const Want& c : cases) {
+        float v[4] = {};
+        const bool read = draw(c.ps, c.cb, v);
+        const bool pass = read && v[0] == c.w && v[1] == c.h && v[2] == (array ? 3.0f : 4.0f);
+        Out("  %-36s %6.1f x %6.1f, %s %.0f  %s\n", c.what, v[0], v[1], array ? "slices" : "samples", v[2],
+            pass ? "ok" : "WRONG");
+        ok = ok && pass;
+    }
+    if (Drain(g)) ok = false;
+    Out("  RESULT: %s\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 }  // namespace
+
+int RunMsDimsTests(bool debug) {
+    int failed = 0;
+    failed += RunMsDimsCase(debug, "Texture2DMS, uint",
+                            "Texture2DMS<float4> t : register(t0);"
+                            "float4 main(float4 p : SV_Position) : SV_Target {"
+                            "  uint w, h, s; t.GetDimensions(w, h, s); return float4(w, h, s, 0); }")
+                  ? 0
+                  : 1;
+    failed += RunMsDimsCase(debug, "Texture2DMS, float",
+                            "Texture2DMS<float4> t : register(t0);"
+                            "float4 main(float4 p : SV_Position) : SV_Target {"
+                            "  float w, h, s; t.GetDimensions(w, h, s); return float4(w, h, s, 0); }")
+                  ? 0
+                  : 1;
+    failed += RunMsDimsCase(debug, "Texture2DMSArray, uint (slices stay)",
+                            "Texture2DMSArray<float4> t : register(t0);"
+                            "float4 main(float4 p : SV_Position) : SV_Target {"
+                            "  uint w, h, e, s; t.GetDimensions(w, h, e, s); return float4(w, h, e, 0); }")
+                  ? 0
+                  : 1;
+    Out("\nMS dims checks: %d failed.\n", failed);
+    return failed ? 1 : 0;
+}
+
+// PatchPsMsDims over a folder of compiled pixel shaders (*.dxbc, e.g. [debug] mvr_ps_dump): each patched
+// one is created, and its disassembly goes to `outDir`.
+int RunMsDimsDir(const std::string& dir, const std::string& outDir) {
+    namespace fs = std::filesystem;
+    Dev g;
+    if (!MakeDevice(g, false)) return 2;
+    if (!outDir.empty()) fs::create_directories(outDir);
+    int files = 0, patched = 0, refused = 0, failed = 0;
+    unsigned clamped = 0, skipped = 0;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.path().extension() != ".dxbc") continue;
+        ++files;
+        std::ifstream in(e.path(), std::ios::binary);
+        std::vector<uint8_t> code((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::vector<uint8_t> out;
+        qvfr::dxbc::MsDimsPatchInfo inf;
+        std::string err;
+        const auto r = qvfr::dxbc::PatchPsMsDims(code.data(), code.size(), 7, out, &inf, &err);
+        skipped += inf.skipped;
+        if (r == qvfr::dxbc::MvrPsPatchResult::Refused) {
+            ++refused;
+            Out("  %s: REFUSED: %s\n", e.path().stem().string().c_str(), err.c_str());
+            continue;
+        }
+        if (r != qvfr::dxbc::MvrPsPatchResult::Patched) continue;
+        ++patched;
+        clamped += inf.clamped;
+        ComPtr<ID3D11PixelShader> ps;
+        const HRESULT hr = g.dev->CreatePixelShader(out.data(), out.size(), nullptr, &ps);
+        const std::string dis = Disasm(out.data(), out.size());
+        if (FAILED(hr) || dis.empty()) ++failed;
+        Out("  %s: clamped %u, left %u, CreatePixelShader %s\n", e.path().stem().string().c_str(), inf.clamped,
+            inf.skipped, SUCCEEDED(hr) ? "ok" : "FAILED");
+        if (!dis.empty() && !outDir.empty()) std::ofstream(fs::path(outDir) / (e.path().stem().string() + ".txt")) << dis;
+    }
+    Out("  %d shaders: patched %d (%u resinfo clamped, %u left), refused %d, failed %d\n", files, patched, clamped,
+        skipped, refused, failed);
+    return failed ? 1 : 0;
+}
 
 int RunPsPatchTests(bool debug) {
     int failed = 0;

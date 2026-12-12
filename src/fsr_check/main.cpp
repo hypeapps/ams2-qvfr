@@ -71,8 +71,7 @@ ID3D11Texture2D* MakeTex(ID3D11Device* d, UINT w, UINT h, DXGI_FORMAT f, UINT bi
     return t;
 }
 
-// The test scene's HDR radiance at a point (pixels of the output grid): stripes and a disc, the game's range (the
-// proxy's fixed exposure is 0.002, so 500 reads as 1).
+// The test scene's HDR radiance at a point (pixels of the output grid): stripes and a disc, in the game's range.
 float Scene(double x, double y, double ow, double oh) {
     const double stripes = 0.5 + 0.5 * std::sin(x * 0.9 + y * 0.35);
     const double dx = x - ow * 0.5, dy = y - oh * 0.5;
@@ -114,8 +113,6 @@ Result Run(ID3D11Device* dev, ID3D11DeviceContext* ctx, UINT ow, UINT oh, double
     std::vector<uint32_t> vectors(w * h, 0);  // a static scene
     ctx->UpdateSubresource(t.depth, 0, nullptr, depth.data(), w * 4, 0);
     ctx->UpdateSubresource(t.vectors, 0, nullptr, vectors.data(), w * 4, 0);
-    const float exposure = 0.002f;
-    if (t.exposure) ctx->UpdateSubresource(t.exposure, 0, nullptr, &exposure, 4, 0);
     double inSum = 0;
     double msSum = 0;
     int msCount = 0;

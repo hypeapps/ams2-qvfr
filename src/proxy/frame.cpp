@@ -24,6 +24,7 @@
 #include "hook_prof.h"
 #include "modern_vr.h"
 #include "nr.h"
+#include "perf.h"
 #include "quad.h"
 #include "sysinfo.h"
 #include "xr_layer.h"
@@ -341,6 +342,18 @@ void AccumulateFrame(const ProxyFrame& p, const gpu::Result* g) {
     if (float o = OtherMs(*g); o >= 0) r.gpuOther.Add(o);
 }
 
+// GPU time of the frame's DLSS steps (every view), < 0 when none ran.
+float DlssMs(const gpu::Result& g) {
+    float sum = 0;
+    bool any = false;
+    for (int k = gpu::DlssOuterL; k <= gpu::DlssFocusR; ++k)
+        if (g.spanMs[k] >= 0) {
+            sum += g.spanMs[k];
+            any = true;
+        }
+    return any ? sum : -1.0f;
+}
+
 // Rows of complete proxy frames (saved at the next WaitGetPoses) once their GPU result is in, or kGpuWait frames
 // later without it. `current` is the frame that just started.
 void ProcessFrames(uint64_t current) {
@@ -381,6 +394,11 @@ void ProcessFrames(uint64_t current) {
         if (!g && waitGpu && current - no <= kGpuWait) break;
         ++g_framesNext;
         if (!p.valid || p.no != no) continue;
+        perf::Sample ps;
+        ps.intervalMs = p.intervalMs > 0 ? p.intervalMs : -1.0f;
+        ps.cpuMs = p.submits && p.lastSubmit >= p.wgpExit ? (float)(p.lastSubmit - p.wgpExit) : -1.0f;
+        ps.gpuMs = g && g->frameMs >= 0 ? g->frameMs : -1.0f;
+        perf::OnFrame(ps, g ? DlssMs(*g) : -1.0f);
         if (g_sessionFrames) WriteFramesRow(g_sessionFrames, p, g, g_sessionFramesT0);
         if (g_bench == Bench::Running && no >= g_runFirstNo) {
             if (g_runFrames) WriteFramesRow(g_runFrames, p, g, g_runFramesT0);
@@ -933,6 +951,11 @@ void PeriodicStats(const char* forced = nullptr) {
     if (!forced && (g_bench == Bench::Running || interval <= 0 || now - g_lastStatsMs < interval * 1000.0)) return;
     double sec = (now - g_lastStatsMs) / 1000.0;
     g_lastStatsMs = now;
+    // With the test hotkey every window names its scenario (a forced one at the change names the one that ended).
+    char scenario[160] = "";
+    if (!forced && Cfg().testKey)
+        snprintf(scenario, sizeof(scenario), "in test scenario %d (%s)", TestScenarioStep(), TestScenarioName());
+    if (!forced && scenario[0]) forced = scenario;
     Log("Stats %.0f s%s%s: %llu frames (%.1f/s), %llu Submit, %zu/%zu distinct textures (L/R)", sec,
         forced ? ", " : "", forced ? forced : "",
         (unsigned long long)g_statsFrames, g_statsFrames / sec, (unsigned long long)g_submitsInInterval,
@@ -1157,8 +1180,14 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         HandleHotkey(newest);
         PeriodicStats();
         ReloadConfig();
-        TestScenarioFrame();
+        TestScenarioFrame([](int step, const char* name) {
+            char why[160];
+            snprintf(why, sizeof(why), "end of test scenario %d (%s)", step, name);
+            PeriodicStats(why);
+        });
         hud::PollHotkey();
+        perf::Tick();
+        hud::UpdateGaze(g_cur.gaze.ok, g_cur.gaze.degX, g_cur.gaze.degY, NowMs());
         g_cur.frozen = g_frozen;
         // The gaze places this frame's focus window (DFR) and the overlay's gaze point; after the hotkeys, so a
         // benchmark that starts now already has the window at the center.

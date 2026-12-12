@@ -161,8 +161,8 @@ bool D3D12Bridge::shared(unsigned w, unsigned h, DXGI_FORMAT format, bool uav, c
     return SUCCEEDED(hr);
 }
 
-bool D3D12Bridge::make_view(BridgeView* v, unsigned w, unsigned h, DXGI_FORMAT colour, bool exposure, unsigned outW,
-                            unsigned outH, DXGI_FORMAT output, HRESULT& hr) {
+bool D3D12Bridge::make_view(BridgeView* v, unsigned w, unsigned h, DXGI_FORMAT colour, unsigned outW, unsigned outH,
+                            DXGI_FORMAT output, HRESULT& hr) {
     D3D12_QUERY_HEAP_DESC qd{};
     qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
     qd.Count = 2;
@@ -175,7 +175,6 @@ bool D3D12Bridge::make_view(BridgeView* v, unsigned w, unsigned h, DXGI_FORMAT c
     return shared(w, h, colour, false, "the colour", v->colour, v->colour11, hr) &&
            shared(w, h, DXGI_FORMAT_R32_FLOAT, true, "the depth", v->depth, v->depth11, hr) &&
            shared(w, h, DXGI_FORMAT_R16G16_FLOAT, false, "the motion vectors", v->vectors, v->vectors11, hr) &&
-           (!exposure || shared(1, 1, DXGI_FORMAT_R32_FLOAT, false, "the exposure", v->exposure, v->exposure11, hr)) &&
            shared(outW, outH, output, true, outputName_, v->output, v->output11, hr) &&
            SUCCEEDED(hr = device_->CreateQueryHeap(&qd, IID_PPV_ARGS(&v->queries))) &&
            SUCCEEDED(hr = device_->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -206,9 +205,9 @@ bool D3D12Bridge::begin_evaluation(ID3D11DeviceContext* context, BridgeView* v, 
     context->Flush();
     queue_->Wait(fence_.Get(), inputs);
 
-    ID3D12Resource* const inputsOf[] = {v->colour.Get(), v->depth.Get(), v->vectors.Get(), v->exposure.Get()};
+    ID3D12Resource* const inputsOf[] = {v->colour.Get(), v->depth.Get(), v->vectors.Get()};
     for (ID3D12Resource* r : inputsOf)
-        if (r) barrier(r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier(r, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     barrier(v->output.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     e.timed = !v->timedAt;  // the last timed one has been read
     if (e.timed)
@@ -221,9 +220,9 @@ bool D3D12Bridge::end_evaluation(BridgeView* v, Evaluating& e) {
         list_->EndQuery(v->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         list_->ResolveQueryData(v->queries.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, v->times.Get(), 0);
     }
-    ID3D12Resource* const inputsOf[] = {v->colour.Get(), v->depth.Get(), v->vectors.Get(), v->exposure.Get()};
+    ID3D12Resource* const inputsOf[] = {v->colour.Get(), v->depth.Get(), v->vectors.Get()};
     for (ID3D12Resource* r : inputsOf)
-        if (r) barrier(r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+        barrier(r, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
     barrier(v->output.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     const UINT64 done = end_list();
     if (!done)

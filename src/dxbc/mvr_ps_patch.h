@@ -34,6 +34,8 @@
 #include <string>
 #include <vector>
 
+#include "mvr_patch.h"
+
 namespace qvfr::dxbc {
 
 struct MvrPsPatchOptions {
@@ -78,7 +80,29 @@ constexpr uint32_t kMvrPsRows = 5;
 constexpr uint32_t kMvrPsConstRow = 3;
 constexpr uint32_t kMvrPsMagic = 0x52465651;
 
+// The refusal reason of a shader that declares one of the extra view's texture slots itself (kSlotUsed: the constant
+// buffer slot).
+constexpr const char* kTexSlotUsed = "texture slot for the extra view already used";
+
 MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOptions& opt, std::vector<uint8_t>& out,
                                MvrPsPatchInfo* info, std::string* err);
+
+// The size of a multisampled texture as the shader sees it (any shader model 4/5 pixel shader). In MVR's corner layout
+// (outer smaller than the game's size) outer's multisampled targets are slice 0 of arrays of the game's size with
+// outer's image in their top left corner, so a shader that turns a UV into texels by the texture's size (resinfo, the game's bloom
+// and luminance passes) reads past outer's corner. The patch clamps each resinfo of a texture2dms(array) to a size
+// from a new constant buffer:
+//   row 0 = (width, height, kMsDimsMagic, 0) as uint: width and height count only while .z holds the magic value,
+//   so the shader computes exactly what the original computes while the buffer is not bound (or holds other data).
+// Width and height of the result are clamped (umin for the uint return type, min for float); depth and mip count
+// stay. A resinfo with the rcpfloat return type, or into another register than a temp, stays as it is (counted).
+constexpr uint32_t kMsDimsMagic = 0x534D5651;  // "QVMS"
+struct MsDimsPatchInfo {
+    uint32_t clamped = 0;  // resinfo instructions clamped
+    uint32_t skipped = 0;  // resinfo of a multisampled texture left as it is
+};
+// Patched: `out` holds the shader with the clamps. NotNeeded: no resinfo of a multisampled texture. Refused: `err`.
+MvrPsPatchResult PatchPsMsDims(const void* code, size_t size, uint32_t cbSlot, std::vector<uint8_t>& out,
+                               MsDimsPatchInfo* info, std::string* err);
 
 }  // namespace qvfr::dxbc

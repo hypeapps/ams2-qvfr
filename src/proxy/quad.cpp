@@ -27,6 +27,8 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "image_check.h"
+#include "live_cfg.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
@@ -44,20 +46,26 @@ namespace qvfr::quad {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
-// DLSS SR in quad views (docs/dlaa-plan.md S2): [dlaa] mode=dlss in a proxy built with the DLSS SDK.
-bool SrConfigured() {
+// DLSS SR in quad views, in a proxy built with the DLSS SDK. A game started with [dlaa] mode=dlss has it from the start;
+// one started with mode=dlaa turns it on at the first render scale below 1 (TurnSrOnLocked) and keeps it for the rest of
+// the process, views at DLAA then at a scale of 1. Until then nothing of SR runs. Render thread (Install: before it).
+bool g_srOn = false;
+bool SrAtStart() {
 #ifdef QVFR_HAVE_DLSS
-    return Cfg().dlaa && Cfg().dlaaSr;
+    // DLSS in the TAA hooks scales the scene up; without them the scene would stay at the render size.
+    return Cfg().dlaa && Cfg().dlaaSr && hooks::Ready(Module::Taa);
 #else
     return false;
 #endif
 }
 
-// Engine layout from M3 and M4.1 (docs/ams2-renderer.md), AMS2AVX.exe build aa43bd68.
-constexpr size_t kTaskCtx = 0x860;       // eye tasks: render context pointer
-constexpr size_t kTaskView = 0x868;      // eye tasks: view number (int)
+// Engine layout from M3 and M4.1 (docs/ams2-renderer.md), AMS2AVX.exe build aa43bd68. The g_ values come from the
+// resolver (set in Install); the constants are the same on every build checked so far.
+size_t g_taskCtx = 0;   // eye tasks: render context pointer
+size_t g_taskView = 0;  // eye tasks: view number (int)
 constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}
 constexpr size_t kSlotSize = 0x18;
 constexpr size_t kCtxCamBlock = 0x190;   // per view camera data; the camera functor fills views 0..2 once per frame
@@ -66,13 +74,13 @@ constexpr size_t kCtxQuery = 0x70c;      // per view lighting environment index 
 // The draw queue the eye groups read (queue copy 0x9c1970): u32 count, then begin and cursor of its entries.
 constexpr size_t kCtxQueueCount = 0x69c, kCtxQueueBegin = 0x6a0, kCtxQueueCursor = 0x6a8;
 constexpr int kFocusView = 2;            // the view number the focus groups run as
-constexpr size_t kAppType = 0x8;         // app singleton: type (5 or 7..9 with a VR device)
-constexpr size_t kAppVr = 0xe0;          // app singleton: engine VR device (_BVROpen)
-constexpr size_t kVrEyeData = 0xa0;      // VR device: per eye data (tangents, eye to head, projection), eye 0 first
-constexpr size_t kVrEyeSize = 0x110;
+size_t g_appType = 0;    // app singleton: type (5 or 7..9 with a VR device)
+size_t g_appVr = 0;      // app singleton: engine VR device (_BVROpen)
+size_t g_vrEyeData = 0;  // VR device: per eye data (tangents, eye to head, projection), eye 0 first
+size_t g_vrEyeSize = 0;
+constexpr size_t kVrEyeMax = 0x200;  // room for one eye's data in the swap
 constexpr size_t kEyeTangents = 0x0;     // eye data: 4 floats {b, -t, -l, r} computed from the projection (0xd6bf30)
 constexpr size_t kEyeProj = 0x90;        // eye data: projection, row vectors, z forward (m20 = -OpenVR m02, m23 = 1)
-constexpr uintptr_t kCamVtable = 0x2115d30;  // camera class vtable (RVA); all view cameras have it
 constexpr size_t kCamView = 0x90;        // camera: view matrix, row vectors (+0x150 returns it times +0x110)
 constexpr size_t kCamProj = 0x110;       // camera: explicit projection (set through vtable +0x210, read by +0x138/+0x150)
 constexpr size_t kCamRotDirty = 0x400;   // camera: rebuild the rotation, the position (the view matrix is stale meanwhile)
@@ -86,15 +94,12 @@ constexpr size_t kMatSize = 0x40;
 // focus tasks are taken from the "add task" calls inside the builder instead.
 constexpr size_t kTaskGroup = 0x848;  // only logged
 constexpr int kExecuteSlot = 0x48 / 8;
-constexpr uintptr_t kBeginEyeVtable = 0x204c940;  // CBeginEye vtable (RVA), Execute 0x9d7670 at +0x48
-constexpr uintptr_t kEndEyeVtable = 0x204c838;    // CEndEye vtable (RVA), Execute 0x9d7900 at +0x48
 constexpr size_t kMaxAdds = 1 << 16;              // "add task" calls recorded per builder call
-constexpr int kIsGroupSlot = 0x28 / 8;            // vtable slot the executor asks first: true for task groups
-constexpr uintptr_t kLeafIsGroup = 0x9bebf0;      // its leaf version (RVA): xor al, al; ret
-// A leaf's Execute ends with `jmp [vtable+0x38]`: Finish (0xcde260) sets state 4 and releases the dependents and the
-// group. A skipped task must still be finished, or the group's scheduler queues it again forever (third M4.5 run).
+// Vtable slot the executor asks first: true for task groups; Id::LeafIsGroup is its leaf version (xor al, al; ret).
+constexpr int kIsGroupSlot = 0x28 / 8;
+// A leaf's Execute ends with `jmp [vtable+0x38]`: Finish (Id::TaskFinish) sets state 4 and releases the dependents and
+// the group. A skipped task must still be finished, or the group's scheduler queues it again forever (third M4.5 run).
 constexpr int kFinishSlot = 0x38 / 8;
-constexpr uintptr_t kTaskFinish = 0xcde260;
 // Task groups (vtable 0x2088310) answer true and their Execute (0xcd1180) runs the children's scheduler.
 // Watchdog: about two seconds of frames in which the focus groups ran but no eye was composed.
 constexpr int kWatchFrames = 144;
@@ -133,18 +138,25 @@ shots::Pair g_allPairs[std::size(g_shotPairs) + kMvrPairs];
 int g_allPairCount = 0;
 
 // Builder patch: three eye loop iterations instead of one, and the group array moved to free stack slots
-// ([rsp+0x58] is a loop temporary, so the original array has room for one group only).
+// ([rsp+0x58] is a loop temporary, so the original array has room for one group only). The original byte is the
+// resolver's value; the patch adds to it.
 struct PatchByte {
-    Anchor anchor;
+    Id site;
     size_t off;
-    uint8_t from, to;
+    Id original;
+    uint8_t add;
 };
 const PatchByte kPatch[] = {
-    {Anchor::BuilderLoopCmp, 2, 0x03, 0x05},        // cmp esi, 3 -> 5: views 2, 3, 4
-    {Anchor::BuilderGroupStore, 4, 0x50, 0x60},     // mov [rsp+rax*8+0x50], r13
-    {Anchor::BuilderGroupLoad, 4, 0x50, 0x60},      // mov rdx, [rsp+rax*8+0x50] (previous group)
-    {Anchor::BuilderPostmainArray, 4, 0x50, 0x60},  // lea rbx, [rsp+0x50] (postmain depends on every group)
+    {Id::BuilderLoopCmp, 2, Id::BuilderLoopEnd, 2},           // cmp esi, 3 -> 5: views 2, 3, 4
+    {Id::BuilderGroupStore, 4, Id::BuilderGroupDisp, 0x10},     // mov [rsp+rax*8+0x50], r13
+    {Id::BuilderGroupLoad, 4, Id::BuilderGroupDisp, 0x10},      // mov rdx, [rsp+rax*8+0x50] (previous group)
+    {Id::BuilderPostmainArray, 4, Id::BuilderGroupDisp, 0x10},  // lea rbx, [rsp+0x50] (postmain depends on every group)
 };
+uint8_t PatchFrom(const PatchByte& p, bool apply) {
+    const uint8_t orig = (uint8_t)hooks::Value(p.original);
+    return apply ? orig : (uint8_t)(orig + p.add);
+}
+uint8_t PatchTo(const PatchByte& p, bool apply) { return PatchFrom(p, !apply); }
 
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_fault{false};
@@ -208,7 +220,7 @@ struct Swap {
     uint8_t block[kCamBlockSize];
     int32_t query = 0;
     uint8_t* vr = nullptr;  // VR device whose view 2 eye data is swapped (null = not swapped)
-    uint8_t eye[kVrEyeSize];
+    uint8_t eye[kVrEyeMax];
     uint8_t* cam = nullptr;  // camera whose projection is swapped (null = not swapped)
     uint8_t camProj[kMatSize];
 };
@@ -272,6 +284,8 @@ struct Focus {
 constexpr int kProjMissLimit = 144;
 // Each eye group's vertical field of view in radians in the latest frame (0: not known), for any thread (ViewFovY).
 std::atomic<float> g_fovY[kGroups] = {};
+// Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
+constexpr uint64_t kConfirmFrames = 900;
 
 std::mutex g_m;
 Graph g_graph;
@@ -380,6 +394,7 @@ struct EyeTasks {
     uint8_t* ltRender = nullptr;  // CLiveTrackRender
 };
 EyeTasks g_eyeTasks[kGroups];  // under g_m, from BuildProfileLocked
+int g_focusBreak = 0;  // test switch focus_break (ProjectionWindowLocked)
 // Crepuscular rays and lens flares of the focus views from outer (sun_fx.h): setting and hotkey.
 bool g_sunOn = true;
 bool g_sunCfg = true;
@@ -398,6 +413,7 @@ struct Cull {
 };
 Cull g_cull;
 bool g_cullFault = false;
+bool g_cullGeomLogged = false;  // the engine block and the eye's edges, once per session
 constexpr int kCullMissLimit = 144;
 constexpr float kCullMargin = 0.05f;  // focus planes pushed out by this much NDC per edge
 alignas(16) uint8_t g_cullBlock[2][focus_cull::kBlockSize];  // the processor keeps a pointer until the next frame
@@ -473,11 +489,11 @@ bool WriteByte(uint8_t* a, uint8_t v) {
 bool WritePatch(bool apply) {
     constexpr size_t n = std::size(kPatch);
     for (const PatchByte& p : kPatch) {
-        uint8_t* a = (uint8_t*)hooks::Address(p.anchor);
-        uint8_t from = apply ? p.from : p.to, to = apply ? p.to : p.from;
+        uint8_t* a = (uint8_t*)hooks::Address(p.site);
+        uint8_t from = PatchFrom(p, apply), to = PatchTo(p, apply);
         if (!a || (a[p.off] != from && a[p.off] != to)) {
             Log("Quad: builder patch not %s: %s+%zu is 0x%02X, expected 0x%02X", apply ? "applied" : "removed",
-                hooks::Name(p.anchor), p.off, a ? a[p.off] : 0, from);
+                hooks::Name(p.site), p.off, a ? a[p.off] : 0, from);
             return false;
         }
     }
@@ -485,23 +501,23 @@ bool WritePatch(bool apply) {
     size_t count = 0;
     for (size_t i = 0; i < n; ++i) {
         const PatchByte& p = kPatch[i];
-        uint8_t* a = (uint8_t*)hooks::Address(p.anchor) + p.off;
-        uint8_t to = apply ? p.to : p.from;
+        uint8_t* a = (uint8_t*)hooks::Address(p.site) + p.off;
+        uint8_t to = PatchTo(p, apply);
         if (*a == to) continue;
         if (!WriteByte(a, to)) {
-            Log("Quad: VirtualProtect failed at %s (error %lu); builder patch left %s", hooks::Name(p.anchor),
+            Log("Quad: VirtualProtect failed at %s (error %lu); builder patch left %s", hooks::Name(p.site),
                 GetLastError(), apply ? "off" : "on");
             for (size_t k = 0; k < i; ++k) {
                 const PatchByte& q = kPatch[k];
-                if (written[k]) WriteByte((uint8_t*)hooks::Address(q.anchor) + q.off, apply ? q.from : q.to);
+                if (written[k]) WriteByte((uint8_t*)hooks::Address(q.site) + q.off, PatchFrom(q, apply));
             }
             return false;
         }
         written[i] = true;
         ++count;
     }
-    Log("Quad: builder patch %s (4 bytes: eye loop for views 2..4, group array at [rsp+0x60])%s",
-        apply ? "applied" : "removed", count ? "" : ", already in place");
+    Log("Quad: builder patch %s (4 bytes: eye loop for views 2..4, group array at [rsp+0x%zX])%s",
+        apply ? "applied" : "removed", hooks::Value(Id::BuilderGroupDisp) + 0x10, count ? "" : ", already in place");
     return true;
 }
 
@@ -783,7 +799,7 @@ void ForwardBuild(uint8_t* task, int group) {
     if (g_qbOn && group >= OuterL && group <= FocusR && (g_qbWant & (1u << group))) {
         g_qbWant &= ~(1u << group);
         uint8_t* ctx = nullptr;
-        if (hooks::TryRead(task + kTaskCtx, &ctx, 8) && ctx) QueueBreakdownLocked(ctx, group);
+        if (hooks::TryRead(task + g_taskCtx, &ctx, 8) && ctx) QueueBreakdownLocked(ctx, group);
     }
     EmptyQueueLocked(group);
     VelocityRecordLocked(group);
@@ -878,7 +894,7 @@ void __fastcall RunTask(uint8_t* task) {
     }
 }
 
-const Anchor kExecSites[] = {Anchor::ExecCallA, Anchor::ExecCallB};
+const Id kExecSites[] = {Id::ExecCallA, Id::ExecCallB};
 const uint8_t kExecOrig[6] = {0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x48};  // mov rcx, rbx; call [rax+0x48]
 uint8_t* g_thunk = nullptr;
 
@@ -1038,7 +1054,7 @@ void BuildProfileLocked() {
             if (!member[g].count(t) || taken.count(t)) continue;
             uintptr_t vt = 0, slot = 0;
             if (!hooks::TryRead(t, &vt, 8) || !hooks::TryRead((void*)(vt + kIsGroupSlot * 8), &slot, 8) ||
-                slot != hooks::ExeBase() + kLeafIsGroup)
+                slot != hooks::Address(Id::LeafIsGroup))
                 continue;  // groups: their Execute runs the children, which are timed themselves
             taken.insert(t);
             items.push_back({t, g, (int)i});
@@ -1221,6 +1237,7 @@ void BuildSkipSetLocked() {
         g_adds.size(), grp[0], grp[1], grp[2], grp[3], now[0], now[1], now[2], now[3]);
     if (why[0]) {
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     // Only tasks added to nothing but the focus sets are skipped: a task (or the focus group itself) that was also
@@ -1235,6 +1252,7 @@ void BuildSkipSetLocked() {
             snprintf(why, sizeof(why), "%s CBeginEye or CEndEye is also in another group", kGroupNames[FocusL + f]);
     if (why[0]) {
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     // Only leaf tasks are skipped. A group's Execute runs its children's scheduler and the executor waits for its
@@ -1247,8 +1265,8 @@ void BuildSkipSetLocked() {
             if (shared.count(t)) continue;
             uintptr_t vt = 0, slot = 0, finish = 0;
             if (!hooks::TryRead(t, &vt, 8) || !hooks::TryRead((void*)(vt + kIsGroupSlot * 8), &slot, 8) ||
-                !hooks::TryRead((void*)(vt + kFinishSlot * 8), &finish, 8) || slot != hooks::ExeBase() + kLeafIsGroup ||
-                finish != hooks::ExeBase() + kTaskFinish) {
+                !hooks::TryRead((void*)(vt + kFinishSlot * 8), &finish, 8) || slot != hooks::Address(Id::LeafIsGroup) ||
+                finish != hooks::Address(Id::TaskFinish)) {
                 ++groups;
                 continue;
             }
@@ -1261,6 +1279,7 @@ void BuildSkipSetLocked() {
     if (why[0]) {
         delete s;
         Log("Quad: focus tasks not recognized (%s); quad <-> outer only off for this graph", why);
+        hooks::CheckFailed("task graph", why);
         return;
     }
     Log("Quad: outer-only mode skips %zu leaf tasks (Execute replaced by Finish; focus L %zu, focus R %zu tasks; %zu also in "
@@ -1274,7 +1293,7 @@ bool GroupsAliveLocked() {
     for (int f = 0; f < 2; ++f) {
         uintptr_t vt[2] = {};
         if (!hooks::TryRead(g_graph.begin[FocusL + f], &vt[0], 8) || !hooks::TryRead(g_graph.end[FocusL + f], &vt[1], 8) ||
-            vt[0] != hooks::ExeBase() + kBeginEyeVtable || vt[1] != hooks::ExeBase() + kEndEyeVtable)
+            vt[0] != hooks::Address(Id::VtBeginEye) || vt[1] != hooks::Address(Id::VtEndEye))
             return false;
     }
     return true;
@@ -1327,9 +1346,9 @@ void StartStallWatch() {
 // The engine's VR device (app+0xe0), or null outside VR. The app type check is the one the engine does before it.
 uint8_t* VrDevice() {
     if (!g_app) return nullptr;
-    int type = *(int*)(g_app + kAppType);
+    int type = *(int*)(g_app + g_appType);
     if (type != 5 && (unsigned)(type - 7) >= 3) return nullptr;
-    return *(uint8_t**)(g_app + kAppVr);
+    return *(uint8_t**)(g_app + g_appVr);
 }
 
 bool NearTan(float a, float b) { return std::fabs(a - b) <= 2e-3f; }
@@ -1338,7 +1357,7 @@ bool NearTan(float a, float b) { return std::fabs(a - b) <= 2e-3f; }
 // builds the matrix from the tangents the game got from GetProjectionMatrix (full FOV in quad mode), so both must match
 // the geometry; otherwise false (and the reason in `why`).
 bool FocusEyeData(const uint8_t* src, const focus::Eye& e, uint8_t* out, char* why, size_t whySize) {
-    memcpy(out, src, kVrEyeSize);
+    memcpy(out, src, g_vrEyeSize);
     const float* tan = (const float*)(src + kEyeTangents);
     const float* m = (const float*)(src + kEyeProj);  // m[i * 4 + j]: row i, column j
     if (!NearTan(tan[0], e.b) || !NearTan(tan[1], -e.t) || !NearTan(tan[2], -e.l) || !NearTan(tan[3], e.r)) {
@@ -1376,14 +1395,19 @@ bool FocusEyeData(const uint8_t* src, const focus::Eye& e, uint8_t* out, char* w
 // The camera of the view 2 slot gets the focus projection; it must be an engine camera that holds exactly the
 // source eye's matrix (the camera functor sets it every frame) and no pending rebuild from FOV.
 bool CameraReady(const uint8_t* cam, const uint8_t* srcEye, char* why, size_t whySize) {
+    static const bool forced = hooks::ForcedCheck("camera_check");
+    if (forced) {
+        snprintf(why, whySize, "camera check failed on purpose ([debug] resolve_fail=camera_check)");
+        return false;
+    }
     if (!cam) {
         snprintf(why, whySize, "no camera in the view 2 slot");
         return false;
     }
     uintptr_t vt = *(const uintptr_t*)cam;
-    if (vt != hooks::ExeBase() + kCamVtable) {
-        snprintf(why, whySize, "camera %p has vtable AMS2AVX.exe+0x%llX, expected +0x%llX", (const void*)cam,
-                 (unsigned long long)(vt - hooks::ExeBase()), (unsigned long long)kCamVtable);
+    if (!hooks::Matches(Id::CamVtable, vt)) {
+        snprintf(why, whySize, "camera %p has vtable AMS2AVX.exe+0x%llX, not the camera class", (const void*)cam,
+                 (unsigned long long)(vt - hooks::ExeBase()));
         return false;
     }
     if (cam[kCamProjDirty]) {
@@ -1415,6 +1439,34 @@ void LogFocusFirst(int group, const uint8_t* src, const uint8_t* foc, const uint
 // did not run for this frame.
 const focus::Eye& WindowEyeLocked(int i) {
     return g_window.frame && g_window.frame == g_frameNo ? g_window.eye[i] : g_focus.geo.eye[i];
+}
+
+// The window the focus projection is made from. Test switch focus_break spoils it while the composition still places
+// the focus image at the window's grid position (x0, y0), so the image check must see a mismatch: 1 moved right by 10%
+// of the window width, 2 enlarged 1.25x around its center, 3 moved right by 3%.
+focus::Eye ProjectionWindowLocked(int i) {
+    focus::Eye e = WindowEyeLocked(i);
+    const float w = e.fr - e.fl, h = e.fb - e.ft;
+    switch (g_focusBreak) {
+        case 1:
+        case 3: {
+            const float dx = (g_focusBreak == 1 ? 0.10f : 0.03f) * w;
+            e.fl += dx;
+            e.fr += dx;
+            break;
+        }
+        case 2: {
+            const float cx = (e.fl + e.fr) * 0.5f, cy = (e.ft + e.fb) * 0.5f;
+            e.fl = cx - 0.625f * w;
+            e.fr = cx + 0.625f * w;
+            e.ft = cy - 0.625f * h;
+            e.fb = cy + 0.625f * h;
+            break;
+        }
+        default:
+            break;
+    }
+    return e;
 }
 
 // Window center tangents of eye i (0 = left) as in the mbucchia layer: the gaze (NDC of the full projection, null =
@@ -1467,6 +1519,11 @@ void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcE
     const float* view = (const float*)(cam + kCamView);
     const uint8_t* eyeBlock = ctx + kCtxCamBlock + kFocusView * kCamBlockSize;  // the source view's after the swap
     focus_cull::Layout lay;
+    if (!g_cullGeomLogged) {
+        g_cullGeomLogged = true;
+        Log("Quad: focus culling geometry (%s, frame %llu): %s", kGroupNames[group], (unsigned long long)g_frameNo,
+            focus_cull::Describe(eyeBlock, view, (const float*)(srcEye + kEyeProj)).c_str());
+    }
     if (!focus_cull::Learn(eyeBlock, view, (const float*)(srcEye + kEyeProj), lay, why, sizeof(why))) {
         CullMissLocked(group, why);
         return;
@@ -1524,11 +1581,11 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
     }
     uint8_t* vr = VrDevice();
     if (!vr) return;
-    uint8_t* eye = vr + kVrEyeData + (kFocusView - 1) * kVrEyeSize;
-    const uint8_t* srcEye = vr + kVrEyeData + (src - 1) * kVrEyeSize;
-    memcpy(s.eye, eye, kVrEyeSize);
+    uint8_t* eye = vr + g_vrEyeData + (kFocusView - 1) * g_vrEyeSize;
+    const uint8_t* srcEye = vr + g_vrEyeData + (src - 1) * g_vrEyeSize;
+    memcpy(s.eye, eye, g_vrEyeSize);
     s.vr = vr;
-    uint8_t data[kVrEyeSize];
+    uint8_t data[kVrEyeMax];
     bool proj = false;
     // Focus R ends in the right Submit texture, which then is the right eye's only image: without this frame's outer
     // R copy it must stay the plain eye view, not the focus window.
@@ -1542,7 +1599,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
     } else if (g_focus.on && !g_focus.projFailed) {
         char why[256] = "";
         uint8_t* cam = *(uint8_t**)(ctx + kCtxSlots + kFocusView * kSlotSize);
-        const focus::Eye& win = WindowEyeLocked(src - 1);
+        const focus::Eye win = ProjectionWindowLocked(src - 1);
         proj = CameraReady(cam, srcEye, why, sizeof(why)) && FocusEyeData(srcEye, win, data, why, sizeof(why));
         run.x0 = win.x0;
         run.y0 = win.y0;
@@ -1556,12 +1613,15 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
                 g_focus.projFailed = true;
                 Log("Quad: focus projection OFF until the next builder call (%s: %s); %s", kGroupNames[group], why,
                     g_execPatched ? "watchdog: outer only" : "the focus groups render the eye views");
+                hooks::CheckFailed("focus projection", why);
                 if (g_execPatched)
                     snprintf(g_autoOuter, sizeof(g_autoOuter), "focus projection check failed (%s)",
                              kGroupNames[group]);
             }
         } else {
             g_focus.projMisses = 0;
+            static uint64_t projected = 0;
+            if (group == FocusR && ++projected == kConfirmFrames) hooks::Confirm();
             if (!g_focus.logged[group]) {
                 g_focus.logged[group] = true;
                 LogFocusFirst(group, srcEye, data, cam);
@@ -1572,9 +1632,9 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
             if (cull) CullLocked(ctx, group, cam, srcEye, data, run);
         }
     }
-    if (!proj) memcpy(data, srcEye, kVrEyeSize);
+    if (!proj) memcpy(data, srcEye, g_vrEyeSize);
     if (proj || src != kFocusView) {
-        memcpy(eye, data, kVrEyeSize);
+        memcpy(eye, data, g_vrEyeSize);
         run.eyeSwapped = true;
     }
     run.projected = proj;
@@ -1585,7 +1645,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
 void MvrWindowLocked(int i) {
     if (!mvrpass::On()) return;
     const bool valid = g_focus.on && !g_focus.projFailed;
-    const focus::Eye& e = WindowEyeLocked(i);
+    const focus::Eye e = ProjectionWindowLocked(i);
     if (!valid || e.fr == e.fl || e.fb == e.ft) {
         mvrpass::SetWindow(i, false, 1, 0, 1, 0, 0, 0);
         return;
@@ -1606,7 +1666,7 @@ void RestoreLocked() {
     memcpy(ctx + kCtxSlots + kFocusView * kSlotSize, s.slot, kSlotSize);
     memcpy(ctx + kCtxCamBlock + kFocusView * kCamBlockSize, s.block, kCamBlockSize);
     memcpy(ctx + kCtxQuery + kFocusView * 4, &s.query, 4);
-    if (s.vr) memcpy(s.vr + kVrEyeData + (kFocusView - 1) * kVrEyeSize, s.eye, kVrEyeSize);
+    if (s.vr) memcpy(s.vr + g_vrEyeData + (kFocusView - 1) * g_vrEyeSize, s.eye, g_vrEyeSize);
     s.vr = nullptr;
 }
 
@@ -2168,7 +2228,7 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
     l.y0 = foc.y0;
     const Config& c = Cfg();
     l.marginPx = (float)c.quadMarginPx;
-    l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the tuning panel's or the NR test step's
+    l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the settings panel's or the NR test step's
     l.legacyEdge = c.legacyEdge;
     l.featherPx = (float)c.quadFeatherPx;
     l.overlay = g_overlay;
@@ -2358,8 +2418,8 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
             Log("Quad: first frame with focus groups (frame %llu, thread %lu)", (unsigned long long)g_frameNo,
                 GetCurrentThreadId());
         }
-        uint8_t* ctx = *(uint8_t**)((uint8_t*)task + kTaskCtx);
-        int view = *(int*)((uint8_t*)task + kTaskView);
+        uint8_t* ctx = *(uint8_t**)((uint8_t*)task + g_taskCtx);
+        int view = *(int*)((uint8_t*)task + g_taskView);
         if (!ctx || view != kFocusView) return;
         SwapInLocked(ctx, g, kSourceView[g], r);
         mvrpass::FocusGroup(g - FocusL, r.projected);
@@ -2463,10 +2523,8 @@ bool ExecuteOnly(uint8_t* task, Fn4 fn) {
 // again when done; the command buffer (vtable 0x2111cb8) has +0x98 set while it records, and its replaying task waits
 // for it (+0x60). Recordings read the engine objects' D3D11 views and sizes, so they must not run while the proxy has
 // focus's clones in those objects: a recording of outer's then holds clone views (B9a run 3, mode 3 flickered).
-constexpr uintptr_t kEngineDevice = 0x2684ea0;  // DAT_142684ea0: pointer to the engine device (RVA)
 constexpr size_t kDevWorkers = 0xf190, kDevIdle = 0xe1c0, kDevQueues = 0xe1d0, kDevQueueStride = 0x30;
 constexpr size_t kQueueA = 0x2, kQueueB = 0xa, kQueueMask = 0x24;
-constexpr uintptr_t kCmdBufVtable = 0x2111cb8;
 constexpr size_t kCmdBufBusy = 0x98;
 constexpr size_t kCtxBufFirst = 0x7e0, kCtxBufEnd = 0x8b8;  // the render context's command buffers (0x7d96f0)
 constexpr double kWorkerWaitMs = 2.0;
@@ -2475,7 +2533,7 @@ constexpr double kWorkerWaitMs = 2.0;
 bool EngineIdle(uint8_t* ctx, const char** why) {
     uint8_t* dev = nullptr;
     uint32_t n = 0, idle = 0;
-    if (!hooks::TryRead((void*)(hooks::ExeBase() + kEngineDevice), &dev, 8) || !dev ||
+    if (!hooks::TryRead((void*)hooks::Address(Id::EngineDevice), &dev, 8) || !dev ||
         !hooks::TryRead(dev + kDevWorkers, &n, 4) || n < 1 || n > 32 || !hooks::TryRead(dev + kDevIdle, &idle, 4)) {
         *why = "the engine's worker state is unreadable";
         return false;
@@ -2492,7 +2550,7 @@ bool EngineIdle(uint8_t* ctx, const char** why) {
         if (((uint32_t)a - (uint32_t)b) & mask) return false;  // queued
         if (k && !(idle & (1u << k))) return false;            // worker k busy
     }
-    const uintptr_t vt = hooks::ExeBase() + kCmdBufVtable;
+    const uintptr_t vt = hooks::Address(Id::CmdBufVtable);
     for (size_t off = kCtxBufFirst; off < kCtxBufEnd; off += 8) {
         uint8_t* buf = nullptr;
         uintptr_t bvt = 0;
@@ -2544,7 +2602,7 @@ void EarlyFocus(int eye) {
         uint8_t* octx = nullptr;
         Safe("early focus (context)", [&] {
             std::lock_guard lock(g_m);
-            if (g_graph.begin[og]) octx = *(uint8_t**)((uint8_t*)g_graph.begin[og] + kTaskCtx);
+            if (g_graph.begin[og]) octx = *(uint8_t**)((uint8_t*)g_graph.begin[og] + g_taskCtx);
         });
         double waited = 0;
         if (!octx) why = "no eye groups";
@@ -2587,9 +2645,9 @@ void EarlyFocus(int eye) {
             why = "the clones are not ready";
             return;
         }
-        uint8_t* ctx = *(uint8_t**)(fBegin + kTaskCtx);
-        const int view = *(int*)(fBegin + kTaskView);
-        if (!ctx || view != kFocusView || ctx != *(uint8_t**)(oBegin + kTaskCtx)) {
+        uint8_t* ctx = *(uint8_t**)(fBegin + g_taskCtx);
+        const int view = *(int*)(fBegin + g_taskView);
+        if (!ctx || view != kFocusView || ctx != *(uint8_t**)(oBegin + g_taskCtx)) {
             why = "focus's CBeginEye has another context or view";
             return;
         }
@@ -2651,22 +2709,24 @@ void EarlyFocus(int eye) {
 // Finish, with focus's view and targets in as for the early SSAO and lights (EarlyFocus); the focus group then skips
 // both. Both tasks belong to focus's group, whose context is outer's (checked), so the buffers are free: outer's own
 // CLiveTrackRender replayed them before its CPhase1Render.
-constexpr uintptr_t kLtBuildExecute = 0xaf96b0, kLtBuildRecord = 0xaf9710, kLtRenderExecute = 0xaf9a20;
-constexpr uintptr_t kLtManager = 0x29e57c0;  // DAT_1429e57c0 (RVA)
-constexpr size_t kLtManagerTrack = 0x268, kCtxLtBuffers = 0x7d0;
 using RecordFn = void(__fastcall*)(uint8_t*);
 bool g_ltCodeChecked = false, g_ltCodeOk = false;
 
-// The two tasks' Execute are at the addresses above (another game build: the step stays off).
+// The two tasks' Execute are the resolver's (otherwise the step stays off).
 bool LiveTrackCodeOk(uint8_t* build, uint8_t* render) {
     if (g_ltCodeChecked) return g_ltCodeOk;
     g_ltCodeChecked = true;
+    if (!hooks::Ready(Module::LiveTrack)) {
+        Log("Quad: MVR live track early: off on this game build (%s; see the Resolve lines)",
+            hooks::Lacks(Module::LiveTrack).c_str());
+        return false;
+    }
     const uintptr_t base = hooks::ExeBase();
     uintptr_t bvt = 0, rvt = 0, bex = 0, rex = 0;
     g_ltCodeOk = hooks::TryRead(build, &bvt, 8) && hooks::TryRead(render, &rvt, 8) &&
                  hooks::TryRead((void*)(bvt + kExecuteSlot * 8), &bex, 8) &&
-                 hooks::TryRead((void*)(rvt + kExecuteSlot * 8), &rex, 8) && bex == base + kLtBuildExecute &&
-                 rex == base + kLtRenderExecute;
+                 hooks::TryRead((void*)(rvt + kExecuteSlot * 8), &rex, 8) && bex == hooks::Address(Id::LtBuildExecute) &&
+                 rex == hooks::Address(Id::LtRenderExecute);
     Log("Quad: MVR live track early: %s (build Execute AMS2AVX.exe+0x%llX, render Execute +0x%llX)",
         g_ltCodeOk ? "the tasks' code matches" : "the tasks' code does NOT match this game build; the step is off",
         (unsigned long long)(bex ? bex - base : 0), (unsigned long long)(rex ? rex - base : 0));
@@ -2678,14 +2738,15 @@ bool LiveTrackRecords(uint8_t* build) {
     uint8_t* ctx = nullptr;
     uint8_t on[2] = {};
     uint64_t buf[2] = {}, track = 0;
-    return hooks::TryRead(build + kTaskCtx, &ctx, 8) && ctx && hooks::TryRead(ctx, on, 2) && on[0] && on[1] &&
-           hooks::TryRead(ctx + kCtxLtBuffers, buf, 16) && buf[0] && buf[1] &&
-           hooks::TryRead((void*)(hooks::ExeBase() + kLtManager + kLtManagerTrack), &track, 8) && track;
+    return hooks::TryRead(build + g_taskCtx, &ctx, 8) && ctx && hooks::TryRead(ctx, on, 2) && on[0] && on[1] &&
+           hooks::TryRead(ctx + hooks::Value(Id::CtxLtBuffers), buf, 16) && buf[0] && buf[1] &&
+           hooks::TryRead((void*)(hooks::Address(Id::LtManager) + hooks::Value(Id::LtManagerTrack)), &track, 8) &&
+           track;
 }
 
 bool RecordOnly(uint8_t* build) {
     __try {
-        ((RecordFn)(hooks::ExeBase() + kLtBuildRecord))(build);
+        ((RecordFn)hooks::Address(Id::LtBuildRecord))(build);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
@@ -2704,7 +2765,7 @@ void EarlyMap(int eye) {
         uint8_t* octx = nullptr;
         Safe("early map (context)", [&] {
             std::lock_guard lock(g_m);
-            if (g_graph.begin[og]) octx = *(uint8_t**)((uint8_t*)g_graph.begin[og] + kTaskCtx);
+            if (g_graph.begin[og]) octx = *(uint8_t**)((uint8_t*)g_graph.begin[og] + g_taskCtx);
         });
         double waited = 0;
         if (!octx) why = "no eye groups";
@@ -2750,11 +2811,11 @@ void EarlyMap(int eye) {
             why = "the clones are not ready";
             return;
         }
-        uint8_t* ctx = *(uint8_t**)(fBegin + kTaskCtx);
-        const int view = *(int*)(fBegin + kTaskView);
+        uint8_t* ctx = *(uint8_t**)(fBegin + g_taskCtx);
+        const int view = *(int*)(fBegin + g_taskView);
         uint8_t* bctx = nullptr;
-        if (!ctx || view != kFocusView || ctx != *(uint8_t**)(oBegin + kTaskCtx) ||
-            !hooks::TryRead(build + kTaskCtx, &bctx, 8) || bctx != ctx) {
+        if (!ctx || view != kFocusView || ctx != *(uint8_t**)(oBegin + g_taskCtx) ||
+            !hooks::TryRead(build + g_taskCtx, &bctx, 8) || bctx != ctx) {
             why = "focus's CBeginEye or live track build has another context or view";
             return;
         }
@@ -2966,9 +3027,10 @@ int g_srScaleSwitch[2] = {-1, -1};  // benchmark sequence: outer's and focus's s
 float SrScale(int which, float ini) {
     return g_srScaleSwitch[which] > 0 ? std::clamp(g_srScaleSwitch[which], 33, 100) / 100.0f : ini;
 }
+float OuterScaleNow() { return SrScale(0, Cfg().dlaaOuterRenderScale); }
+float FocusScaleNow() { return SrScale(1, Cfg().dlaaFocusRenderScale); }
 void ApplySrScalesLocked() {
-    const Config& c = Cfg();
-    const float so = SrScale(0, c.dlaaOuterRenderScale), sf = SrScale(1, c.dlaaFocusRenderScale);
+    const float so = OuterScaleNow(), sf = FocusScaleNow();
     const uint32_t vw[2] = {g_focus.outerW, g_focus.focusTexW}, vh[2] = {g_focus.outerH, g_focus.focusTexH};
     const uint32_t asked[8] = {SizePx(vw[0] * (double)so), SizePx(vh[0] * (double)so),
                                SizePx(vw[1] * (double)sf), SizePx(vh[1] * (double)sf), vw[0], vh[0], vw[1], vh[1]};
@@ -2990,6 +3052,25 @@ void ApplySrScalesLocked() {
     if (live) dlaa::OnSrScalesChanged(sf, so);
     Log("Quad: DLSS SR%s: outer's scene at %u x %u -> %u x %u, focus's at %u x %u -> %u x %u", live ? " (changed live)" : "",
         r[0], r[1], g_focus.outerW, g_focus.outerH, r[2], r[3], g_focus.focusTexW, g_focus.focusTexH);
+}
+
+// Frame start of a game started with mode=dlaa: the first render scale below 1 turns SR on. Only while DLSS computes the
+// views: without it the scene phase would never end at a TAA resolve and nothing would scale it up.
+void TurnSrOnLocked() {
+#ifdef QVFR_HAVE_DLSS
+    if (g_srOn || !g_patched || !g_d3dHooked || !g_focus.engaged || !Cfg().dlaa) return;
+    if (!livecfg::Upscales(OuterScaleNow(), FocusScaleNow()) || !dlaa::EvaluatesNow()) return;
+    ID3D11DeviceContext* imm = gpu::Context();
+    if (!imm) return;
+    g_srOn = true;
+    Log("Quad: DLSS SR turned on while the game runs: outer_render_scale %.3f, focus_render_scale %.3f; the clones watch "
+        "the eye groups again (DLAA at the view sizes until they are ready)",
+        OuterScaleNow(), FocusScaleNow());
+    clones::SetSr(true);
+    dlaa::TurnSrOn(FocusScaleNow(), OuterScaleNow());
+    srcb::Install(imm, !mvrpass::InstancedDrawHooks());
+    srprobe::Install(imm);
+#endif
 }
 
 // First size query of a VR session: the focus window. Only with the engine hooks and the builder patch in place, so a
@@ -3028,7 +3109,7 @@ void SetupLocked(vr::IVRSystem* real) {
                      g_focus.focusTexH);
     mvrpass::SetSizes(g_focus.gameW, g_focus.gameH, g_focus.outerW, g_focus.outerH, g_focus.focusTexW,
                       g_focus.focusTexH);
-    if (SrConfigured()) ApplySrScalesLocked();
+    if (g_srOn) ApplySrScalesLocked();
     g_focus.engaged = true;
     for (int i = 0; i < 2; ++i) {
         float cx = 0, cy = 0;
@@ -3108,18 +3189,32 @@ void Install() {
         return;
     }
     first = false;
-    if (!hooks::EngineAvailable()) {
-        Log("Quad: exe not supported (see the Hooks lines); no engine hooks, the game renders stereo as usual");
+    if (!hooks::Ready(Module::Core)) {
+        Log("Quad: off on this game build (%s; see the Resolve lines); no engine hooks, the game renders stereo as "
+            "usual",
+            hooks::Lacks(Module::Core).c_str());
+        return;
+    }
+    g_taskCtx = hooks::Value(Id::TaskCtx);
+    g_taskView = hooks::Value(Id::TaskView);
+    g_appType = hooks::Value(Id::AppMode);
+    g_appVr = hooks::Value(Id::AppVrDevice);
+    g_vrEyeData = hooks::Value(Id::EyeDataBase);
+    g_vrEyeSize = hooks::Value(Id::EyeDataStride);
+    if (g_vrEyeSize < kEyeProj + kMatSize || g_vrEyeSize > kVrEyeMax) {
+        Log("ERROR: Quad: VR device eye data stride 0x%zX is outside 0x%zX..0x%zX; no engine hooks, the game renders "
+            "stereo as usual",
+            g_vrEyeSize, kEyeProj + kMatSize, kVrEyeMax);
         return;
     }
     Guard("Install", [&] {
         bool ok = true;
-        ok &= hooks::Create(Anchor::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
-        ok &= hooks::Create(Anchor::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
-        ok &= hooks::Create(Anchor::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
-        ok &= hooks::Create(Anchor::BonnetReflectionCtor, (void*)D_BonnetCtor, (void**)&o_bonnetCtor);
-        ok &= hooks::Create(Anchor::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
-        ok &= hooks::Create(Anchor::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
+        ok &= hooks::Create(Id::BuilderOculusRift, (void*)D_Builder, (void**)&o_builder);
+        ok &= hooks::Create(Id::BeginEyeCtor, (void*)D_BeginCtor, (void**)&o_beginCtor);
+        ok &= hooks::Create(Id::EndEyeCtor, (void*)D_EndCtor, (void**)&o_endCtor);
+        ok &= hooks::Create(Id::BonnetReflectionCtor, (void*)D_BonnetCtor, (void**)&o_bonnetCtor);
+        ok &= hooks::Create(Id::BeginEyeExecute, (void*)D_BeginExec, (void**)&o_beginExec);
+        ok &= hooks::Create(Id::EndEyeExecute, (void*)D_EndExec, (void**)&o_endExec);
         if (!ok) {
             // Without the ctor hooks the patched loop would hand views 3 and 4 to the engine.
             hooks::DisableAll();
@@ -3128,20 +3223,15 @@ void Install() {
         }
         g_installed = true;
         Log("Quad: engine hooks installed (builder, eye task ctors, CBeginEye/CEndEye Execute)");
-        // The getter returns the static app object through lea rax, [rip+disp32] at +0x20.
-        const uint8_t* lea = (const uint8_t*)hooks::Address(Anchor::AppGetter) + 0x20;
-        if (lea[0] == 0x48 && lea[1] == 0x8D && lea[2] == 0x05) {
-            g_app = const_cast<uint8_t*>(lea) + 7 + *(const int32_t*)(lea + 3);
-            Log("Quad: app object at AMS2AVX.exe+0x%llX (VR device eye data swapped with the view 2 fields)",
-                (unsigned long long)((uintptr_t)g_app - hooks::ExeBase()));
-        } else {
-            Log("Quad: app getter does not match; eye data not swapped (focus L lighting uses the right eye)");
-        }
+        g_app = (uint8_t*)hooks::Address(Id::AppObject);
+        Log("Quad: app object at AMS2AVX.exe+0x%llX (VR device eye data swapped with the view 2 fields)",
+            (unsigned long long)((uintptr_t)g_app - hooks::ExeBase()));
         g_patched = WritePatch(true);
         // Clones (M7.3): the factory hooks must be in place before the engine creates its render target pool.
         if (g_patched) clones::InstallEngineHooks();
         // DLSS SR (dlaa-plan S2): each group's scene phase in its kind's scene set at the render size.
-        if (g_patched && SrConfigured()) {
+        if (g_patched && SrAtStart()) {
+            g_srOn = true;
             clones::SetSr(true);
             Log("Quad: DLSS SR: the scene renders at outer_render_scale %.3f of outer's size and focus_render_scale "
                 "%.3f of focus's, DLSS scales it to the view size at the TAA resolve",
@@ -3149,10 +3239,14 @@ void Install() {
         }
         // Sun effects: the shader creation hook must be in place before the game makes its effect shaders.
         if (g_patched) sunfx::Install();
+        // The shader patches serve only the MVR passes, which need their engine values.
+        const bool mvrReady = hooks::Ready(Module::Mvr);
+        if (g_patched && !mvrReady && (Cfg().mvrVsPatch || Cfg().mvrPsPatch || Cfg().mvrGbuffer))
+            Log("MVR: off on this game build (%s; see the Resolve lines)", hooks::Lacks(Module::Mvr).c_str());
         // MVR gate B6: the vertex shader hook must be in place before the game makes its scene shaders.
-        const bool mvrVs = g_patched && Cfg().mvrVsPatch && mvrvs::Install();
+        const bool mvrVs = g_patched && mvrReady && Cfg().mvrVsPatch && mvrvs::Install();
         // MVR gate B9b: the pixel shader patch runs in the sun effects hook and needs NVAPI from mvr_vs.
-        if (g_patched && Cfg().mvrPsPatch) {
+        if (g_patched && mvrReady && Cfg().mvrPsPatch) {
             if (mvrVs)
                 mvrps::Install();
             else
@@ -3164,14 +3258,18 @@ void Install() {
             taaviews::Install();
         }
         // Quad <-> outer only needs the focus tasks from the builder's "add task" calls and the executor patch.
-        if (g_patched && hooks::Create(Anchor::TaskGroupAddTask, (void*)D_AddTask, (void**)&o_addTask))
+        const bool watchdog = hooks::Ready(Module::Watchdog);
+        if (g_patched && watchdog && hooks::Create(Id::TaskGroupAddTask, (void*)D_AddTask, (void**)&o_addTask))
             g_execPatched = PatchExecutor();
         if (g_execPatched) StartStallWatch();
+        else if (g_patched && !watchdog)
+            Log("Quad: no quad <-> outer only switch on this game build (%s; see the Resolve lines)",
+                hooks::Lacks(Module::Watchdog).c_str());
         else if (g_patched)
             Log("Quad: no add-task hook; no quad <-> outer only switch");
         // MVR gate B8: needs the patched VS (mvr_vs) and the executor thunk (it skips the focus groups' pass).
         // S2.2: with DLSS SR the G-buffer pass runs at the scene sets' render sizes (mvrpass::SetSceneSizes).
-        if (Cfg().mvrGbuffer && g_execPatched && Cfg().mvrVsPatch) {
+        if (Cfg().mvrGbuffer && g_execPatched && Cfg().mvrVsPatch && mvrReady) {
             mvrpass::SetJitterSource(&dlaa::FrameJitter);
             mvrpass::Install();
             fwdrec::Install();  // O2 step 3 (mvr_velocity_record_skip); logs it
@@ -3190,10 +3288,12 @@ void Install() {
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
-        else if (Cfg().mvrGbuffer)
+        else if (Cfg().mvrGbuffer && mvrReady)
             Log("MVR G-buffer: off (needs [debug] mvr_vs_patch=1 and the executor patch)");
-        Log("Quad: focus culling %s (scene gather, processor and queue copy %s)", Cfg().focusCull ? "on" : "off",
-            focus_cull::Available() ? "found" : "NOT FOUND: culling stays off");
+        const bool cullFound = focus_cull::Available();
+        Log("Quad: focus culling %s (scene gather, processor and queue copy %s%s%s)", Cfg().focusCull ? "on" : "off",
+            cullFound ? "found" : "NOT FOUND: culling stays off", cullFound ? "" : "; ",
+            cullFound ? "" : hooks::Lacks(Module::Cull).c_str());
     });
     g_overlay = g_overlayCfg = Cfg().overlay;
     g_follow = g_followCfg = Cfg().followGaze;
@@ -3243,8 +3343,9 @@ void OnFrameStart() {
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         srcb::OnFrameStart();
-        if (g_focus.engaged && SrConfigured()) ApplySrScalesLocked();
-        const bool srNow = SrConfigured() && dlaa::SrWanted();
+        TurnSrOnLocked();
+        if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
+        const bool srNow = g_srOn && dlaa::SrWanted();
         clones::SetSrActive(srNow);
         mvrpass::SetSrActive(srNow);
         clones::OnFrameStart(gpu::Context(), g_clonesOn && g_focus.on);
@@ -3376,8 +3477,9 @@ void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
         if (g_d3dHooked) clones::InstallD3DHooks(imm);
         if (g_d3dHooked) mvrpass::InstallD3DHooks(imm);
         // S2.1: constants after TAA at the view size (S2.2: the instanced draws through mvr_pass's hooks when it has them)
-        if (g_d3dHooked && SrConfigured()) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
-        if (g_d3dHooked && SrConfigured()) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
+        if (g_d3dHooked) srcb::Prepare(imm);
+        if (g_d3dHooked && g_srOn) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
+        if (g_d3dHooked && g_srOn) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
     });
 }
 
@@ -3494,6 +3596,7 @@ void LogStats(bool totals) {
         mvrpass::LogStats(totals);
         taaviews::LogStats(totals);
         windscreen::LogStats();
+        imgcheck::LogStats(totals);
     });
 }
 
@@ -3517,7 +3620,10 @@ struct Switch {
 const Switch kSwitches[] = {
     {"mvr", true, 0, 1, [] { return (int)g_mvrOn; }, [](int v) { g_mvrOn = v != 0; }},
     {"focus_cull", false, 0, 1, [] { return (int)g_cullOn; }, [](int v) { g_cullOn = v != 0; }},
+    {"clones", false, 0, 1, [] { return (int)g_clonesOn; }, [](int v) { g_clonesOn = v != 0; }},
     {"sun_effects", false, 0, 1, [] { return (int)g_sunOn; }, [](int v) { g_sunOn = v != 0; }},
+    // Image check test: the focus projection from a spoiled window (ProjectionWindowLocked).
+    {"focus_break", false, 0, 3, [] { return g_focusBreak; }, [](int v) { g_focusBreak = v; }},
     {"taa_views", false, 0, 1, [] { return (int)g_taaOn; }, [](int v) { g_taaOn = v != 0; }},
     {"taa_motion_fix", false, 0, 1, [] { return (int)taaviews::GetMotionFix(); },
      [](int v) { taaviews::SetMotionFix(v != 0); }},
@@ -3527,11 +3633,14 @@ const Switch kSwitches[] = {
      [](int v) { windscreen::SetLayers(v != 0); }},
     {"windscreen_depth", false, 0, 3, [] { return windscreen::GetDepth(); }, [](int v) { windscreen::SetDepth(v); }},
     {"outer_only", false, 0, 1, [] { return (int)g_userOuter; }, [](int v) { g_userOuter = v != 0; }},
+    {"follow_gaze", false, 0, 1, [] { return (int)g_follow; }, [](int v) { g_follow = v != 0; }},
+    {"gaze_overlay", false, 0, 1, [] { return (int)g_overlay; }, [](int v) { g_overlay = v != 0; }},
     {"task_profile", false, 0, 1, [] { return (int)g_profOn.load(); }, [](int v) { g_profOn = v != 0; }},
     {"clones_map_cache", false, 0, 1, [] { return (int)clones::GetMapCache(); },
      [](int v) { clones::SetMapCache(v != 0); }},
     {"clones_lt_full", false, 0, 1, [] { return (int)clones::GetLiveTrackFull(); },
      [](int v) { clones::SetLiveTrackFull(v != 0); }},
+    {"ms_dims", false, 0, 1, [] { return (int)clones::GetMsDims(); }, [](int v) { clones::SetMsDims(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},
@@ -3587,8 +3696,6 @@ const Switch kSwitches[] = {
     {"dlss_preset", false, -1, 15, [] { return dlaa::GetPresetSwitch(0); }, [](int v) { dlaa::SetPresetSwitch(0, v); }},
     {"dlss_game_taa", false, 0, 1, [] { return dlaa::GetGameTaaSwitch(); }, [](int v) { dlaa::SetGameTaaSwitch(v); }},
     {"dlss_upscaler", false, 0, 1, [] { return dlaa::GetUpscalerSwitch(); }, [](int v) { dlaa::SetUpscalerSwitch(v); }},
-    {"dlss_exposure", false, 0, dlaa::kExposureSteps - 1, [] { return dlaa::GetExposureSwitch(); },
-     [](int v) { dlaa::SetExposureSwitch(v); }},
     {"dlss_jitter", false, -1, 2, [] { return dlaa::GetJitterSwitch(); }, [](int v) { dlaa::SetJitterSwitch(v); }},
     {"dlss_preset_outer", false, -1, 15, [] { return dlaa::GetPresetSwitch(1); },
      [](int v) { dlaa::SetPresetSwitch(1, v); }},
@@ -3612,10 +3719,12 @@ const Switch* FindSwitch(const std::string& name, std::string* why) {
             if (why) *why = name + ": NVIDIA DLSS is off ([dlaa] mode)";
             return nullptr;
         }
-        if (name.rfind("dlss_scale", 0) == 0 && !SrConfigured()) {
-            if (why) *why = name + ": needs a game started with [dlaa] mode=dlss";
+#ifndef QVFR_HAVE_DLSS
+        if (name.rfind("dlss_scale", 0) == 0) {
+            if (why) *why = name + ": this build has no DLSS";
             return nullptr;
         }
+#endif
         return &s;
     }
     if (why) {
@@ -3696,6 +3805,31 @@ bool ViewFovY(int group, float& radians) {
     if (group < 0 || group >= kGroups) return false;
     radians = g_fovY[group].load(std::memory_order_relaxed);
     return radians > 0;
+}
+
+Info GetInfo() {
+    Info i;
+    Safe("GetInfo", [&] {
+        std::lock_guard lock(g_m);
+        i.on = g_on && g_focus.on;
+        i.mvr = g_mvrOn && mvrpass::On() && !mvrpass::SlotOff();
+        i.dfr = g_focus.dfr;
+        i.outerW = g_focus.outerW;
+        i.outerH = g_focus.outerH;
+        i.focusW = g_focus.focusTexW;
+        i.focusH = g_focus.focusTexH;
+        i.sceneOuterW = g_srSizes[0];
+        i.sceneOuterH = g_srSizes[1];
+        i.sceneFocusW = g_srSizes[2];
+        i.sceneFocusH = g_srSizes[3];
+        i.src = i.on ? g_window.src : SrcNone;
+        i.mvrInstalled = mvrpass::On();
+        i.gridW = g_focus.geo.gridW;
+        i.gridH = g_focus.geo.gridH;
+        i.windowW = g_focus.geo.focusW;
+        i.windowH = g_focus.geo.focusH;
+    });
+    return i;
 }
 
 std::string Describe() {

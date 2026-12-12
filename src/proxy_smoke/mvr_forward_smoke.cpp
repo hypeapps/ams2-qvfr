@@ -278,6 +278,8 @@ bool MakeSet(Set& s, UINT w, UINT h, int k, const float proj[16]) {
 }
 
 bool g_halfDraw = true;  // the live mode's pass draws nothing into the 1/2 size target (as the game's, B9c run 2)
+// A draw at half the set's size into the corner of the same targets (with DLSS SR the game's 298 x 250 of 597 x 501).
+bool g_quarterDraw = false;
 ID3D11PixelShader* g_halfPs = nullptr;  // the 1/2 size target's PS (null: the forward PS)
 
 // B11: the velocity fill source stands in for mvr_motion: it notes what it got and clears the target to a marker.
@@ -341,6 +343,23 @@ void DrawForward(const Set& s) {
     // the pass module's own DrawInstanced hook (SV_VertexID does not include the start vertex).
     c->Draw(kQuads * 6, 0);
     c->DrawInstanced(6, 1, 0, 0);
+    if (g_quarterDraw) {
+        static ComPtr<ID3D11DepthStencilState> always;  // drawn over what is there
+        if (!always) {
+            D3D11_DEPTH_STENCIL_DESC dd{};
+            dd.DepthEnable = TRUE;
+            dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+            g_s.dev->CreateDepthStencilState(&dd, &always);
+        }
+        D3D11_VIEWPORT qvp{0, 0, (float)(s.w / 2), (float)(s.h / 2), 0, 1};
+        c->RSSetViewports(1, &qvp);
+        c->OMSetDepthStencilState(always.Get(), 0);
+        c->PSSetShader(g_s.half.Get(), nullptr, 0);
+        c->Draw(kQuads * 6, 0);
+        c->PSSetShader(g_s.fwd.Get(), nullptr, 0);
+        c->OMSetDepthStencilState(g_s.ds.Get(), 0);
+    }
     ID3D11ShaderResourceView* none[8] = {};
     c->PSSetShaderResources(0, 8, none);
     c->OMSetRenderTargets(0, nullptr, nullptr);
@@ -1605,6 +1624,47 @@ int RunMvrForward() {
                         hDOff * 100 <= hpx && hOff.lv.ok == 0 && hOff.lv.otherDraws == 0 &&
                         hOff.lv.why.find("mvr_forward_other off") != std::string::npos;
     const bool gbufFwdOk = hOn.gbufSkipped && !hOff.gbufSkipped;
+    // A fault in the end of the live pass, before the game's state is back: MVR stays on, focus L's CPhase3Render runs
+    // in its own group in that frame, the next pass gives what the live run above gave (the game's state came back);
+    // after three faults the live pass stays off (focus's own pass) until the count is reset.
+    struct FaultRun {
+        qvfr::mvrpass::TestLiveState lv;
+        bool focusSkipped = false;
+        std::vector<uint64_t> gC, gD, fC, fD;
+    };
+    auto runFault = [&](int raise) {
+        FaultRun r;
+        Restore();
+        qvfr::mvrpass::TestLiveFault(raise, false);
+        qvfr::mvrpass::OnFrameStart(true);
+        qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+        qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+        FakeTask t{g_vtPhase3};
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+        qvfr::mvrpass::AfterTask((uint8_t*)&t);
+        r.lv = qvfr::mvrpass::TestLiveGet();
+        r.gC = Read(g_s.game.color.Get());
+        r.gD = Read(g_s.game.depth.Get());
+        r.fC = Read(g_s.focus.color.Get());
+        r.fD = Read(g_s.focus.depth.Get());
+        FakeTask f{g_vtPhase3};
+        r.focusSkipped = qvfr::mvrpass::BeforeTask((uint8_t*)&f, 2);
+        qvfr::mvrpass::AfterTask((uint8_t*)&f);
+        qvfr::mvrpass::TestLiveFault(0, false);
+        qvfr::mvrpass::TestEnd();
+        return r;
+    };
+    qvfr::mvrpass::TestLiveFault(0, true);
+    const FaultRun fl1 = runFault(1), fa1 = runFault(0), fl2 = runFault(1), fl3 = runFault(1), fa2 = runFault(0);
+    qvfr::mvrpass::TestLiveFault(0, true);
+    const FaultRun fa3 = runFault(0);
+    const int faultAfter = differ(fa1.gC, lgC) + differ(fa1.gD, lgD) + differ(fa1.fC, lC) + differ(fa1.fD, lD);
+    const int faultReset = differ(fa3.gC, lgC) + differ(fa3.fC, lC);
+    const bool faultOk = fl1.lv.on && fl1.lv.faults == 1 && !fl1.lv.faultOff && fl1.lv.ok == 0 &&
+                         !fl1.focusSkipped && fa1.lv.on && fa1.lv.ok == 1 && fa1.focusSkipped && faultAfter == 0 &&
+                         fl2.lv.faults == 2 && !fl2.lv.faultOff && fl3.lv.faults == 3 && fl3.lv.faultOff &&
+                         fl3.lv.on && fa2.lv.on && fa2.lv.passes == 0 && !fa2.focusSkipped && fa3.lv.ok == 1 &&
+                         fa3.focusSkipped && faultReset == 0;
     const int nOuter = differ(ngC, lgC) + differ(ngD, lgD), nFocus = differ(nC, lC) + differ(nD, lD);
     const bool nativeOk = arrDsv && nlv.passes == 1 && nlv.ok == 1 && nlv.native == 1 && nlv.copiedBack == 1 &&
                           lv.native == 0 && lv.copiedBack == 2 && nOuter == 0 && nFocus == 0;
@@ -1703,6 +1763,103 @@ int RunMvrForward() {
         qvfr::mvrpass::TestEnd();
         qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
         qvfr::mvrpass::TestOriginal(nullptr);
+    }
+    // The same corner pass with a draw at half of outer's size into the corner of its targets (the game's with DLSS SR):
+    // the viewport becomes half of the slices', view 0 lands in outer's corner and view 1 in focus's, as each own pass.
+    std::vector<uint64_t> qrefC, qrefD, qrefFC, qcC, qcD, qfC;
+    qvfr::mvrpass::TestLiveState qlv{};
+    if (cornerMade) {
+        g_quarterDraw = true;
+        ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+        ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+        DrawForward(s_oc);
+        qrefC = Read(s_oc.color.Get());
+        qrefD = Read(s_oc.depth.Get());
+        Restore();
+        DrawForward(g_s.focus);  // focus's own pass with it
+        qrefFC = Read(g_s.focus.color.Get());
+        ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+        ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+        Restore();
+        ctx->ClearRenderTargetView(g_s.focus.halfRtv.Get(), mark);
+        ctx->ClearDepthStencilView(g_s.focus.halfDsv.Get(), D3D11_CLEAR_DEPTH, 0.25f, 0);
+        qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
+            const Set& o = s_oc;
+            const Set& f = g_s.focus;
+            if (r == o.color.Get()) return f.color.Get();
+            if (r == o.depth.Get()) return f.depth.Get();
+            if (r == o.gt0.Get()) return f.gt0.Get();
+            if (r == o.gt2.Get()) return f.gt2.Get();
+            if (r == o.half.Get()) return f.half.Get();
+            if (r == o.halfDepth.Get()) return f.halfDepth.Get();
+            return r;
+        });
+        qvfr::mvrpass::SetSizes(kFW, kFH, kOW, kOH, kFW, kFH);
+        qvfr::mvrpass::OnFrameStart(true);
+        qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kFW, kFH);
+        qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+        g_outerSet = &s_oc;
+        FakeTask outerQ{g_vtPhase3};
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&outerQ, 0)) RunTask(outerQ);
+        qvfr::mvrpass::AfterTask((uint8_t*)&outerQ);
+        g_outerSet = nullptr;
+        qlv = qvfr::mvrpass::TestLiveGet();
+        qcC = Read(s_oc.color.Get());
+        qcD = Read(s_oc.depth.Get());
+        qfC = Read(g_s.focus.color.Get());
+        qvfr::mvrpass::TestEnd();
+        qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+        qvfr::mvrpass::TestOriginal(nullptr);
+        g_quarterDraw = false;
+    }
+    // The corner pass with a draw into the 1/2 size targets by a PS without screen inputs (mvr_forward_other in the
+    // corner layout, the game's particles with DLSS SR): their copies at half of the slices with outer's in the corner;
+    // outer's 1/2 size target and depth as its own pass, focus's 1/2 size clones as focus's own pass.
+    std::vector<uint64_t> hcRef, hcRefD, hcO, hcOD, hcF, hcFD;
+    qvfr::mvrpass::TestLiveState hclv{};
+    if (cornerMade) {
+        g_halfDraw = true;
+        g_halfPs = g_s.half.Get();
+        ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+        ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+        DrawForward(s_oc);
+        hcRef = Read(s_oc.half.Get());
+        hcRefD = Read(s_oc.halfDepth.Get());
+        ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+        ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+        Restore();
+        ctx->ClearRenderTargetView(g_s.focus.halfRtv.Get(), mark);
+        ctx->ClearDepthStencilView(g_s.focus.halfDsv.Get(), D3D11_CLEAR_DEPTH, 0.25f, 0);
+        qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
+            const Set& o = s_oc;
+            const Set& f = g_s.focus;
+            if (r == o.color.Get()) return f.color.Get();
+            if (r == o.depth.Get()) return f.depth.Get();
+            if (r == o.gt0.Get()) return f.gt0.Get();
+            if (r == o.gt2.Get()) return f.gt2.Get();
+            if (r == o.half.Get()) return f.half.Get();
+            if (r == o.halfDepth.Get()) return f.halfDepth.Get();
+            return r;
+        });
+        qvfr::mvrpass::SetSizes(kFW, kFH, kOW, kOH, kFW, kFH);
+        qvfr::mvrpass::OnFrameStart(true);
+        qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kFW, kFH);
+        qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+        g_outerSet = &s_oc;
+        FakeTask outerHc{g_vtPhase3};
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&outerHc, 0)) RunTask(outerHc);
+        qvfr::mvrpass::AfterTask((uint8_t*)&outerHc);
+        g_outerSet = nullptr;
+        hclv = qvfr::mvrpass::TestLiveGet();
+        hcO = Read(s_oc.half.Get());
+        hcOD = Read(s_oc.halfDepth.Get());
+        hcF = Read(g_s.focus.half.Get());
+        hcFD = Read(g_s.focus.halfDepth.Get());
+        qvfr::mvrpass::TestEnd();
+        qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+        qvfr::mvrpass::TestOriginal(nullptr);
+        g_halfDraw = false;
+        g_halfPs = nullptr;
     }
     // B20 K5b: the same corner pass with focus's screen texture gt0 as slice 1 of a three-slice array (a G-buffer color
     // with mvr_gbuffer_slices; slices 0 and 2 hold something else). The patched PS declares a Texture2D, which no view of
@@ -1826,6 +1983,35 @@ int RunMvrForward() {
                           cfH.size() == (size_t)(kFW / 2) * (kFH / 2) && cHalf == 0 && cHalfD == 0 &&
                           clv.otherClears == 2 && clv.otherClearMisses == 0 && cTwins == 4 && ovSwap && ovDiff == 0 &&
                           ovPlain;
+    // The quarter draw: outer as its own pass, focus as its own pass, and it drew there (focus differs from the run
+    // without it).
+    int qOuterC = 0, qOuterD = 0, qFC = 0, qDrawn = 0;
+    for (size_t i = 0; i < qrefC.size() && i < qcC.size() && i < qcD.size() && i < qrefD.size(); ++i) {
+        qOuterC += MaxHalfDiff(qcC[i], qrefC[i]) > 2.0f / 255;
+        qOuterD += std::fabs(AsFloat(qcD[i]) - AsFloat(qrefD[i])) > 1e-5f;
+    }
+    for (size_t i = 0; i < qfC.size() && i < qrefFC.size() && i < refFC.size(); ++i) {
+        qFC += MaxHalfDiff(qfC[i], qrefFC[i]) > 0.02f;
+        qDrawn += qrefFC[i] != refFC[i];
+    }
+    const bool quarterOk = cornerMade && qlv.passes == 1 && qlv.ok == 1 && qcC.size() == (size_t)opx &&
+                           qfC.size() == (size_t)fpx && qOuterC * 100 <= opx && qOuterD * 100 <= opx &&
+                           qFC * 100 <= fpx && qDrawn > fpx / 16;
+    int hcOuter = 0, hcOuterD = 0, hcFC = 0, hcFD1 = 0, hcCovered = 0;
+    for (size_t i = 0; i < hcRef.size() && i < hcO.size() && i < hcOD.size() && i < hcRefD.size(); ++i) {
+        hcOuter += MaxHalfDiff(hcO[i], hcRef[i]) > 2.0f / 255;
+        hcOuterD += std::fabs(AsFloat(hcOD[i]) - AsFloat(hcRefD[i])) > 1e-5f;
+    }
+    for (size_t i = 0; i < hcF.size() && i < refFHalf.size() && i < hcFD.size() && i < refFHalfD.size(); ++i) {
+        hcCovered += refFHalf[i] != 0;
+        hcFC += MaxHalfDiff(hcF[i], refFHalf[i]) > 0.02f;
+        hcFD1 += std::fabs(AsFloat(hcFD[i]) - AsFloat(refFHalfD[i])) > 1e-5f;
+    }
+    const int hcOpx = (int)((kOW / 2) * (kOH / 2)), hcFpx = (int)((kFW / 2) * (kFH / 2));
+    const bool cornerHalfOk = cornerMade && hclv.passes == 1 && hclv.ok == 1 && hclv.otherDraws == 1 &&
+                              hclv.otherTargets == 2 && hcO.size() == (size_t)hcOpx && hcF.size() == (size_t)hcFpx &&
+                              hcOuter * 100 <= hcOpx && hcOuterD * 100 <= hcOpx && hcCovered > hcFpx / 3 &&
+                              hcFC * 100 <= hcFpx && hcFD1 * 100 <= hcFpx;
     const MsCheck msaa = RunMsaa(sx, ox, sy, oy, cornerMade ? &s_oc : nullptr);  // B12, B20 K5
     qvfr::mvrpass::SetForward(false);
     qvfr::mvrpass::TestDepthBias(-1, 0.0f, false);
@@ -1954,7 +2140,7 @@ int RunMvrForward() {
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
-                    trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
+                    trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",
@@ -1967,6 +2153,21 @@ int RunMvrForward() {
            hOn.lv.passes, hOn.lv.ok, hOn.lv.why.empty() ? "-" : hOn.lv.why.c_str(), hOn.lv.otherDraws,
            hOn.lv.otherTargets, hOuter, hColor, hCovered, hCBig, hMax, hDOff, hOff.lv.ok,
            hOff.lv.why.empty() ? "-" : hOff.lv.why.c_str(), halfOk ? "OK" : "WRONG");
+    printf("  a fault in the end of the live pass: MVR %s, faults %u, focus's own pass %s; the next pass ok %u, focus "
+           "skipped %s, %d px off the live run; after three faults the live pass %s (passes %u, focus's own %s); after "
+           "the reset ok %u, %d px off (%s)\n",
+           fl1.lv.on ? "on" : "OFF", fl1.lv.faults, fl1.focusSkipped ? "SKIPPED" : "run", fa1.lv.ok,
+           fa1.focusSkipped ? "yes" : "NO", faultAfter, fl3.lv.faultOff ? "off" : "ON", fa2.lv.passes,
+           fa2.focusSkipped ? "SKIPPED" : "run", fa3.lv.ok, faultReset, faultOk ? "OK" : "WRONG");
+    printf("  corner layout with a draw into the 1/2 size targets (mvr_forward_other): passes %u, ok %u (%s), draws there "
+           "with two views %u, targets into focus's clones %u; outer's 1/2 size target vs its own pass: color %d, depth %d "
+           "px off; focus's 1/2 size clone vs focus's own pass (%d covered): color %d px by > 0.02, depth %d px off (%s)\n",
+           hclv.passes, hclv.ok, hclv.why.empty() ? "-" : hclv.why.c_str(), hclv.otherDraws, hclv.otherTargets, hcOuter,
+           hcOuterD, hcCovered, hcFC, hcFD1, cornerHalfOk ? "OK" : "WRONG");
+    printf("  corner layout with a draw at half of outer's size: passes %u, ok %u (%s); outer vs its own pass: color %d, "
+           "depth %d px off; focus vs its own pass %d px by > 0.02, %d px drawn there (%s)\n",
+           qlv.passes, qlv.ok, qlv.why.empty() ? "-" : qlv.why.c_str(), qOuterC, qOuterD, qFC, qDrawn,
+           quarterOk ? "OK" : "WRONG");
     printf("  B20 K5b: the same with focus's screen texture as slice 1 of a three-slice array: passes %u, ok %u (%s); "
            "focus's color and depth vs the corner run %d px differ (%s)\n",
            klv.passes, klv.ok, klv.why.empty() ? "-" : klv.why.c_str(), k5bDiff, k5bOk ? "OK" : "WRONG");

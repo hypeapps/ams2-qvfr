@@ -7,6 +7,7 @@
 #include "common.h"
 #include "compose_ps.h"  // kComposePS (fxc from shaders/compose.hlsl)
 #include "compose_vs.h"  // kComposeVS
+#include "image_check.h"
 
 namespace qvfr::compose {
 
@@ -405,6 +406,20 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
     ctx->PSSetSamplers(0, 1, &g_p.sampler);
     ctx->PSSetConstantBuffers(0, 1, &g_p.cb);
     ctx->Draw(3, 0);
+    // Image check over the shown focus window, while the sources are bound only as shader resources.
+    {
+        const float mg = l.marginPx, shownW = l.focusW - 2 * mg, shownH = l.focusH - 2 * mg;
+        imgcheck::Window w;
+        w.focusOffset[0] = mg / l.focusW;
+        w.focusOffset[1] = mg / l.focusH;
+        w.focusScale[0] = shownW / l.focusW;
+        w.focusScale[1] = shownH / l.focusH;
+        w.outerOffset[0] = (l.x0 + mg) / l.gridW;
+        w.outerOffset[1] = (l.y0 + mg) / l.gridH;
+        w.outerScale[0] = shownW / l.gridW;
+        w.outerScale[1] = shownH / l.gridH;
+        if (shownW > 0 && shownH > 0) imgcheck::Frame(ctx, eye, srv[0], srv[1], ViewFormat(od.Format), w);
+    }
     Restore(ctx, g_state);
     if (!o.logged) {
         o.logged = true;
@@ -424,6 +439,7 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
 }
 
 void Release() {
+    imgcheck::Release();
     ReleaseOutputs();
     SafeRelease(g_p.vs);
     SafeRelease(g_p.ps);

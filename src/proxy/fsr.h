@@ -46,10 +46,9 @@ struct CreateInfo {
     unsigned outWidth = 0, outHeight = 0;        // output size (the same: FSR's native AA)
     DXGI_FORMAT colour = DXGI_FORMAT_UNKNOWN;    // typed
     DXGI_FORMAT output = DXGI_FORMAT_UNKNOWN;    // typed, written as a UAV
-    bool autoExposure = false;                   // else a 1 x 1 exposure texture (Textures::exposure)
     bool mvJittered = false;                     // the motion vectors include the jitter
 };
-// A view's FSR context and its shared textures. Depth is reversed with an infinite far plane (near / view depth).
+// A view's FSR context and its shared textures. FSR measures the exposure itself. Depth is reversed with an infinite far plane (near / view depth).
 // Null with the runtime's or Direct3D's result in `result`.
 View* Create(const CreateInfo& info, unsigned& result);
 
@@ -58,7 +57,6 @@ struct Textures {
     ID3D11Texture2D* colour = nullptr;    // the colour at the render size
     ID3D11Texture2D* depth = nullptr;     // R32F, render size, made a UAV on D3D11 too
     ID3D11Texture2D* vectors = nullptr;   // RG16F, render size
-    ID3D11Texture2D* exposure = nullptr;  // R32F 1 x 1 (null with auto exposure)
     ID3D11Texture2D* output = nullptr;    // the output size
 };
 Textures TexturesOf(View* view);

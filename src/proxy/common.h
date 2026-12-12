@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include "fps_hud_data.h"
 
@@ -34,6 +35,13 @@ const char* ExpModeName(ExpMode m);
 enum class QuadMode { Off, Probe, Quad };
 const char* QuadModeName(QuadMode m);
 
+// The diagnostic build for beta testers (CMake QVFR_DIAG_BUILD, CI's manual run): the test hotkey is on by default.
+#ifdef QVFR_DIAG_BUILD
+constexpr bool kDiagBuild = true;
+#else
+constexpr bool kDiagBuild = false;
+#endif
+
 struct Config {
     hud::Settings fpsHud;             // [fps_hud], all live
     // [runtime] (M8: what stands behind the proxy; read before the backend DLL is loaded, a change needs a restart)
@@ -52,7 +60,7 @@ struct Config {
     bool gpuTiming = true;            // GPU timestamps per frame phase (frames.csv, benchmark summary, stats)
     // [benchmark]
     int benchKeyMod = VK_RCONTROL;    // modifier key (VK code, 0 = none)
-    int benchKey = 0;                 // start and abort key (testers: VK_F9; 0 = no hotkey, as for players)
+    int benchKey = 0;                 // start and abort key (testers: VK_F5; 0 = no hotkey, as for players)
     float benchDelayS = 5.0f;         // from key press to recording start (time to settle)
     float benchDurationS = 30.0f;     // recording length
     bool benchFreezePose = true;      // constant head pose for the game while recording
@@ -80,7 +88,7 @@ struct Config {
     bool probeEngine = true;          // probe: hooks in the game engine (eye tasks, builder)
     bool probeD3D = true;             // probe: hooks in the D3D11 immediate context (draw and copy counters)
     int shotKeyMod = VK_RCONTROL;     // quad: shot of the four views (PNG + pixel differences), modifier (0 = none)
-    int shotKey = 0;                  // quad: shot key (testers: VK_F10; 0 = no hotkey)
+    int shotKey = 0;                  // quad: shot key (testers: VK_F4; 0 = no hotkey)
     float shotAutoS = 0.0f;           // quad: > 0 = one shot this many seconds after the first frame with focus groups
     bool shotFull = false;            // quad: shot PNGs at full resolution (else half)
     float shotBenchS = 0.0f;          // quad: > 0 = a shot every this many seconds of each benchmark recording
@@ -120,15 +128,15 @@ struct Config {
     int outerKeyMod = VK_RCONTROL;    // quad <-> outer only: the focus groups do not run, SteamVR gets outer alone
     int outerKey = 0;                 // testers: VK_F11
     int gazeKeyMod = VK_RCONTROL;     // focus window: follow the gaze (DFR) <-> fixed (FFR)
-    int gazeKey = VK_F6;
+    int gazeKey = VK_F1;
     // Clones of the engine's eye-size targets (M7.3, M7.4): 1 = on at start; the hotkey switches.
     bool clones = true;
     int clonesKeyMod = VK_RCONTROL;
-    int clonesKey = 0;                // testers: VK_F5
+    int clonesKey = 0;                // testers: VK_F10
     // Focus culling (M9.3): the focus groups draw a scene set culled for the focus window; the hotkey switches.
     bool focusCull = true;
     int cullKeyMod = VK_RCONTROL;
-    int cullKey = 0;                  // testers: VK_F4
+    int cullKey = 0;                  // testers: VK_F9
     // The game's sampler descriptions in the log (samplers.h). [debug] sampler_log; a change needs a restart.
     bool samplerLog = true;
     // Crepuscular rays and lens flares of the focus views taken from outer (sun_fx.h); the hotkey switches.
@@ -146,6 +154,13 @@ struct Config {
     // more with DFR; alpha-tested leaves thinned out). The hotkey (taa_views_modifier + taa_motion_fix_key) switches.
     bool taaMotionFix = true;
     int taaMotionFixKey = 0;
+    // The scan of the game exe (hooks.h); a change needs a restart. resolve_table=0: the values come from the scan as
+    // on a build the mod was not checked on. resolve_fail: items, or the check "camera_check", that fail on purpose
+    // (also takes the values from the scan). resolve_test=1: each start of the game runs the next scenario of the
+    // scan test (hooks.cpp, kTestScenarios).
+    bool resolveTable = true;
+    std::string resolveFail;
+    bool resolveTest = false;
     // Execute time of every task of the eye groups, one log line per group with the stats (M9 step 4 diagnostics).
     bool taskProfile = false;
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
@@ -227,9 +242,10 @@ struct Config {
     int mvrForwardDepth = 3;
     int mvrForwardDepthKey = 0;
     // [debug] test_modifier + test_key (testers, live): one hotkey steps through the scenarios of the current in-game
-    // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is).
+    // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is). The
+    // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry.
     int testKeyMod = VK_RCONTROL;
-    int testKey = 0;
+    int testKey = kDiagBuild ? VK_F7 : 0;
     // Live (docs/mvr.md B10, mvr_motion.h): with the live forward, DLSS gets the focus views' motion vectors made from
     // outer's (the geometry the focus image shows) in place of the focus velocity pass's. The hotkey (mvr_modifier +
     // mvr_velocity_key; testers: VK_PAUSE) toggles it.
@@ -306,8 +322,9 @@ struct Config {
     bool dlaa = false;                // mode=dlaa or dlss (a change needs a restart)
     // mode=dlss (dlaa-plan S1 in stereo, S2 in quad views): the scene renders at a render scale of each view's size into
     // the clones (sr.h, clones.h scene sets) and DLSS Super Resolution scales it to the view's size at the TAA resolve.
-    // Quad views: outer_render_scale and focus_render_scale, each render_scale when absent. mode needs a restart; the
-    // scales are live in a game started with mode=dlss (mode=dlaa then means 1, the SR passes stay).
+    // Quad views: outer_render_scale and focus_render_scale, each render_scale when absent. With mode=dlaa every scale is
+    // 1. Where the scales are live (livecfg::RenderScalesLive) so is the choice between dlaa and dlss, and the SR passes
+    // stay once on. dlaaSr is how the game started.
     bool dlaaSr = false;
     float dlaaRenderScale = 0.67f;
     float dlaaOuterRenderScale = 0.67f;
@@ -331,18 +348,12 @@ struct Config {
     // Texture mip bias while DLSS runs (samplers.h), live: log2(view's render scale) - 1 + offset over the game's.
     bool dlaaMipBias = true;
     float dlaaMipBiasOffset = 0.0f;
-    // DLSS exposure: auto dims the lights (dlaa-plan D4, tests 3-5); a fixed 0.002 keeps them (the game's TAA also
-    // scales its color by 0.002).
-    bool dlaaAutoExposure = false;    // DLSS auto exposure (0 = dlaaExposure)
-    float dlaaExposure = 0.002f;      // with auto exposure off: fixed DLSS exposure (0 = DLSS default 1)
-    float dlaaExposureScale = 1.0f;   // DLSS exposure scale (multiplies the auto or fixed exposure)
+    float dlaaExposureScale = 1.0f;   // scale of DLSS's auto exposure (below 1 keeps more of the lights' brightness)
     float dlaaBiasMask = 0.0f;        // DLSS bias-current-color mask value on the displays (stencil 0x88; 0 = no mask;
                                       // diagnostic: DLSS 310.9 preset K ignores it)
     bool dlaaSkipLocks = true;        // skip the engine's TAA locks pass while DLAA replaces the resolve
     int dlaaKeyMod = VK_RCONTROL;     // DLAA <-> the game's TAA (A/B comparison)
-    int dlaaKey = 0;                  // testers: VK_F1 (F4 is focus culling in quad mode)
-    int dlaaExpKeyMod = VK_RCONTROL;  // DLSS exposure steps (testers, dlaa.cpp kExpSteps)
-    int dlaaExpKey = 0;               // testers: VK_F12
+    int dlaaKey = 0;                  // testers: VK_F6
     // Pixels DLSS must not keep in its history (it smears changing digits, dlaa-plan D4 tests 2-7): 0 nothing, 1 displays
     // and mirrors (stencil 0x88xx), 2 also the rest of the player's car (0x80xx). They take the current frame alone in
     // the displays pass after DLSS (dlaa.cpp DisplaysNow); with DLAA and display_pass=0 the game's TAA instead.
@@ -399,7 +410,7 @@ struct Config {
     // looks as without the outer (the model judges the light of its whole input), for about 1 ms more; shared (default)
     // puts them with the focus images.
     bool nrOuterSeparate = false;
-    // Into the model: DLAA's HDR color * input_scale (0.002 = DLAA's exposure), tonemap 0 none, 1 Reinhard,
+    // Into the model: DLAA's HDR color * input_scale (0.002 = the scale the game's TAA gives its color), tonemap 0 none, 1 Reinhard,
     // 2 Reinhard and 2.2 gamma (a display-like image); undone after the model.
     float nrInputScale = 0.002f;
     int nrTonemap = 2;
@@ -412,11 +423,11 @@ struct Config {
     // Fixed for the session: 0 auto (the driver's NGX core, then the model directly), 1 core, 2 model directly.
     int nrNgx = 0;
     unsigned long long nrAppId = 0x24480451ull;  // NGX application id (nr-bridge's default)
-    // [panel] the tuning panel in the headset (dlaa-plan D7.P): hotkey (modifier + key, VK codes) and its place in the
+    // [panel] the settings panel in the headset: hotkey (modifier + key, VK codes) and its place in the
     // seated space: width, distance ahead of and drop below the seated origin, tilt towards the eyes (degrees).
     int panelKeyMod = VK_RCONTROL;
     int panelKey = VK_F2;
-    float panelWidthM = 0.50f;  // the rows and the measured values right of them
+    float panelWidthM = 0.57f;  // the tabs, the rows and the values right of them
     float panelDistanceM = 0.55f;
     float panelDownM = 0.12f;
     float panelTiltDeg = 15.0f;
@@ -425,13 +436,20 @@ struct Config {
 };
 
 const Config& Cfg();
+// The settings panel (panel.cpp): the live settings as qvfr.ini has them (without the panel's session values), and a
+// change of the live settings, which the modules take as from a live reload. Render thread.
+const Config& IniCfg();
+void EditCfg(const std::function<void(Config&)>& edit);
 void LoadConfig();                    // creates a default qvfr.ini if it does not exist
 // Render thread, every frame: at most once a second checks the ini date; a changed file updates the live settings
 // (listed at the end of the default ini) and logs the ones that need a restart. True when it reloaded. now: check at
-// once (the tuning panel after it saved).
+// once (the settings panel after it saved).
 bool ReloadConfig(bool now = false);
 // Render thread, every frame after ReloadConfig: the test hotkey ([debug] test_key) steps the test scenario.
-void TestScenarioFrame();
+// `beforeChange` (may be null) runs first with the scenario that ends, so its stats window closes at the change.
+void TestScenarioFrame(void (*beforeChange)(int step, const char* name));
+int TestScenarioCount();
+const char* TestScenarioName();  // the current scenario's
 // The current test scenario's step and its quad switches ("name=value,..." with the names of the [benchmark] sequence
 // switches; "" none). quad.cpp sets them at the next frame and puts the previous values back when the step changes.
 int TestScenarioStep();

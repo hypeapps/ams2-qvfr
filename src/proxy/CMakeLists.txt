@@ -128,6 +128,15 @@ add_custom_command(
   DEPENDS ${QVFR_WINDSCREEN_HLSL}
   COMMENT "fxc windscreen.hlsl"
   VERBATIM)
+set(QVFR_IMAGECHECK_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/image_check.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/image_check_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSTiles /Vn kImageCheckCS
+          /Fh ${QVFR_SHADER_OUT}/image_check_cs.h ${QVFR_IMAGECHECK_HLSL}
+  DEPENDS ${QVFR_IMAGECHECK_HLSL}
+  COMMENT "fxc image_check.hlsl"
+  VERBATIM)
 # Linking this target gives the include directory and builds the headers first (proxy and smoke test).
 add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER_OUT}/compose_ps.h
             ${QVFR_SHADER_OUT}/sun_fx_vs.h ${QVFR_SHADER_OUT}/sun_fx_ps.h ${QVFR_SHADER_OUT}/dlaa_mask_cs.h
@@ -141,7 +150,7 @@ add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER
             ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h
             ${QVFR_SHADER_OUT}/nr_depth_cs.h ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h
             ${QVFR_SHADER_OUT}/nr_unpack_region_cs.h ${QVFR_SHADER_OUT}/nr_upedit_cs.h
-            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h)
+            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h)
 target_include_directories(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 enable_language(ASM_MASM)  # export thunks (generated/thunks.asm)
@@ -164,10 +173,12 @@ add_library(qvfr_proxy SHARED
   focus_cull.cpp
   fwd_rec.cpp
   compose.cpp
+  image_check.cpp
   gpu.cpp
   callers.cpp
   clones.cpp
   hooks.cpp
+  resolve.cpp
   hook_prof.cpp
   probe.cpp
   quad.cpp
@@ -186,6 +197,8 @@ add_library(qvfr_proxy SHARED
   xr_layer.cpp
   xr_layer_order.cpp
   fps_hud.cpp
+  fps_hud_vr.cpp
+  perf.cpp
   sysinfo.cpp
   sun_fx.cpp
   samplers.cpp
@@ -196,6 +209,7 @@ add_library(qvfr_proxy SHARED
   taa_views.cpp
   windscreen.cpp
   common.cpp
+  live_cfg.cpp
   panel.cpp
   panel_ui.cpp
   panel_input.cpp
@@ -203,7 +217,7 @@ add_library(qvfr_proxy SHARED
   ${QVFR_RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   panel.rc
 )
-target_link_libraries(qvfr_proxy PRIVATE qvfr_shaders qvfr_dxbc nvapi openvr_0912 openxr_headers minhook bcrypt version psapi shell32 ole32 windowscodecs gdi32
+target_link_libraries(qvfr_proxy PRIVATE qvfr_shaders qvfr_dxbc nvapi openvr_0912 openxr_headers minhook bcrypt version psapi shell32 ole32 windowscodecs gdi32 pdh
                       RmlUi::Core d3dcompiler delayimp dxguid)
 # The tuning panel's renderer compiles its shaders at run time; the system compiler loads only when the panel opens.
 target_link_options(qvfr_proxy PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
@@ -214,6 +228,11 @@ target_compile_definitions(qvfr_proxy PRIVATE VR_API_EXPORT)
 # so no mutex stays locked after a fault in our code. Directory scope: only this target is built here.
 string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 target_compile_options(qvfr_proxy PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/EHa>")
+# The diagnostic build for beta testers (CI's manual run, build.ps1 -Diagnostic): the test hotkey is on by default.
+option(QVFR_DIAG_BUILD "Diagnostic build for beta testers" OFF)
+if(QVFR_DIAG_BUILD)
+  target_compile_definitions(qvfr_proxy PRIVATE QVFR_DIAG_BUILD)
+endif()
 # DLAA prototype: the NVIDIA DLSS SDK is optional and stays out of git (its license allows distribution only as object
 # code), so the proxy builds DLSS in only when the SDK is unpacked locally in third_party/.
 set(QVFR_DLSS_SDK ${PROJECT_SOURCE_DIR}/third_party/dlss-310.9.16)

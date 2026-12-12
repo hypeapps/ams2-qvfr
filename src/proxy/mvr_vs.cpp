@@ -52,6 +52,7 @@ std::atomic<uint64_t> g_beforeSubmit{0}; // patched before the first Submit
 std::atomic<uint64_t> g_patchUs{0};      // time in the patch and NVAPI creation of the patched shaders
 std::atomic<unsigned> g_maxReg{0};       // largest output register after the patch
 std::atomic<uint64_t> g_layered{0};      // VS writing SV_RenderTargetArrayIndex or SV_ViewportArrayIndex (mvr_ps.h)
+std::atomic<uint64_t> g_slot{0};         // refused because they declare kCbSlot themselves (SlotClash)
 uint64_t g_loggedMade = 0;
 double g_firstMs = -1, g_lastMs = -1;
 
@@ -66,6 +67,7 @@ std::vector<DeviceInfo> g_devices;
 // shader at the address of a released one replaces its entry.
 struct ShaderInfo {
     bool patched;
+    bool slotClash;  // refused: it declares kCbSlot itself
     char sum[40];
 };
 std::shared_mutex g_sm;  // shared for the lookups (gate B8: every VSSetShader of an MVR pass)
@@ -166,7 +168,7 @@ namespace {
 
 // The patched shader, or null (the caller makes the original).
 ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, ID3D11ClassLinkage* link,
-                                ID3D11VertexShader** out, uintptr_t caller) {
+                                ID3D11VertexShader** out, uintptr_t caller, bool& slotClash) {
     if (!code || !len || !out || link) {
         g_other.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
@@ -205,6 +207,10 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
     dxbc::MvrVsPatchInfo info;
     std::string err;
     if (!dxbc::PatchVsForMvr(code, len, opt, patched, &info, &err)) {
+        if (err.rfind(dxbc::kSlotUsed, 0) == 0) {
+            slotClash = true;
+            g_slot.fetch_add(1, std::memory_order_relaxed);
+        }
         Refuse(g_refused, err, code, len);
         return nullptr;
     }
@@ -255,8 +261,9 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
     const uintptr_t caller = (uintptr_t)_ReturnAddress();
     if (t_inside || !g_on.load(std::memory_order_relaxed)) return o_createVs(dev, code, len, link, out);
     ID3D11VertexShader* vs = nullptr;
+    bool slotClash = false;
     t_inside = true;
-    Protect("CreateVertexShader", [&] { vs = MakePatched(dev, code, len, link, out, caller); });
+    Protect("CreateVertexShader", [&] { vs = MakePatched(dev, code, len, link, out, caller, slotClash); });
     t_inside = false;
     const bool patched = vs != nullptr;
     HRESULT hr = S_OK;
@@ -265,7 +272,7 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
     else
         hr = o_createVs(dev, code, len, link, out);
     if (SUCCEEDED(hr) && out && *out && code && len) {
-        ShaderInfo info{patched, {}};
+        ShaderInfo info{patched, slotClash, {}};
         SumText(code, len, info.sum);
         std::unique_lock lock(g_sm);
         g_shaders[*out] = info;
@@ -304,12 +311,13 @@ void LogLine(const char* what) {
     }
     Log("MVR VS patch stats%s: %s; vertex shaders made %llu: patched %llu (%llu before the first Submit, %.0f us each, "
         "%.1f..%.1f s), refused %llu, NVAPI failures %llu, device without MVR %llu, proxy's own %llu; other calls %llu; "
-        "largest output register o%u; writing the render target array index %llu",
+        "largest output register o%u; writing the render target array index %llu; refused as they use VS constant "
+        "buffer %u themselves %llu",
         what, g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_made.load(), (unsigned long long)patched,
         (unsigned long long)g_beforeSubmit.load(), patched ? (double)g_patchUs.load() / (double)patched : 0.0, firstS,
         lastS, (unsigned long long)g_refused.load(), (unsigned long long)g_nvFailed.load(),
         (unsigned long long)g_noMvr.load(), (unsigned long long)g_own.load(), (unsigned long long)g_other.load(),
-        g_maxReg.load(), (unsigned long long)g_layered.load());
+        g_maxReg.load(), (unsigned long long)g_layered.load(), kCbSlot, (unsigned long long)g_slot.load());
 }
 
 }  // namespace
@@ -375,6 +383,16 @@ bool IsPatched(ID3D11VertexShader* vs, char* sum) {
     return it->second.patched;
 }
 
+bool SlotClash(ID3D11VertexShader* vs, char* sum) {
+    if (sum) sum[0] = 0;
+    if (!vs) return false;
+    std::shared_lock lock(g_sm);
+    auto it = g_shaders.find(vs);
+    if (it == g_shaders.end() || !it->second.slotClash) return false;
+    if (sum) memcpy(sum, it->second.sum, sizeof(it->second.sum));
+    return true;
+}
+
 bool IsPatchedRt(ID3D11VertexShader* vs) {
     if (!vs) return false;
     Memo& m = g_memo[((uintptr_t)vs >> 4) & (kMemo - 1)];
@@ -432,6 +450,7 @@ TestState TestGet() {
     t.skipped = g_noMvr.load() + g_own.load() + g_other.load();
     t.faults = g_dead ? 1 : 0;
     t.maxOutputReg = g_maxReg.load();
+    t.slotClash = g_slot.load();
     return t;
 }
 

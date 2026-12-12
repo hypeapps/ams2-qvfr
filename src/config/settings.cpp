@@ -55,6 +55,16 @@ void KeepScale(IniFile& ini, const char* key, float shown) {
     if (stored < shown - 0.001f || stored > shown + 0.001f) ini.Set("dlaa", key, Num(shown));
 }
 
+// The modes shown for the layout in use stay in the ini.
+void KeepScales(IniFile& ini, const Settings& s) {
+    if (s.quad) {
+        KeepScale(ini, "outer_render_scale", s.dlssOuterScale);
+        KeepScale(ini, "focus_render_scale", s.dlssFocusScale);
+    } else {
+        KeepScale(ini, "render_scale", s.dlssScale);
+    }
+}
+
 // A preset key as the GUI shows it; "default" is NVIDIA's choice for DLAA, which is K.
 std::string PresetOf(const IniFile& ini, const char* key, const std::string& fallback) {
     const std::string p = ini.GetOr("dlaa", key, "");
@@ -70,9 +80,11 @@ Settings Read(const IniFile& ini) {
     s.fpsHud.enabled = ParseInt(ini.GetOr("fps_hud", "enabled", ""), 0) != 0;
     s.fpsHud.details = ParseInt(ini.GetOr("fps_hud", "details", ""), 1) != 0;
     s.fpsHud.hotkey = ParseInt(ini.GetOr("fps_hud", "hotkey", ""), 1) != 0;
+    s.fpsHud.modifier = ParseInt(ini.GetOr("fps_hud", "modifier", ""), s.fpsHud.modifier);
+    s.fpsHud.key = ParseInt(ini.GetOr("fps_hud", "key", ""), s.fpsHud.key);
     s.fpsHud.scale = ParseFloat(ini.GetOr("fps_hud", "scale", ""), 1);
-    s.fpsHud.xDegrees = ParseFloat(ini.GetOr("fps_hud", "horizontal", ""), -18);
-    s.fpsHud.yDegrees = ParseFloat(ini.GetOr("fps_hud", "vertical", ""), 12);
+    s.fpsHud.position = hud::PositionOf(ini.GetOr("fps_hud", "position", "bottom").c_str());
+    s.fpsHud.gazeFade = ParseInt(ini.GetOr("fps_hud", "gaze_fade", ""), 0) != 0;
     s.fpsHud = hud::Sanitize(s.fpsHud);
     s.modeText = ini.GetOr("quad", "mode", "off");
     s.quad = s.modeText == "quad";
@@ -102,7 +114,7 @@ Settings Read(const IniFile& ini) {
     s.smoothen = Clamp(ParseFloat(ini.GetOr("quad", "smoothen_focus_view_edges", ""), 0.2f), 0, 0.5f);
     s.followGaze = ParseInt(ini.GetOr("quad", "follow_gaze", ""), 1) != 0;
     s.gazeHoldS = Clamp(ParseFloat(ini.GetOr("quad", "gaze_hold_s", ""), 0.6f), 0, 10);
-    s.gazeKey = ParseInt(ini.GetOr("debug", "gaze_key", ""), 0x75);
+    s.gazeKey = ParseInt(ini.GetOr("debug", "gaze_key", ""), kGazeHotkey);
     s.gazeMod = ParseInt(ini.GetOr("debug", "gaze_modifier", ""), 0xA3);
     s.warningBox = ParseInt(ini.GetOr("log", "warning_box", ""), 1) != 0;
     s.overlay = ParseInt(ini.GetOr("debug", "overlay", ""), 0) != 0;
@@ -119,8 +131,6 @@ Settings Read(const IniFile& ini) {
     s.dlssPreset = PresetOf(ini, "preset", "k");
     s.dlssOuterPreset = PresetOf(ini, "outer_preset", "f");
     s.dlssFocusPreset = PresetOf(ini, "focus_preset", s.dlssPreset);
-    s.dlaaAutoExposure = ParseInt(ini.GetOr("dlaa", "auto_exposure", ""), 0) != 0;
-    s.dlaaExposure = ParseFloat(ini.GetOr("dlaa", "exposure", ""), 0.002f);
     // [nr], with the proxy's defaults and ranges (common.cpp).
     const std::string nr = ini.GetOr("nr", "mode", "off");
     s.nr = nr == "final" || nr == "focus";
@@ -138,16 +148,7 @@ Settings Read(const IniFile& ini) {
     s.nrOuterSeparate = ini.GetOr("nr", "outer_atlas", "shared") == "separate";
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
-    s.overlayKey = ParseInt(ini.GetOr("debug", "overlay_key", ""), 0);
-    s.freezeKey = ParseInt(ini.GetOr("debug", "freeze_key", ""), 0);
-    s.outerKey = ParseInt(ini.GetOr("debug", "outer_key", ""), 0);
-    s.clonesKey = ParseInt(ini.GetOr("debug", "clones_key", ""), 0);
-    s.cullKey = ParseInt(ini.GetOr("debug", "cull_key", ""), 0);
-    s.sunKey = ParseInt(ini.GetOr("debug", "sun_effects_key", ""), 0);
-    s.taaKey = ParseInt(ini.GetOr("debug", "taa_views_key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);
-    s.dlaaKey = ParseInt(ini.GetOr("dlaa", "key", ""), 0);
-    s.dlaaExpKey = ParseInt(ini.GetOr("dlaa", "exposure_key", ""), 0);
     return s;
 }
 
@@ -177,14 +178,7 @@ void WriteDlss(IniFile& ini, bool on) {
         return;
     }
     const Settings s = Read(ini);
-    if (s.dlss) {
-        if (s.quad) {
-            KeepScale(ini, "outer_render_scale", s.dlssOuterScale);
-            KeepScale(ini, "focus_render_scale", s.dlssFocusScale);
-        } else {
-            KeepScale(ini, "render_scale", s.dlssScale);
-        }
-    }
+    if (s.dlss) KeepScales(ini, s);
     ini.Set("dlaa", "mode", "off");
     ini.Set("nr", "mode", "off");
 }
@@ -208,13 +202,28 @@ void WriteDlssPreset(IniFile& ini, DlssView view, const std::string& preset) {
     ini.Set("dlaa", view == DlssView::Stereo ? "preset" : view == DlssView::Focus ? "focus_preset" : "outer_preset", preset);
 }
 
-void SyncDlssMode(IniFile& ini) {
-    if (Read(ini).dlssUpscale && !Upscales(ini, true)) ini.Set("dlaa", "mode", "dlaa");
+void WriteQuad(IniFile& ini, bool on) {
+    const Settings s = Read(ini);
+    if (s.dlss && s.quad != on) KeepScales(ini, s);
+    ini.Set("quad", "mode", on ? "quad" : "off");
+    if (s.dlss) ini.Set("dlaa", "mode", Upscales(ini, s.dlssUpscale) ? "dlss" : "dlaa");
 }
 
 void WriteNr(IniFile& ini, bool on) {
     ini.Set("nr", "mode", on ? "final" : "off");
     if (on && !Read(ini).dlss) WriteDlss(ini, true);
+}
+
+void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk) {
+    static constexpr const char* kTesterKeys[][2] = {
+        {"dlaa", "key"},          {"debug", "cull_key"},  {"debug", "clones_key"},      {"debug", "freeze_key"},
+        {"debug", "overlay_key"}, {"debug", "outer_key"}, {"debug", "taa_views_key"}, {"debug", "sun_effects_key"},
+    };
+    for (const auto& t : kTesterKeys)
+        if (vk && ParseInt(ini.GetOr(t[0], t[1], ""), 0) == vk) ini.Set(t[0], t[1], "0");
+    char v[16] = "0";
+    if (vk) snprintf(v, sizeof(v), "0x%02X", vk);
+    ini.Set(sec, key, v);
 }
 
 void WritePreset(IniFile& ini, int preset) {
@@ -232,7 +241,7 @@ const std::vector<KeyRef>& RestartKeys() {
         {"proxy", "wrap", "proxy wrap"},
         {"quad", "mode", "quad views on/off"},
         {"quad", "preset", "preset"},
-        {"quad", "peripheral_multiplier", "peripheral resolution"},
+        {"quad", "peripheral_multiplier", "periphery resolution"},
         {"quad", "focus_multiplier", "focus resolution"},
         {"quad", "horizontal_focus_section", "focus width"},
         {"quad", "vertical_focus_section", "focus height"},
@@ -250,10 +259,12 @@ const std::vector<KeyRef>& RestartKeys() {
     return k;
 }
 
+bool LiveDlssModes(const Settings& start) { return start.dlss && (start.quad || start.dlssUpscale); }
+
 std::vector<std::string> ChangedRestartKeys(const IniFile& before, const IniFile& now) {
     std::vector<std::string> out;
-    // A game started with mode=dlss changes its DLSS modes while it runs; only turning DLSS off waits for a restart.
-    const bool liveModes = Read(before).dlssUpscale;
+    // With the DLSS modes live, only turning DLSS off waits for a restart.
+    const bool liveModes = LiveDlssModes(Read(before));
     const bool dlssOn = Read(now).dlss;
     for (const KeyRef& k : RestartKeys()) {
         if (liveModes && !strcmp(k.section, "dlaa") && (strcmp(k.key, "mode") || dlssOn)) continue;

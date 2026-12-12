@@ -1,31 +1,55 @@
-// Engine hooks: identifies the game exe, checks the anchors (RVA + expected bytes) and installs MinHook hooks.
-// Only the reference build of AMS2AVX.exe (SHA256 in generated/anchors_ams2avx.inc) is supported: on any other exe
-// the engine anchors stay unavailable and nothing in the game is hooked. Hooks at other addresses (D3D11) work anywhere.
+// Engine hooks: identifies the game exe, takes the engine addresses and field offsets from the resolver (resolve.h) and
+// installs MinHook hooks. On a known build (SHA256 in the resolver's table) the values come from the table and the scan
+// of the loaded exe runs as a check: a value the scan finds differently is an ERROR in the log and the table value is
+// used. On any other build (unverified) the values come from the scan; each module runs when the scan found every
+// value it needs (Ready), so a missing value turns off only the modules that need it. A check in the game that fails
+// on an unverified build is remembered by the exe's SHA256 in x64\qvfr\unverified_builds.ini, and so is a start that
+// ended before quad views ran for a while (a crash): later starts on that build keep the engine hooks off. Hooks at
+// other addresses (D3D11) work anywhere.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
+
+#include "resolve.h"
 
 namespace qvfr::hooks {
 
-enum class Anchor : int {
-#define QVFR_ANCHOR_EXE(file, sha, size)
-#define QVFR_ANCHOR(id, rva, desc, pattern) id,
-#include "generated/anchors_ams2avx.inc"
-#undef QVFR_ANCHOR
-#undef QVFR_ANCHOR_EXE
-    Count
-};
+using resolve::Id;
+using resolve::Module;
 
-// Once per process (later calls return the first result): MinHook, exe identification and the anchor check.
-// Returns false when MinHook cannot start; EngineAvailable() tells whether the engine anchors matched.
+// Once per process (later calls return the first result): MinHook, exe identification and the values.
+// Returns false when MinHook cannot start; EngineAvailable() tells whether the engine values are there.
 bool Init();
 bool EngineAvailable();
+// Every value module m needs is there (resolve::Needs). Quad views are Module::Core.
+bool Ready(Module m);
+// Why m is not Ready, for the module's log line ("" when it is).
+std::string Lacks(Module m);
+// The values come from the scan: a build not in the mod's table, or [debug] resolve_table=0 / resolve_fail.
+bool Unverified();
+// A check in the game found the engine other than the mod expects (focus projection, task graph). On an unverified
+// build it is remembered and later starts on this build keep the engine hooks off; the caller handles this session.
+void CheckFailed(const char* check, const char* why);
+// Quad views ran long enough on an unverified build: later starts do not take this one for a crash.
+void Confirm();
+// VR_Shutdown: the session ended without a crash.
+void SessionEnded();
+// [debug] resolve_fail names this check in the game (e.g. "camera_check"): the caller fails it on purpose.
+bool ForcedCheck(const char* name);
 uintptr_t ExeBase();
-uintptr_t Address(Anchor a);  // exe base + RVA; 0 when the engine anchors are not available
-const char* Name(Anchor a);
+// Exe base + RVA of a function, code address, vtable or global; 0 when the engine values are not available.
+uintptr_t Address(Id id);
+// A field offset or constant; 0 when the engine values are not available.
+size_t Value(Id id);
+// Whether address is the item's value. An item the scan left with several candidates takes the first candidate seen
+// here as its value; later calls compare with that one.
+bool Matches(Id id, uintptr_t address);
+const char* Name(Id id);
 
 // Creates and enables a hook. The trampoline goes to *original. Hooks live until the process exits.
-bool Create(Anchor a, void* detour, void** original);
+bool Create(Id id, void* detour, void** original);
 bool CreateAt(void* target, void* detour, void** original, const char* name);
 
 void DisableAll();  // VR_Shutdown: detours stop; trampolines stay, a thread may still be inside one

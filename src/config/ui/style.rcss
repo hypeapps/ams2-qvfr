@@ -1,5 +1,6 @@
-/* QVFR settings look: dark graphite with one red accent (the AMS2 mood), condensed uppercase headings, values as large
-   readouts like a telemetry screen. RmlUi has no browser default style sheet, so block elements are declared here.
+/* QVFR settings look: dark graphite with one red accent (the AMS2 mood) for what is on or chosen, page titles, buttons
+   and values in Barlow Condensed, the rest in Inter, sentence case as in the settings panel in the headset
+   (proxy panel_ui.cpp). Three text roles (names #f0f1f3, descriptions #a3a7b0, quiet #8d919b), hairlines #ffffff14. RmlUi has no browser default style sheet, so block elements are declared here.
    Units: dp (scaled by the monitor DPI). */
 
 div, p, h1, body { display: block; }
@@ -9,12 +10,12 @@ body {
     height: 100%;
     display: flex;
     flex-direction: row;
-    /* Like the game's menus: a red glow in the middle, a little below half the height (centred on the page area right
+    /* Like the game's menus, darker: a red glow in the middle, a little below half the height (centred on the page area right
        of the sidebar), fading to black towards the top, the bottom and the corners. */
-    background-color: #060505;
-    decorator: radial-gradient(ellipse farthest-side at 58% 60%, #7c0303 0%, #5a0202 22%, #300101 50%, #140101 78%, #060505 100%);
+    background-color: #080607;
+    decorator: radial-gradient(ellipse farthest-side at 58% 60%, #4d0606 0%, #380505 25%, #1f0405 52%, #100304 78%, #080607 100%);
     color: #e9eaee;
-    font-family: "Inter";  /* text; Barlow Condensed only for the title, menu, buttons and values */
+    font-family: "Inter";  /* text and menu; Barlow Condensed for the banner, titles, buttons and values */
     font-size: 14dp;
     font-weight: 400;
 }
@@ -22,23 +23,23 @@ body {
 /* ---------------------------------------------------------------- sidebar */
 
 #side {
-    width: 224dp;
+    width: 232dp;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 22dp 0 18dp 0;
+    padding: 24dp 0 20dp 0;
     background-color: #00000099;  /* translucent: the red background shows through */
-    border-right: 1dp #ffffff12;
+    border-right: 1dp #ffffff14;
 }
 
 /* Banner: the icon with the name, then a bar for the field of view with the focus in red. */
-#brand { padding: 0 20dp 24dp 20dp; }
+#brand { padding: 0 24dp 24dp 24dp; }
 .brand-row { display: flex; flex-direction: row; align-items: center; }
 /* The icon in CSS: a dark tile, the outer view as a light frame, the focus as a red square up and right in it. */
 .logo {
     width: 22dp;
     height: 22dp;
-    margin: 0 14dp 0 0;
+    margin: 0 12dp 0 0;
     padding: 7dp;
     border: 1dp #ffffff1c;
     border-radius: 8dp;
@@ -53,146 +54,184 @@ body {
     font-weight: 600;
     font-size: 11.5dp;
     letter-spacing: 1.4dp;
-    color: #9a9ea8;
+    color: #a3a7b0;
     white-space: nowrap;
 }
 .brand-sub { margin-top: 4dp; }
-.brand-bar { margin-top: 10dp; height: 3dp; background-color: #ffffff2a; }
+.brand-bar { margin-top: 12dp; height: 3dp; background-color: #ffffff2a; }
 .brand-bar-focus { width: 30%; height: 3dp; margin-left: 58%; background-color: #e2231a; }
-.brand-for { margin-top: 6dp; }
+.brand-for { margin-top: 8dp; }
 
 .nav {
-    padding: 10dp 20dp 10dp 17dp;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 20dp;
+    margin-bottom: 4dp;
+    padding: 8dp 20dp 8dp 21dp;
     border-left: 3dp #00000000;
-    font-family: "Barlow Condensed";
-    font-weight: 600;
-    font-size: 16dp;
-    letter-spacing: 1dp;
-    text-transform: uppercase;
-    color: #8c909c;
+    font-size: 14.5dp;
+    color: #a3a7b0;
     cursor: pointer;
     transition: color background-color 0.12s;
 }
-.nav { display: flex; flex-direction: row; align-items: center; }
-.nav .icon { width: 22dp; margin-right: 10dp; font-size: 19dp; letter-spacing: 0; }
+.nav .icon { width: 20dp; margin-right: 12dp; font-size: 18dp; }
 .nav .ntext { display: block; }
-.nav:hover { color: #e9eaee; background-color: #ffffff0d; }
-.nav.active {
-    color: #ffffff;
-    border-left-color: #e2231a;
-    decorator: horizontal-gradient(#e2231a26 #e2231a00);
-}
+.nav:hover { color: #f0f1f3; background-color: #ffffff0a; }
+.nav.active { color: #ffffff; border-left-color: #e2231a; background-color: #e2231a1f; }
 
 .spacer { flex: 1; }
+
+/* The hotkeys of the game, as keys like those of the settings panel in the headset (proxy panel_ui.cpp .hkey). */
+.tip {
+    margin: 16dp 24dp;
+    padding: 12dp;
+    border: 1dp #ffffff14;
+    border-radius: 8dp;
+    background-color: #101011;
+}
+.thead { font-size: 13dp; line-height: 16dp; color: #f0f1f3; }
+.titem { margin-top: 16dp; }
+.keys { display: flex; flex-direction: row; align-items: center; }
+.hkey {
+    display: block;
+    padding: 2dp 9dp;
+    border-width: 1dp 1dp 3dp 1dp;
+    border-color: #ffffff2e;
+    border-radius: 5dp;
+    background-color: #1c1b20;
+    font-family: "Barlow Condensed";
+    font-weight: 600;
+    font-size: 15dp;
+    color: #ffffff;
+}
+.hplus { display: block; margin: 0 6dp; font-family: "Barlow Condensed"; font-weight: 600; font-size: 15dp; color: #6f7380; }
+.tlabel { margin-top: 8dp; font-size: 13dp; line-height: 16dp; color: #a3a7b0; }
+@media (max-height: 770dp) { .tip { display: none; } }  /* a low window keeps the menu and the links */
 
 /* Links above the game status: quieter than the menu. */
 .slink {
     display: flex;
     flex-direction: row;
     align-items: center;
-    padding: 6dp 20dp;
+    padding: 6dp 24dp;
     font-size: 13dp;
-    color: #8c909c;
+    color: #a3a7b0;
     cursor: pointer;
     transition: color 0.12s;
 }
-.slink .icon { width: 22dp; margin-right: 10dp; font-size: 18dp; }
+.slink .icon { width: 20dp; margin-right: 12dp; font-size: 18dp; }
 .slink .ltext { display: block; flex: 1; }
 .slink:hover { color: #ffffff; }
-.slink:hover .icon { color: #e2231a; }
 .slink + .game { margin-top: 12dp; }
 
-.game { display: flex; flex-direction: row; align-items: center; padding: 0 20dp; font-size: 13dp; color: #8c909c; }
+.game { display: flex; flex-direction: row; align-items: center; padding: 0 24dp; font-size: 13dp; color: #a3a7b0; }
 .game .dot { display: block; width: 8dp; height: 8dp; border-radius: 4dp; margin-right: 8dp; background-color: #4c505b; }
 .game .gtext { display: block; }
 .game.on { color: #d6f0dd; }
 .game.on .dot { background-color: #3ccb68; }
-.ver { padding: 6dp 20dp 0 20dp; font-size: 12dp; color: #555a66; }
+.ver { padding: 8dp 24dp 0 24dp; font-size: 12dp; color: #8d919b; }
+.vnew { color: #ff8a7e; cursor: pointer; }
+.vnew:hover { color: #ffffff; }
 
 /* ---------------------------------------------------------------- page */
 
 #main {
     flex: 1;
     overflow-y: auto;
-    padding: 24dp 34dp 34dp 34dp;
+    padding: 24dp 32dp 32dp 32dp;
 }
 
 h1 {
     font-family: "Barlow Condensed";
-    font-weight: 700;
-    font-size: 32dp;
-    letter-spacing: 1dp;
-    text-transform: uppercase;
+    font-weight: 600;
+    font-size: 34dp;
 }
-.lead { color: #b0b3bb; margin: 4dp 0 6dp 0; max-width: 700dp; line-height: 20dp; }
+.lead { color: #b4b7be; margin: 4dp 0 8dp 0; max-width: 700dp; line-height: 20dp; }
 
-/* "Game restart needed": a red label, shown next to a setting only while it waits for a game restart. */
+/* "Game restart needed": a quiet red label, shown next to a setting only while it waits for a game restart. */
 .tag {
-    font-family: "Barlow Condensed";
     font-size: 12dp;
-    font-weight: 700;
-    letter-spacing: 0.8dp;
-    text-transform: uppercase;
-    color: #ffffff;
-    background-color: #e2231a;
-    border-radius: 2dp;
-    padding: 1dp 6dp;
+    font-weight: 400;
+    color: #ff8a7e;
+    background-color: #e2231a24;
+    border-radius: 4dp;
+    padding: 2dp 8dp;
     margin-left: 8dp;
 }
 .lead .tag { margin: 0 2dp; }
 
 .banner {
-    margin: 12dp 0 4dp 0;
-    padding: 10dp 14dp;
-    border-radius: 4dp;
-    background-color: #2b0f0d;
-    border: 1dp #5a1b16;
-    color: #ffc2bc;
+    margin: 12dp 0;
+    padding: 12dp 16dp;
+    border-radius: 8dp;
+    background-color: #2a1110;
+    border: 1dp #e2231a52;
+    color: #f0c4be;
 }
 .banner-title { font-weight: 600; color: #ffffff; margin-right: 6dp; }
 /* Inside a card: the first thing in its body. */
-.banner.gaze-warn { margin: 12dp 0 4dp 0; font-size: 13.5dp; line-height: 19dp; }
+.banner.gaze-warn { margin: 12dp 0; font-size: 13dp; line-height: 20dp; }
 /* A warning with a button on its right (the text in a block span: bare text in a flex box is not drawn). */
-.banner.withbtn { display: flex; flex-direction: row; align-items: center; margin-bottom: 12dp; }
-.banner.withbtn .btext { display: block; flex: 1; margin-right: 14dp; }
+.banner.withbtn { display: flex; flex-direction: row; align-items: center; }
+.banner.withbtn .btext { display: block; flex: 1; margin-right: 16dp; }
+.banner.withbtn button { margin-left: 10dp; flex-shrink: 0; }
+/* News rather than a problem (updates): the card grey. */
+.banner.info { background-color: #19181a; border-color: #ffffff1f; color: #c4c7ce; }
+.bwarn { color: #ff8a7e; }
+.progress { margin-top: 10dp; height: 4dp; border-radius: 2dp; background-color: #ffffff1a; }
+.progress-done { height: 4dp; border-radius: 2dp; background-color: #e2231a; }
 
-/* Card like the tiles of the game's Options menu: a lighter grey header strip with the title over a darker body,
-   rounded corners, hairlines between the rows. */
+/* Card like the tiles of the game's Options menu: a grey header strip with the title over a darker body, rounded
+   corners, hairlines between the rows (the first one lies on the strip's edge). */
 .card {
     margin-top: 16dp;
     border-radius: 12dp;
-    background-color: #1b1b1b;
-    decorator: vertical-gradient(#222222 #181818);
+    background-color: #19181a;
 }
 .chead {
     display: flex;
     flex-direction: row;
     align-items: center;
-    padding: 9dp 18dp 9dp 22dp;
+    padding: 8dp 24dp;
     border-radius: 12dp 12dp 0 0;
-    decorator: vertical-gradient(#525252 #434343);
-    font-size: 17dp;
+    font-size: 16dp;
     font-weight: 600;
     color: #ffffff;
+    background-color: #343336;
 }
 .ctitle { display: block; flex: 1; }
 
-/* Icons are glyphs of the Tabler Icons font (white like the game's tile icons). */
+/* Icons are glyphs of the Tabler Icons font (the cards' ones in grey). */
 .icon { display: block; font-family: "Tabler Icons"; font-weight: 400; }
-.chead .icon { font-size: 24dp; color: #ffffff; }
-.cbody { padding: 2dp 22dp 4dp 22dp; }
+.chead .icon { font-size: 20dp; color: #c4c7ce; }
+.cbody { padding: 0 24dp 8dp 24dp; }
 
 .row {
     display: flex;
     flex-direction: row;
     align-items: center;
     padding: 12dp 0;
-    border-top: 1dp #303030;
+    border-top: 1dp #ffffff14;
 }
-.cbody > .row:first-child { border-top-width: 0; }
+/* Two sets of the same values (with and without eye tracking) side by side. */
+.panels { display: flex; flex-direction: row; margin: 4dp -8dp 12dp -8dp; }
+.panel {
+    flex: 1 1 0;
+    margin: 0 8dp;
+    padding: 16dp;
+    border: 1dp #ffffff14;
+    border-radius: 8dp;
+    background-color: #101011;
+}
+.panel .desc { margin-bottom: 4dp; }
+.prrow { display: flex; flex-direction: row; align-items: center; min-height: 44dp; }
+.prname { flex: 1; font-size: 13dp; color: #a3a7b0; }
+.prrow .slider { flex-shrink: 0; }
+.prrow .value { flex-shrink: 0; width: 60dp; margin-left: 8dp; }
 .label { flex: 1; padding-right: 24dp; }
-.name { font-size: 14.5dp; font-weight: 600; color: #f4f5f7; }
-.desc { font-size: 13dp; color: #a3a7b0; margin-top: 3dp; line-height: 18dp; }
+.name { font-size: 14.5dp; font-weight: 400; color: #f0f1f3; }
+.desc { font-size: 13dp; color: #a3a7b0; margin-top: 4dp; line-height: 18dp; }
 .control {
     flex-shrink: 0;
     width: 320dp;
@@ -201,12 +240,13 @@ h1 {
     align-items: center;
     justify-content: flex-end;
 }
+.control button + button { margin-left: 10dp; }
 
 /* Value readout: a large condensed number with a small unit. */
-.value { width: 78dp; margin-left: 14dp; text-align: right; }
-.value .num { font-family: "Barlow Condensed"; font-weight: 700; font-size: 24dp; color: #ffffff; }
-.value .unit { font-family: "Barlow Condensed"; font-weight: 600; font-size: 15dp; color: #7f8390; margin-left: 2dp; }
-.value .from { font-size: 11dp; color: #6c707c; margin-top: -3dp; }
+.value { width: 78dp; margin-left: 16dp; text-align: right; }
+.value .num { font-family: "Barlow Condensed"; font-weight: 600; font-size: 24dp; color: #ffffff; }
+.value .unit { font-family: "Barlow Condensed"; font-weight: 600; font-size: 15dp; color: #a3a7b0; margin-left: 2dp; }
+.value .from { font-size: 12dp; color: #8d919b; margin-top: -2dp; }
 
 .note { display: flex; flex-direction: row; align-items: center; padding: 2dp 0 12dp 0; }
 .note-text { display: block; flex: 1; color: #f0a39d; }
@@ -215,52 +255,48 @@ h1 {
 /* ---------------------------------------------------------------- controls */
 
 button.primary {
-    padding: 6dp 14dp;
-    border-radius: 3dp;
+    border: 1dp #e2231a;
+    padding: 7dp 16dp;
+    border-radius: 6dp;
     background-color: #e2231a;
     font-family: "Barlow Condensed";
-    font-weight: 700;
-    font-size: 15dp;
-    letter-spacing: 1dp;
-    text-transform: uppercase;
+    font-weight: 600;
+    font-size: 16dp;
     color: #ffffff;
     cursor: pointer;
 }
-button.primary:hover { background-color: #f23a30; }
+button.primary:hover { background-color: #f23a30; border-color: #f23a30; }
 
 /* Secondary button: a frame in the card grey. */
 button.ghost {
-    padding: 6dp 14dp;
-    border-radius: 3dp;
-    border: 1dp #4a4a4a;
-    background-color: #1c1c1c;
+    padding: 7dp 16dp;
+    border-radius: 6dp;
+    border: 1dp #ffffff24;
+    background-color: #1f1e20;
     font-family: "Barlow Condensed";
     font-weight: 600;
-    font-size: 15dp;
-    letter-spacing: 1dp;
-    text-transform: uppercase;
-    color: #d6d8dd;
+    font-size: 16dp;
+    color: #e8e9ed;
     cursor: pointer;
 }
-button.ghost:hover { border-color: #6a6a6a; color: #ffffff; }
+button.ghost:hover { border-color: #ffffff4d; color: #ffffff; }
 /* Not possible now (the callback refuses it too). */
 button.off, button.off:hover { opacity: 0.35; cursor: default; }
+button.primary.off, button.primary.off:hover { background-color: #343336; border-color: #343336; }
 
 /* ---------------------------------------------------------------- Resolution page */
 
 /* Quad View preview. Colours tie the drawing, the pixel bar and the key together:
    outer grey, blend dark red, sharp red, full render dark; the gaze is a white ring. */
-.prow { display: flex; flex-direction: row; align-items: center; padding-top: 12dp; border-top: 1dp #303030; }
+.prow { display: flex; flex-direction: row; align-items: center; padding-top: 12dp; border-top: 1dp #ffffff14; }
 .ptitle {
     display: block;
     flex: 1;
-    font-size: 12dp;
-    font-weight: 600;
-    letter-spacing: 0.5dp;
-    text-transform: uppercase;
-    color: #8d919b;
+    font-size: 13dp;
+    font-weight: 400;
+    color: #a3a7b0;
 }
-.seg.small button { padding: 3dp 10dp; font-size: 13dp; }
+.seg.small button { padding: 3dp 10dp; font-size: 14dp; }
 .preview { display: flex; flex-direction: row; align-items: flex-start; padding: 14dp 0 16dp 0; }
 /* The left eye's field of view to scale; grid lines (data-style-decorator) show the pixel density. */
 .canvas { position: relative; width: 400dp; flex-shrink: 0; background-color: #353535; border: 1dp #5a5a5a; }
@@ -293,7 +329,7 @@ button.off, button.off:hover { opacity: 0.35; cursor: default; }
 .gaze-dot { display: block; width: 4dp; height: 4dp; margin: 4dp auto 0 auto; border-radius: 2dp; background-color: #ffffff; }
 
 .legend { flex: 1; padding-left: 26dp; }
-.big .num { font-family: "Barlow Condensed"; font-weight: 700; font-size: 38dp; color: #ffffff; }
+.big .num { font-family: "Barlow Condensed"; font-weight: 600; font-size: 38dp; color: #ffffff; }
 .big .unit { font-family: "Barlow Condensed"; font-weight: 600; font-size: 17dp; color: #a3a7b0; margin-left: 6dp; }
 .bigsub { font-size: 13dp; color: #c4c7ce; margin-top: 2dp; }
 /* Pixel bar: the whole bar is a full render; outer and focus fill their share. */
@@ -312,7 +348,7 @@ button.off, button.off:hover { opacity: 0.35; cursor: default; }
 .sw.sharp { background-color: #c8352a; border-color: #ffd6cf; }
 .sw.gz { width: 10dp; height: 10dp; border: 2dp #ffffff; border-radius: 7dp; background-color: #00000000; }
 .sw.gz .gaze-dot { margin-top: 3dp; }
-.key { margin-top: 16dp; padding-top: 10dp; border-top: 1dp #303030; }
+.key { margin-top: 16dp; padding-top: 10dp; border-top: 1dp #ffffff14; }
 .kr { display: flex; flex-direction: row; align-items: flex-start; margin-top: 8dp; }
 .kr .sw { margin: 3dp 10dp 0 0; }
 .kt { display: block; flex: 1; font-size: 13dp; color: #c4c7ce; line-height: 18dp; }
@@ -327,10 +363,11 @@ button.link:hover { color: #ff9a8e; }
 input.numin {
     width: 80dp;
     padding: 5dp 8dp;
-    border: 1dp #4a4a4a;
-    background-color: #141414;
+    border: 1dp #ffffff24;
+    background-color: #101011;
     color: #ffffff;
     text-align: right;
+    border-radius: 6dp;
 }
 input.numin:focus { border-color: #e2231a; }
 .times { display: block; margin: 0 8dp; color: #a3a7b0; }
@@ -347,20 +384,17 @@ input.numin:focus { border-color: #e2231a; }
     margin-right: 14dp;
     padding: 3dp 0;
     text-align: center;
-    border-radius: 3dp;
-    background-color: #333333;
-    font-family: "Barlow Condensed";
-    font-weight: 700;
-    font-size: 13dp;
-    letter-spacing: 1dp;
-    text-transform: uppercase;
-    color: #c9ccd4;
+    border-radius: 4dp;
+    background-color: #343336;
+    font-weight: 400;
+    font-size: 12dp;
+    color: #c4c7ce;
 }
-.badge.warn { background-color: #e2231a; color: #ffffff; }
-.ftext { color: #e6e7eb; line-height: 20dp; }
+.badge.warn { background-color: #e2231a24; color: #ff8a7e; }
+.ftext { color: #f0f1f3; line-height: 20dp; }
 .good { color: #62d483; }
 .kv { align-items: flex-start; }
-.kv .k { display: block; width: 150dp; flex-shrink: 0; font-weight: 600; color: #f4f5f7; }
+.kv .k { display: block; width: 150dp; flex-shrink: 0; line-height: 20dp; font-weight: 400; color: #f0f1f3; }
 .kv .v { display: block; flex: 1; color: #c4c7ce; line-height: 20dp; }
 
 /* ---------------------------------------------------------------- Files page */
@@ -372,16 +406,16 @@ input.numin:focus { border-color: #e2231a; }
     width: 30dp;
     min-width: 30dp;
     font-family: "Barlow Condensed";
-    font-weight: 800;
+    font-weight: 600;
     font-size: 16dp;
 }
 .mark.ok { color: #62d483; }
 .mark.info { color: #8d919b; }
 .mark.warn { color: #ffb84d; }
 .mark.err { color: #ff4d42; }
-.fitem { display: block; width: 360dp; min-width: 360dp; flex-shrink: 0; padding-right: 16dp; font-weight: 600; color: #f4f5f7; }
-/* Paths have no spaces to wrap at: break anywhere instead of running out of the card. */
-.fdetail { display: block; flex: 1; min-width: 0; color: #c4c7ce; line-height: 20dp; word-break: break-all; }
+.fitem { display: block; line-height: 20dp; width: 360dp; min-width: 360dp; flex-shrink: 0; padding-right: 16dp; font-weight: 400; color: #f0f1f3; }
+/* Paths have no spaces to wrap at: a word too long for the line breaks instead of running out of the card. */
+.fdetail { display: block; flex: 1; min-width: 0; color: #c4c7ce; line-height: 20dp; word-break: break-word; }
 
 .actions { display: flex; flex-direction: row; margin-top: 16dp; }
 .actions button { margin-right: 10dp; }
@@ -391,8 +425,8 @@ input.numin:focus { border-color: #e2231a; }
     align-items: center;
     margin-top: 12dp;
     padding: 12dp 16dp;
-    border-radius: 6dp;
-    background-color: #1c1c1c;
+    border-radius: 8dp;
+    background-color: #19181a;
 }
 .ctext { display: block; flex: 1; font-weight: 500; }
 .confirm button { margin-left: 10dp; }
@@ -409,17 +443,18 @@ input.numin:focus { border-color: #e2231a; }
     overflow-y: auto;
     padding: 10dp 14dp;
     border-radius: 12dp;
-    background-color: #141414;
+    background-color: #121112;
     font-family: "Log Mono";
     font-size: 12.5dp;
     line-height: 18dp;
     color: #c9ccd2;
+    border: 1dp #ffffff14;
 }
 .lline { white-space: pre-wrap; word-break: break-all; }
 .lline.warn { color: #ff6b5f; }
 .lline.note { color: #ffcf7a; }
 
-.cintro { padding: 12dp 0 4dp 0; font-size: 13dp; color: #c4c7ce; line-height: 19dp; }
+.cintro { padding: 12dp 0; font-size: 13dp; color: #c4c7ce; line-height: 19dp; }
 
 /* Slider: a rail with the red part up to the handle under an input with an empty track. The handle is a slanted
    white bar 10dp wide that travels 200 - 10 = 190dp, so the rail starts at half a handle and is that long. */
@@ -444,8 +479,8 @@ input.range sliderarrowdec, input.range sliderarrowinc { width: 0; height: 0; }
     display: block;
     width: 46dp;
     height: 24dp;
-    background-color: #141414;
-    border: 1dp #3a3a3a;
+    background-color: #101011;
+    border: 1dp #ffffff24;
     border-radius: 4dp;
     cursor: pointer;
 }
@@ -464,57 +499,56 @@ input.range sliderarrowdec, input.range sliderarrowinc { width: 0; height: 0; }
 .switch input.checkbox:checked + .knob { left: 24dp; background-color: #e2231a; }
 
 /* Segmented control: one framed group, the chosen part filled. */
-.seg { display: flex; flex-direction: row; border: 1dp #3a3a3a; border-radius: 4dp; background-color: #141414; padding: 2dp; }
+.seg { display: flex; flex-direction: row; border: 1dp #ffffff24; border-radius: 6dp; background-color: #101011; padding: 2dp; }
 .seg button {
-    padding: 5dp 14dp;
-    border-radius: 3dp;
+    padding: 4dp 14dp;
+    border-radius: 4dp;
     font-family: "Barlow Condensed";
     font-weight: 600;
-    font-size: 15dp;
-    letter-spacing: 0.8dp;
-    text-transform: uppercase;
-    color: #9da1ad;
+    font-size: 16dp;
+    color: #a3a7b0;
     cursor: pointer;
     transition: background-color color 0.1s;
 }
 .seg button:hover { color: #ffffff; }
 .seg button.on { background-color: #e2231a; color: #ffffff; }
 
-/* DLSS options of the Rendering card: a row of tiles per kind of view, the mode's pixel share as a bar on each tile. */
-.dlss { border-top: 1dp #303030; padding: 12dp 0 4dp 0; }
+/* Options of the DLSS card: a row of tiles per kind of view, the mode's pixel share as a bar on each tile. */
+.dlss { border-top: 1dp #ffffff14; padding: 12dp 0 4dp 0; }
 .dintro { font-size: 13dp; color: #a3a7b0; }
-.dview { padding-top: 14dp; }
+.dview { padding-top: 16dp; }
 .dhead { display: flex; flex-direction: row; align-items: center; margin-bottom: 8dp; }
 .dtitle { display: flex; flex: 1; flex-direction: row; align-items: center; }
-.dname { display: block; font-size: 14.5dp; font-weight: 600; color: #f4f5f7; margin-right: 8dp; }
+.dname { display: block; font-size: 14.5dp; font-weight: 400; color: #f0f1f3; margin-right: 8dp; }
 .ddesc { display: block; font-size: 13dp; color: #a3a7b0; }
-.dlabel { display: block; font-size: 12.5dp; color: #8d919b; margin-right: 8dp; }
-.tiles { display: flex; flex-direction: row; margin: 0 -3dp; }
+.dlabel { display: block; font-size: 13dp; color: #a3a7b0; margin-right: 8dp; }
+.tiles { display: flex; flex-direction: row; margin: 0 -4dp; }
 .tile {
     flex: 1 1 0;
-    margin: 0 3dp;
-    padding: 7dp 9dp 8dp 9dp;
-    border: 1dp #3a3a3a;
-    border-radius: 4dp;
-    background-color: #141414;
+    margin: 0 4dp;
+    padding: 8dp 12dp;
+    border: 1dp #ffffff24;
+    border-radius: 6dp;
+    background-color: #101011;
     cursor: pointer;
     transition: background-color border-color 0.1s;
 }
-.tile:hover { border-color: #6a6a6a; }
+.tile:hover { border-color: #ffffff4d; }
 .tname {
     font-family: "Barlow Condensed";
     font-weight: 600;
-    font-size: 14dp;
-    letter-spacing: 0.6dp;
-    text-transform: uppercase;
+    font-size: 16dp;
     white-space: nowrap;
     color: #c9ccd4;
 }
-.tvalue .num { font-family: "Barlow Condensed"; font-weight: 700; font-size: 22dp; color: #ffffff; }
-.tvalue .unit { font-family: "Barlow Condensed"; font-weight: 600; font-size: 14dp; color: #8d919b; margin-left: 2dp; }
+.tvalue .num { font-family: "Barlow Condensed"; font-weight: 600; font-size: 22dp; color: #ffffff; }
+.tvalue .unit { font-family: "Barlow Condensed"; font-weight: 600; font-size: 14dp; color: #a3a7b0; margin-left: 2dp; }
 .tbar { height: 3dp; margin-top: 5dp; background-color: #333333; }
 .tfill { height: 3dp; background-color: #8a8e9a; }
 .tile.on { background-color: #e2231a; border-color: #e2231a; }
+.tdesc { font-size: 12dp; line-height: 16dp; color: #a3a7b0; margin-top: 3dp; }
+.tile.on .tdesc { color: #ffe3e0; }
+.ltiles { margin-top: -4dp; margin-bottom: 16dp; }
 .tile.on .tname, .tile.on .tvalue .unit { color: #ffe3e0; }
 .tile.on .tbar { background-color: #a51710; }
 .tile.on .tfill { background-color: #ffffff; }
@@ -522,13 +556,16 @@ input.range sliderarrowdec, input.range sliderarrowinc { width: 0; height: 0; }
 .dcustom { display: block; color: #f0a39d; margin-right: 12dp; }
 .dpx { display: block; }
 .dtotal { display: flex; flex-direction: row; align-items: baseline; padding: 14dp 0 8dp 0; }
-.dtotal .num { display: block; font-family: "Barlow Condensed"; font-weight: 700; font-size: 26dp; color: #ffffff; }
+.dtotal .num { display: block; font-family: "Barlow Condensed"; font-weight: 600; font-size: 26dp; color: #ffffff; }
 .dtotal .unit { display: block; font-family: "Barlow Condensed"; font-weight: 600; font-size: 15dp; color: #a3a7b0; margin: 0 8dp 0 3dp; }
 .dnote { display: block; font-size: 13dp; color: #a3a7b0; }
 
-/* Scrollbar like the game's lists: a dark rectangular track with a red rectangular thumb of the same width. */
-scrollbarvertical { width: 10dp; margin: 4dp 4dp 4dp 0; }
-scrollbarvertical slidertrack { background-color: #1e1e1e; }
-scrollbarvertical sliderbar { background-color: #c00d0d; min-height: 30dp; }
-scrollbarvertical sliderbar:hover, scrollbarvertical sliderbar:active { background-color: #e01a14; }
+/* Scrollbar like the game's lists: a dark rectangular track with a red rectangular thumb of the same width, bright only
+   under the pointer. */
+scrollbarvertical { width: 8dp; margin: 4dp 4dp 4dp 0; }
+/* The page's bar lies in its right padding and takes no room, so the cards keep their width when it comes and goes. */
+#main > scrollbarvertical { margin-left: -12dp; }
+scrollbarvertical slidertrack { background-color: #ffffff0d; }
+scrollbarvertical sliderbar { background-color: #8c1512; min-height: 30dp; }
+scrollbarvertical sliderbar:hover, scrollbarvertical sliderbar:active { background-color: #e2231a; }
 scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; height: 0; }

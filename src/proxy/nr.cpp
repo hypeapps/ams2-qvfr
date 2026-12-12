@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "common.h"
+#include "diag.h"
 #include "gpu.h"
 #include "nr_bridge.h"
 
@@ -85,7 +86,7 @@ constexpr int kStepCount = (int)(sizeof(kSteps) / sizeof(kSteps[0]));
 std::atomic<int> g_step{0};
 bool g_testKeyDown = false;
 
-// Switched on in the tuning panel while the ini has NR off: the final image for this session.
+// Switched on in the settings panel while the ini has NR off: the final image for this session.
 std::atomic<bool> g_session{false};
 int BaseMode() { return g_session.load() ? 2 : Cfg().nrMode; }
 
@@ -359,6 +360,8 @@ void TurnOff(const std::string& why) {
     g_failed = true;
     g_why = why;
     Log("NR: off for the rest of the session (%s); the focus views keep the DLAA result", why.c_str());
+    // The settings GUI shows the driver note from this line.
+    diag::Set("DLSS5", g_bridge && g_bridge->driverOld() ? diag::kNrDriverOld : "off: " + why);
 }
 
 // An SRV in `fmt` of a texture DLAA used (motion vectors R16G16_FLOAT, depth R32_FLOAT).

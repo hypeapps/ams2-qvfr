@@ -2,6 +2,7 @@
 
 #include "presets.h"
 #include "fps_hud.h"
+#include "live_cfg.h"
 
 #include <algorithm>
 #include <chrono>
@@ -289,9 +290,11 @@ Config ReadConfig(const fs::path& ini) {
     c.fpsHud.enabled = IniInt(ini, L"fps_hud", L"enabled", 0) != 0;
     c.fpsHud.details = IniInt(ini, L"fps_hud", L"details", 1) != 0;
     c.fpsHud.hotkey = IniInt(ini, L"fps_hud", L"hotkey", 1) != 0;
+    c.fpsHud.modifier = IniInt(ini, L"fps_hud", L"modifier", c.fpsHud.modifier);
+    c.fpsHud.key = IniInt(ini, L"fps_hud", L"key", c.fpsHud.key);
     c.fpsHud.scale = IniFloat(ini, L"fps_hud", L"scale", 1);
-    c.fpsHud.xDegrees = IniFloat(ini, L"fps_hud", L"horizontal", -18);
-    c.fpsHud.yDegrees = IniFloat(ini, L"fps_hud", L"vertical", 12);
+    c.fpsHud.position = hud::PositionOf(IniString(ini, L"fps_hud", L"position", L"bottom").c_str());
+    c.fpsHud.gazeFade = IniInt(ini, L"fps_hud", L"gaze_fade", 0) != 0;
     c.fpsHud = hud::Sanitize(c.fpsHud);
     c.wrap = IniInt(ini, L"proxy", L"wrap", 1) != 0;
     c.firstCalls = IniInt(ini, L"log", L"first_calls", c.firstCalls);
@@ -406,6 +409,9 @@ Config ReadConfig(const fs::path& ini) {
     c.taaViewsKey = IniInt(ini, L"debug", L"taa_views_key", c.taaViewsKey);
     c.taaMotionFix = IniInt(ini, L"debug", L"taa_motion_fix", 1) != 0;
     c.taaMotionFixKey = IniInt(ini, L"debug", L"taa_motion_fix_key", c.taaMotionFixKey);
+    c.resolveTable = IniInt(ini, L"debug", L"resolve_table", 1) != 0;
+    c.resolveFail = Narrow(IniPathValue(ini, L"debug", L"resolve_fail"));
+    c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;
@@ -448,6 +454,9 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrForwardDepthKey = IniInt(ini, L"debug", L"mvr_forward_depth_key", c.mvrForwardDepthKey);
     c.testKeyMod = IniInt(ini, L"debug", L"test_modifier", c.testKeyMod);
     c.testKey = IniInt(ini, L"debug", L"test_key", c.testKey);
+    if (c.testKey)
+        Log("Settings: [debug] test hotkey 0x%X + 0x%X steps through %d test scenarios (0: as in the ini)%s",
+            c.testKeyMod, c.testKey, TestScenarioCount(), kDiagBuild ? "; diagnostic build" : "");
     c.mvrVelocity = IniInt(ini, L"debug", L"mvr_velocity", 1) != 0;
     c.mvrVelocityKey = IniInt(ini, L"debug", L"mvr_velocity_key", c.mvrVelocityKey);
     c.mvrVelocitySkip = IniInt(ini, L"debug", L"mvr_velocity_skip", 1) != 0;
@@ -508,9 +517,9 @@ Config ReadConfig(const fs::path& ini) {
         std::clamp(IniFloat(ini, L"dlaa", L"outer_render_scale", c.dlaaRenderScale), 0.33f, 1.0f);
     c.dlaaFocusRenderScale =
         std::clamp(IniFloat(ini, L"dlaa", L"focus_render_scale", c.dlaaRenderScale), 0.33f, 1.0f);
+    if (c.dlaa && !c.dlaaSr) c.dlaaRenderScale = c.dlaaOuterRenderScale = c.dlaaFocusRenderScale = 1.0f;  // DLAA
     // K: NVIDIA's DLAA default and far cheaper than M in quad views (benchmark: 9.7 against 17.1 ms of GPU time per
-    // frame). M has the least ghosting on thin parts but takes no fixed exposure (DLSS Programming Guide 3.9: only J and
-    // K do; F takes it as well, measured in the game). F is outer's default: about half of K's evaluation time.
+    // frame). F is outer's default: about half of K's evaluation time.
     constexpr int kOuterDefaultPreset = 6;  // F
     const auto presetValue = [](const char* key, const std::string& v, int fallback) {
         if (v == "default") return 0;
@@ -532,16 +541,12 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaJitter = std::clamp(IniInt(ini, L"dlaa", L"jitter", c.dlaaJitter), 0, 2);
     c.dlaaMipBias = IniInt(ini, L"dlaa", L"mip_bias", 1) != 0;
     c.dlaaMipBiasOffset = std::clamp(IniFloat(ini, L"dlaa", L"mip_bias_offset", 0.0f), -1.0f, 1.0f);
-    c.dlaaAutoExposure = IniInt(ini, L"dlaa", L"auto_exposure", c.dlaaAutoExposure ? 1 : 0) != 0;
     c.dlaaSkipLocks = IniInt(ini, L"dlaa", L"skip_locks", 1) != 0;
-    c.dlaaExposure = IniFloat(ini, L"dlaa", L"exposure", c.dlaaExposure);
     c.dlaaExposureScale = IniFloat(ini, L"dlaa", L"exposure_scale", c.dlaaExposureScale);
     if (c.dlaaExposureScale <= 0) c.dlaaExposureScale = 1.0f;
     c.dlaaBiasMask = std::clamp(IniFloat(ini, L"dlaa", L"bias_mask", c.dlaaBiasMask), 0.0f, 1.0f);
     c.dlaaKeyMod = IniInt(ini, L"dlaa", L"modifier", c.dlaaKeyMod);
     c.dlaaKey = IniInt(ini, L"dlaa", L"key", c.dlaaKey);
-    c.dlaaExpKeyMod = IniInt(ini, L"dlaa", L"exposure_modifier", c.dlaaExpKeyMod);
-    c.dlaaExpKey = IniInt(ini, L"dlaa", L"exposure_key", c.dlaaExpKey);
     c.dlaaCockpitTaa = std::clamp(IniInt(ini, L"dlaa", L"cockpit_taa", c.dlaaCockpitTaa), 0, 2);
     c.dlaaDisplayPass = IniInt(ini, L"dlaa", L"display_pass", c.dlaaDisplayPass ? 1 : 0) != 0;
     c.dlaaOuterDisplayPass = IniInt(ini, L"dlaa", L"outer_display_pass", c.dlaaOuterDisplayPass ? 1 : 0) != 0;
@@ -564,15 +569,13 @@ Config ReadConfig(const fs::path& ini) {
     if (c.dlaa)
         Log("Settings: [dlaa] mode=%s render_scale=%.3f outer_render_scale=%.3f focus_render_scale=%.3f preset=%s "
             "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d jitter=%d "
-            "auto_exposure=%d exposure=%.4f exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X "
-            "exposure_key=0x%X cockpit_taa=%d display_pass=%d outer_display_pass=%d display_pass_min_scale=%.2f "
-            "display_pass_edge=%d mip_bias=%d mip_bias_offset=%.3f",
+            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X cockpit_taa=%d display_pass=%d "
+            "outer_display_pass=%d display_pass_min_scale=%.2f display_pass_edge=%d mip_bias=%d mip_bias_offset=%.3f",
             c.dlaaSr ? "dlss" : "dlaa", c.dlaaRenderScale, c.dlaaOuterRenderScale, c.dlaaFocusRenderScale,
             preset.c_str(), outerPreset.empty() ? "f" : outerPreset.c_str(),
             focusPreset.empty() ? preset.c_str() : focusPreset.c_str(), c.dlaaJitterScaleX, c.dlaaJitterScaleY,
-            c.dlaaMvJittered, c.dlaaJitter, c.dlaaAutoExposure,
-            c.dlaaExposure, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod, c.dlaaKey,
-            c.dlaaExpKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
+            c.dlaaMvJittered, c.dlaaJitter, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod,
+            c.dlaaKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
             c.dlaaDisplayPassMinScale, c.dlaaDisplayEdge, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
     const std::string nr = IniString(ini, L"nr", L"mode", L"off");
     c.nrMode = nr == "focus" ? 1 : nr == "final" ? 2 : 0;
@@ -660,11 +663,17 @@ struct TestScenario {
     void (*apply)(Config&);
     const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
+// The beta tester's run: modules off one after another; the first step where a problem goes away points at the module.
+// A switch that cannot take effect (no DLSS: dlss_game_taa) is logged as not set and the rest of the step applies.
 const TestScenario kTestScenarios[] = {
-    {"as in the ini", [](Config&) {}},
-    // Texture mip bias under DLSS (samplers.h, on by default): the game's textures as before, for shimmer on fences
-    // and foliage in the periphery.
-    {"texture mip bias off", [](Config&) {}, "dlss_mip_bias=0"},
+    {"the tester's settings", [](Config&) {}},
+    {"the game's TAA instead of DLAA", [](Config&) {}, "dlss_game_taa=1"},
+    {"+ focus culling off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0"},
+    {"+ clones off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0"},
+    {"+ sun effects off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0"},
+    {"+ TAA views off", [](Config&) {}, "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0"},
+    {"outer only (no focus)", [](Config&) {},
+     "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0,outer_only=1"},
 };
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
@@ -677,6 +686,13 @@ void NoteIniTime() {
 }
 
 }  // namespace
+
+const Config& IniCfg() { return g_iniCfg; }
+
+void EditCfg(const std::function<void(Config&)>& edit) {
+    edit(g_cfg);
+    hud::Configure(g_cfg.fpsHud);
+}
 
 void LoadConfig() {
     std::error_code ec;
@@ -743,21 +759,21 @@ bool ReloadConfig(bool force) {
              n.fixedSectionX != c.fixedSectionX || n.fixedSectionY != c.fixedSectionY,
          "[quad] *_section");
     need(n.probeFrames != c.probeFrames || n.probeEngine != c.probeEngine || n.probeD3D != c.probeD3D, "[quad] probe_*");
-    // A game started with mode=dlss has DLSS SR's hooks: its render scales are live (quad.cpp, sr.cpp), and mode=dlaa
-    // there is a scale of 1. A game started without them needs a restart for SR.
-    need(n.dlaa != c.dlaa || (n.dlaaSr && !c.dlaaSr), "[dlaa] mode");
+    // Where the render scales are live, mode=dlaa is a scale of 1 (ReadConfig). dlaaSr stays as the game started.
+    const bool liveScales = livecfg::RenderScalesLive(c);
+    need(n.dlaa != c.dlaa || (n.dlaaSr && !c.dlaaSr && !liveScales), "[dlaa] mode");
     need(n.dlaaUpscaler != c.dlaaUpscaler || n.dlaaFsrVersion != c.dlaaFsrVersion, "[dlaa] upscaler, fsr_version");
     c.dlaaFsrSharpness = n.dlaaFsrSharpness;
     c.dlaaFsrNear = n.dlaaFsrNear;
     c.dlaaFsrFar = n.dlaaFsrFar;
-    if (!c.dlaaSr) {
+    if (!liveScales) {
         need(n.dlaaRenderScale != c.dlaaRenderScale || n.dlaaOuterRenderScale != c.dlaaOuterRenderScale ||
                  n.dlaaFocusRenderScale != c.dlaaFocusRenderScale,
              "[dlaa] *render_scale");
     } else if (n.dlaa) {
-        c.dlaaRenderScale = n.dlaaSr ? n.dlaaRenderScale : 1.0f;
-        c.dlaaOuterRenderScale = n.dlaaSr ? n.dlaaOuterRenderScale : 1.0f;
-        c.dlaaFocusRenderScale = n.dlaaSr ? n.dlaaFocusRenderScale : 1.0f;
+        c.dlaaRenderScale = n.dlaaRenderScale;
+        c.dlaaOuterRenderScale = n.dlaaOuterRenderScale;
+        c.dlaaFocusRenderScale = n.dlaaFocusRenderScale;
     }
     need(n.mvr != c.mvr, "[mvr] mode");
     need(n.mvrVsPatch != c.mvrVsPatch, "[debug] mvr_vs_patch");
@@ -774,14 +790,10 @@ bool ReloadConfig(bool force) {
     c.dlaaJitter = n.dlaaJitter;
     c.dlaaMipBias = n.dlaaMipBias;
     c.dlaaMipBiasOffset = n.dlaaMipBiasOffset;
-    c.dlaaAutoExposure = n.dlaaAutoExposure;
     c.dlaaSkipLocks = n.dlaaSkipLocks;
-    c.dlaaExposure = n.dlaaExposure;
     c.dlaaBiasMask = n.dlaaBiasMask;
     c.dlaaKeyMod = n.dlaaKeyMod;
     c.dlaaKey = n.dlaaKey;
-    c.dlaaExpKeyMod = n.dlaaExpKeyMod;
-    c.dlaaExpKey = n.dlaaExpKey;
     c.dlaaExposureScale = n.dlaaExposureScale;
     c.dlaaCockpitTaa = n.dlaaCockpitTaa;
     c.dlaaDisplayPass = n.dlaaDisplayPass;
@@ -939,6 +951,10 @@ bool ReloadConfig(bool force) {
         c.cullKeyMod, c.cullKey, c.sunKeyMod, c.sunKey, c.taaViewsKeyMod, c.taaViewsKey, c.mvrKeyMod, c.mvrKey,
         restart.empty() ? "" : "; CHANGED BUT NEEDS A GAME RESTART: ", restart.c_str());
     g_iniCfg = c;
+    // The game keeps what it started with; the panel turns these off and on over it and compares with the file.
+    g_iniCfg.dlaa = n.dlaa;
+    g_iniCfg.mvr = n.mvr;
+    if (livecfg::Apply(c)) hud::Configure(c.fpsHud);  // the settings panel's values not saved yet stay
     if (g_testStep) {
         kTestScenarios[g_testStep].apply(c);
         Log("Test scenario %d of %d stays over the reloaded ini: %s", g_testStep, kTestScenarioCount - 1,
@@ -949,18 +965,25 @@ bool ReloadConfig(bool force) {
 
 int TestScenarioStep() { return g_testStep; }
 const char* TestScenarioSwitches() { return kTestScenarios[g_testStep].switches; }
+int TestScenarioCount() { return kTestScenarioCount; }
+const char* TestScenarioName() { return kTestScenarios[g_testStep].name; }
 
-void TestScenarioFrame() {
+void TestScenarioFrame(void (*beforeChange)(int step, const char* name)) {
     const Config& c = g_cfg;
     const bool down = c.testKey && (GetAsyncKeyState(c.testKey) & 0x8000) &&
                       (!c.testKeyMod || (GetAsyncKeyState(c.testKeyMod) & 0x8000));
     const bool pressed = down && !g_testKeyDown;
     g_testKeyDown = down;
     if (!pressed) return;
+    if (beforeChange) beforeChange(g_testStep, kTestScenarios[g_testStep].name);
     g_testStep = (g_testStep + 1) % kTestScenarioCount;
     RestoreTestFields(g_cfg, g_iniCfg);
     kTestScenarios[g_testStep].apply(g_cfg);
     Log("Test scenario %d of %d (hotkey): %s", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    // The tester sees which one it is in the headset (the performance overlay's place, also while it is off).
+    wchar_t note[128];
+    swprintf_s(note, L"Test %d/%d: %hs", g_testStep, kTestScenarioCount - 1, kTestScenarios[g_testStep].name);
+    hud::ShowNotice(note, 4000);
     // The tester hears which one it is ([benchmark] beep): scenario 0 one low tone, scenario n n short high ones. A tap
     // shorter than a frame is not seen (2026-11-18, ghosting run 2: the count went one ahead of the log).
     if (c.benchBeep) {

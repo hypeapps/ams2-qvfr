@@ -17,6 +17,8 @@
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass.h"
+#include "mvr_ps.h"        // mvrps::kMsDimsSlot
+#include "mvr_ps_patch.h"  // dxbc::kMsDimsMagic
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -24,7 +26,8 @@ namespace qvfr::clones {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // Engine object layout, AMS2AVX.exe build aa43bd68 (M7.1, M7.3 and M7.4, docs/ams2-renderer.md).
 // Texture object (0x108 B, vtable 0x21192f8, ctor 0x1699170, dtor 0x169c280): the D3D11 texture at +0x58, its views
@@ -170,6 +173,7 @@ uintptr_t g_d3dLo = 0, g_d3dHi = 0;    // module of the D3D11 runtime's object v
 bool g_d3dHooked = false;
 bool g_enabled = false;
 bool g_dirty = false;    // the list of objects or the sizes changed
+bool g_srTurnedOn = false;  // SetSr turned SR on while the game runs: why the list is watched again
 bool g_quietBuild = false;  // the next build follows a live size change: its list is the one already logged
 bool g_swapped = false;  // clones in the engine objects now (set g_cur)
 bool g_inGroup = false;
@@ -215,6 +219,25 @@ std::vector<IUnknown*> g_grave;  // released at the next frame start (on the ren
 // Learning and proof: what the groups touched.
 std::atomic<bool> g_watch{false};
 thread_local bool t_internal = false;  // our own D3D11 calls (translation, viewports) are not observed
+
+// Outer's size for the pixel shaders with the multisampled texture size clamp (mvrps::kMsDimsSlot), bound while an
+// outer group runs with an array whose slice 0 is outer's clone (the multisampled forward targets in the corner
+// layout). Render thread.
+ID3D11Buffer* g_msDimsCb = nullptr;  // ours, on g_msDimsDev
+ID3D11Device* g_msDimsDev = nullptr;  // not referenced
+uint32_t g_msDimsWh[2] = {};
+std::atomic<bool> g_msDimsIn{false};
+std::atomic<bool> g_msDimsOn{true};
+thread_local bool t_msDimsSet = false;  // our own bind (the PSSetConstantBuffers hook leaves it)
+std::atomic<uint64_t> g_msDimsBinds{0}, g_msDimsRebinds{0};
+
+void MsDimsUnbind() {
+    if (!g_msDimsIn.exchange(false) || !g_imm) return;
+    ID3D11Buffer* none = nullptr;
+    t_msDimsSet = true;
+    g_imm->PSSetConstantBuffers(mvrps::kMsDimsSlot, 1, &none);
+    t_msDimsSet = false;
+}
 std::unordered_set<ID3D11Resource*> g_otherWritten;  // written in learning groups, not listed
 std::vector<std::string> g_otherLines;
 int g_otherCount[2] = {};
@@ -406,11 +429,15 @@ void ReadName(const uint8_t* obj, size_t off, char (&out)[64]) {
 
 uint32_t Scaled(uint32_t size, int d, bool up) { return std::max(1u, up ? (size + d - 1) / d : size / d); }
 
-// The game's render size divided by 1, 2, 4 or 8 (rounded down or up per axis), or d = 0.
+// The smallest fraction of the game's render size that is listed: the bloom chain goes down to 1/32 (a level not
+// cloned keeps the larger view's image in its top left corner, read whole by the level above it).
+constexpr int kMaxFrac = 32;
+
+// The game's render size divided by 1, 2, 4 ... kMaxFrac (rounded down or up per axis), or d = 0.
 Frac FractionOf(uint32_t w, uint32_t h) {
     Frac f;
     if (!g_gameW || !g_gameH) return f;
-    for (int d = 1; d <= 8; d *= 2) {
+    for (int d = 1; d <= kMaxFrac; d *= 2) {
         const uint32_t fw = g_gameW / d, cw = Scaled(g_gameW, d, true), fh = g_gameH / d, ch = Scaled(g_gameH, d, true);
         if ((w == fw || w == cw) && (h == fh || h == ch)) {
             f.d = d;
@@ -424,7 +451,7 @@ Frac FractionOf(uint32_t w, uint32_t h) {
 
 // (w, h) is (fromW, fromH) / d for some d (rounded either way): the same fraction of (toW, toH).
 bool MapSize(uint32_t fromW, uint32_t fromH, uint32_t toW, uint32_t toH, float w, float h, float& ow, float& oh) {
-    for (int d = 1; d <= 8; d *= 2) {
+    for (int d = 1; d <= kMaxFrac; d *= 2) {
         bool okW = false, okH = false;
         for (bool up : {false, true}) {
             if (!okW && w == (float)Scaled(fromW, d, up)) {
@@ -735,7 +762,7 @@ void ResetLocked(const char* why) {
     ++g_c.lists;
     if (g_resetLogs < kMaxResetLogs) {
         ++g_resetLogs;
-        Log("Clones: %s: %zu textures and %zu render targets in the game's render size %u x %u (or 1/2, 1/4, 1/8); "
+        Log("Clones: %s: %zu textures and %zu render targets in the game's render size %u x %u (or 1/2 ... 1/32); "
             "watching which ones outer and focus write (%d groups each); clones for %s%s",
             why, g_tex.size(), g_rt.size(), g_gameW, g_gameH, kLearnGroups, WantedSetsText().c_str(),
             g_resetLogs == kMaxResetLogs ? " (further list changes only counted)" : "");
@@ -1997,7 +2024,7 @@ void ApplyViewportsLocked(void* caller, bool force) {
             ++g_c.vpFixed;
         }
     }
-    mvrpass::MapViewports(g_imm, g_vpN, eff);  // B20 K2: outer's G-buffer pass in the corner layout
+    mvrpass::MapViewports(g_imm, g_vpN, eff, caller);  // B20 K2: outer's G-buffer pass in the corner layout
     if (!force && g_vpSetN == g_vpN && !memcmp(eff, g_vpSet, sizeof(D3D11_VIEWPORT) * g_vpN)) return;
     t_internal = true;
     o_rsVp(g_imm, g_vpN, eff);
@@ -2036,6 +2063,7 @@ void OnBindLocked(void* bound, void* caller) {
 
 void RestoreLocked(ID3D11DeviceContext* imm) {
     SetLive(LiveOff);
+    MsDimsUnbind();
     if (!g_swapped) return;
     g_swapped = false;
     g_vpActive = false;
@@ -3006,7 +3034,7 @@ void STDMETHODCALLTYPE D_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3
         D3D11_VIEWPORT mapped[kMaxViewports];
         if (!t_internal && n && n <= kMaxViewports && vps) {  // B20 K2 (no clones in: not expected in that layout)
             memcpy(mapped, vps, sizeof(D3D11_VIEWPORT) * n);
-            if (mvrpass::MapViewports(c, n, mapped)) vps = mapped;
+            if (mvrpass::MapViewports(c, n, mapped, _ReturnAddress())) vps = mapped;
         }
         hookprof::Orig o;
         o_rsVp(c, n, vps);
@@ -3133,13 +3161,20 @@ void LogProofLocked(Set si) {
 // ---------------------------------------------------------------- public
 
 bool InstallEngineHooks() {
+    if (!hooks::Ready(Module::Clones)) {
+        Log("Clones: off on this game build (%s; see the Resolve lines)", hooks::Lacks(Module::Clones).c_str());
+        std::lock_guard lock(g_cm);
+        g_failed = true;
+        g_phase = Failed;
+        return false;
+    }
     bool ok = true;
-    ok &= hooks::Create(Anchor::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
-    ok &= hooks::Create(Anchor::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
+    ok &= hooks::Create(Id::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
+    ok &= hooks::Create(Id::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
     // Without both destructors an object could be freed with the clones in it: no factory hooks then.
     if (ok) {
-        ok &= hooks::Create(Anchor::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
-        ok &= hooks::Create(Anchor::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
+        ok &= hooks::Create(Id::CreateTexture, (void*)D_CreateTexture, (void**)&o_createTex);
+        ok &= hooks::Create(Id::CreateRenderTarget, (void*)D_CreateRenderTarget, (void**)&o_createRt);
     }
     std::lock_guard lock(g_cm);
     g_installed = ok;
@@ -3274,8 +3309,10 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
         CheckArraysLocked();
         if (g_gameW && g_d3dLo && (g_dirty || g_phase == Waiting || g_phase == Failed)) {
             const bool wasFailed = g_phase == Failed;
-            if (g_dirty || !wasFailed) ResetLocked(g_phase == Waiting ? "first list" : "list changed");
+            if (g_dirty || !wasFailed)
+                ResetLocked(g_phase == Waiting ? "first list" : g_srTurnedOn ? "DLSS SR turned on" : "list changed");
             g_dirty = false;
+            g_srTurnedOn = false;
         }
         // Issue #10: a target the learning missed was bound in a group with clones.
         if (g_missed) {
@@ -3314,6 +3351,48 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
 }
 
 // Set `set` in for the group (its fields checked first). False: a field changed outside its groups (list dirty).
+// Outer's size (w x h) in mvrps::kMsDimsSlot when one of outer's clones is slice 0 of an array of the game's
+// size (the multisampled forward targets in the corner layout); a clone of outer's own size reads the same either way.
+void MsDimsBindLocked(ID3D11DeviceContext* imm, uint32_t w, uint32_t h) {
+    if (!imm || !g_msDimsOn.load(std::memory_order_relaxed)) return;
+    bool corner = false;
+    for (const auto& [obj, t] : g_tex) corner = corner || t.oslice;
+    if (!corner) return;
+    ID3D11Device* dev = nullptr;
+    imm->GetDevice(&dev);
+    if (!dev) return;
+    if (dev != g_msDimsDev && g_msDimsCb) {
+        g_msDimsCb->Release();
+        g_msDimsCb = nullptr;
+    }
+    if (!g_msDimsCb) {
+        const uint32_t v[4] = {w, h, dxbc::kMsDimsMagic, 0};
+        D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        D3D11_SUBRESOURCE_DATA init = {v, 0, 0};
+        if (SUCCEEDED(dev->CreateBuffer(&bd, &init, &g_msDimsCb))) {
+            g_msDimsDev = dev;
+            g_msDimsWh[0] = w;
+            g_msDimsWh[1] = h;
+            Log("Clones: multisampled texture size %u x %u for outer's pixel shaders (constant buffer %u; arrays with "
+                "outer's clone as slice 0)",
+                w, h, mvrps::kMsDimsSlot);
+        }
+    }
+    dev->Release();
+    if (!g_msDimsCb) return;
+    if (g_msDimsWh[0] != w || g_msDimsWh[1] != h) {
+        const uint32_t v[4] = {w, h, dxbc::kMsDimsMagic, 0};
+        imm->UpdateSubresource(g_msDimsCb, 0, nullptr, v, 0, 0);
+        g_msDimsWh[0] = w;
+        g_msDimsWh[1] = h;
+    }
+    t_msDimsSet = true;
+    imm->PSSetConstantBuffers(mvrps::kMsDimsSlot, 1, &g_msDimsCb);
+    t_msDimsSet = false;
+    g_msDimsIn = true;
+    g_msDimsBinds.fetch_add(1, std::memory_order_relaxed);
+}
+
 bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     SetState& s = g_set[set];
     for (const Entry& e : s.entries) {
@@ -3354,6 +3433,7 @@ bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     g_vpActive = true;
     SetLive(fix ? LiveSwap : LiveOff);
     g_watch = s.proofLeft > 0 && g_d3dHooked;
+    if (set == Outer) MsDimsBindLocked(imm, s.w, s.h);
     return true;
 }
 
@@ -3368,6 +3448,7 @@ void ProofGroupLocked(Set set) {
 void BeginGroup(ID3D11DeviceContext* imm, Set set, bool viewSize) {
     Protect("BeginGroup", [&] {
         std::lock_guard lock(g_cm);
+        if (!g_swapped) MsDimsUnbind();  // left from a group that ended without its restore (a fault)
         if (g_failed || g_swapped) return;
         g_inGroup = true;
         g_groupFull = false;
@@ -3431,8 +3512,15 @@ void SetStereoSr(bool on) {
 
 void SetSr(bool on) {
     std::lock_guard lock(g_cm);
+    const bool turnedOn = on && !g_sr;
     g_sr = on;
     UpdateWantedLocked();
+    // From scratch, as in a game started with SR: a texture whose flags stayed from the watching without SR would not
+    // count as missed when a scene phase binds it.
+    if (turnedOn && g_phase != Waiting) {
+        g_dirty = true;
+        g_srTurnedOn = true;
+    }
 }
 
 void SetSrActive(bool on) {
@@ -3862,9 +3950,35 @@ std::string Describe() {
     return buf;
 }
 
+void OnPsConstantBuffers(ID3D11DeviceContext* c, UINT start, UINT num) {
+    if (t_msDimsSet || !g_msDimsIn.load(std::memory_order_relaxed) || c != g_imm) return;
+    if (start > mvrps::kMsDimsSlot || start + num <= mvrps::kMsDimsSlot || !g_msDimsCb) return;
+    t_msDimsSet = true;
+    c->PSSetConstantBuffers(mvrps::kMsDimsSlot, 1, &g_msDimsCb);
+    t_msDimsSet = false;
+    g_msDimsRebinds.fetch_add(1, std::memory_order_relaxed);
+}
+
+void SetMsDims(bool on) {
+    g_msDimsOn = on;
+    Log("Clones: multisampled texture size for outer's pixel shaders %s", on ? "on" : "off");
+}
+bool GetMsDims() { return g_msDimsOn.load(std::memory_order_relaxed); }
+
 void LogStats(bool totals) {
     Protect("LogStats", [&] {
         std::lock_guard lock(g_cm);
+        {
+            static uint64_t s_bindsTot = 0, s_rebindsTot = 0;
+            const uint64_t binds = g_msDimsBinds.exchange(0), rebinds = g_msDimsRebinds.exchange(0);
+            s_bindsTot += binds;
+            s_rebindsTot += rebinds;
+            if (binds || rebinds || (totals && s_bindsTot))
+                Log("Clones%s: multisampled texture size for outer's pixel shaders bound in %llu outer groups, bound "
+                    "again after a game bind over its slot %llu times",
+                    totals ? " (session total)" : "", (unsigned long long)(totals ? s_bindsTot : binds),
+                    (unsigned long long)(totals ? s_rebindsTot : rebinds));
+        }
         if (g_sr) {
             g_sceneEndsTot += g_sceneEnds;
             g_postVpFixedTot += g_postVpFixed;

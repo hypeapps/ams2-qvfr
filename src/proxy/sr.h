@@ -20,7 +20,7 @@ bool On();                               // installed and not failed
 void NoteGameSize(uint32_t w, uint32_t h);  // GetRecommendedRenderTargetSize: the eye size the game renders at
 // WaitGetPoses entry (render thread): clones' frame start; `wanted` = DLSS can run now (else the game renders at O).
 void OnFrameStart(bool wanted);
-// Shot ([quad] shot_modifier + shot_key, testers: right Ctrl + F10): in one frame, per eye group the DLSS input (scene
+// Shot ([quad] shot_modifier + shot_key, testers: right Ctrl + F4): in one frame, per eye group the DLSS input (scene
 // color at the render size) and output (eye size) at the TAA draw, and the two Submit textures, as PNG files in
 // x64\qvfr\shots\ (shots.h).
 void ShotDlss(ID3D11DeviceContext* c, ID3D11Resource* in, ID3D11Resource* out);  // dlaa.cpp, right after DLSS SR

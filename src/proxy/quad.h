@@ -10,6 +10,7 @@
 
 #include <openvr.h>  // 0.9.12
 
+#include <cstdint>
 #include <string>
 
 namespace qvfr::quad {
@@ -44,12 +45,23 @@ void LastWindowCpu(double groupMs[4]);
 // Benchmark sequence ([benchmark] sequence, frame.cpp): the live switches by name, the same as their hotkeys or live
 // ini keys (mvr, focus_cull, sun_effects, taa_views, taa_motion_fix, outer_only, task_profile, mvr_early, mvr_mode,
 // mvr_forward, mvr_forward_depth, mvr_ms_color_skip, mvr_livetrack_skip, mvr_velocity, mvr_velocity_skip,
-// mvr_gbuffer_ps, mvr_direct_extract, mvr_native_targets). False: no such switch, or it is unavailable (`why`).
+// mvr_gbuffer_ps, mvr_direct_extract, mvr_native_targets, follow_gaze, gaze_overlay). False: no such switch, or it is unavailable (`why`).
 bool GetSwitch(const std::string& name, int& value, std::string* why = nullptr);
 bool SetSwitch(const std::string& name, int value, std::string* why = nullptr);
 // Any thread: the vertical field of view in radians of eye group `group` (0 outer L, 1 outer R, 2 focus L, 3 focus R) in
 // the latest frame. False outside quad views.
 bool ViewFovY(int group, float& radians);
+// What the settings panel shows of this session: the focus groups run (on), MVR draws (mvr) and is installed, the
+// outer and focus texture sizes per eye, the scene sizes under DLSS upscaling (0: none), where the latest focus window
+// came from, the 1:1 grid and the focus window's size in it (grid pixels).
+struct Info {
+    bool on = false, mvr = false, mvrInstalled = false, dfr = true;  // dfr: the focus area is the one with eye tracking
+    uint32_t outerW = 0, outerH = 0, focusW = 0, focusH = 0;
+    uint32_t sceneOuterW = 0, sceneOuterH = 0, sceneFocusW = 0, sceneFocusH = 0;
+    int src = SrcNone;
+    uint32_t gridW = 0, gridH = 0, windowW = 0, windowH = 0;
+};
+Info GetInfo();
 std::string Describe();   // one line for summary.txt
 const char* RunSuffix();  // "_quad" while the focus groups run, else ""
 void Shutdown();          // VR_Shutdown: hooks off, builder patch removed

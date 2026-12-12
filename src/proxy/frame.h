@@ -25,7 +25,7 @@ void NoteRecommendedSize(uint32_t realW, uint32_t realH, uint32_t returnedW, uin
 std::string TextureInfo(void* handle, int type);  // D3D11 texture description for the log (size, format, samples)
 void OnShutdown();
 
-// Running totals for the tuning panel (render thread; never reset): frames with a GPU frame span (gpu.h) and its sum,
+// Running totals for the settings panel (render thread; never reset): frames with a GPU frame span (gpu.h) and its sum,
 // the proxy's frame intervals (WaitGetPoses entry to the next) and their sum, and the game's render thread CPU time
 // per frame (WaitGetPoses exit to the last Submit) and its sum.
 struct Totals {

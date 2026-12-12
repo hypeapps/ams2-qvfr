@@ -25,6 +25,7 @@ constexpr UINT kFirstSlot = 10, kSlotCount = 4;  // the engine's constant buffer
 constexpr UINT kMaxWindow = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
 constexpr int kMaxPairs = 48;  // FixPairs in sr.hlsl
 constexpr int kSlotMap = 14, kSlotDrawIndexedInstanced = 20, kSlotDrawInstanced = 21;  // ID3D11DeviceContext vtable
+void *g_mapFn = nullptr, *g_diiFn = nullptr, *g_diFn = nullptr;                          // Prepare
 // The engine writes its frame's constants once into a 64 MB dynamic buffer and the passes after TAA bind windows of
 // 512 to 4096 bytes lying close together (capture ams2_msaa_high2: 19 windows of an eye in 4 such blocks). One block is
 // fixed once and serves every window inside it. D3D11.1 windows start and end on this grid.
@@ -364,8 +365,17 @@ bool AvoidAmbiguous(uint32_t& rw, uint32_t& rh, uint32_t ow, uint32_t oh) {
     return true;
 }
 
+void Prepare(ID3D11DeviceContext* imm) {
+    if (!imm || g_mapFn) return;
+    void** vt = *(void***)imm;
+    g_mapFn = vt[kSlotMap];
+    g_diiFn = vt[kSlotDrawIndexedInstanced];
+    g_diFn = vt[kSlotDrawInstanced];
+}
+
 void Install(ID3D11DeviceContext* imm, bool hookDraws) {
     if (g_installed || !imm) return;
+    Prepare(imm);
     g_installed = true;
     Guard("Install", [&] {
         g_imm = imm;
@@ -374,12 +384,10 @@ void Install(ID3D11DeviceContext* imm, bool hookDraws) {
             Log("SR constants fix: no ID3D11DeviceContext1; off (the passes after TAA keep the render size)");
             return;
         }
-        void** vt = *(void***)imm;
-        const bool a = !hookDraws || hooks::CreateAt(vt[kSlotDrawIndexedInstanced], (void*)D_DrawIndexedInstanced,
-                                                     (void**)&o_dii, "DrawIndexedInstanced");
-        const bool b =
-            !hookDraws || hooks::CreateAt(vt[kSlotDrawInstanced], (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
-        g_shareBlocks = hooks::CreateAt(vt[kSlotMap], (void*)D_Map, (void**)&o_map, "Map");
+        const bool a =
+            !hookDraws || hooks::CreateAt(g_diiFn, (void*)D_DrawIndexedInstanced, (void**)&o_dii, "DrawIndexedInstanced");
+        const bool b = !hookDraws || hooks::CreateAt(g_diFn, (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
+        g_shareBlocks = hooks::CreateAt(g_mapFn, (void*)D_Map, (void**)&o_map, "Map");
         g_on = Cfg().srCbFix;
         Log("SR constants fix: %s; after the TAA resolve the windows of VS and PS constant buffer slots %u..%u get the view "
             "size in place of the render size; %s; instanced draw hooks %s; hotkey 0x%X+0x%X",

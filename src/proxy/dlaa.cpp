@@ -28,7 +28,6 @@
 #include "samplers.h"
 #include "sr.h"
 #include "sun_fx.h"
-#include "sysinfo.h"
 
 #ifdef QVFR_HAVE_DLSS
 #include <nvsdk_ngx_helpers_d3d.h>
@@ -46,7 +45,8 @@ namespace qvfr::dlaa {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // CTAAControl resolve and locks (vtable slots 8 and 7): this, source color, normal/stencil, render context, camera,
 // an 8-byte argument, view slot. They record into the engine's command buffers; the D3D11 draw comes at replay.
@@ -57,7 +57,6 @@ TaaFn o_resolve = nullptr;
 TaaFn o_locks = nullptr;
 DrawIndexedFn o_drawIndexed = nullptr;
 
-constexpr size_t kJitterOffset = 0x1e50;  // engine device: float2 projection offset per render context (SetJitter)
 constexpr uint32_t kMaxCtx = 16;
 constexpr int kMaxEvalFails = 20;  // consecutive failed evaluations before the game's TAA takes over for the session
 enum { kNotTaa, kDone, kFailed };  // what a DrawIndexed(6) turned out to be
@@ -78,8 +77,7 @@ std::atomic<uint64_t> g_viewEvals[kViews];
 uint64_t g_lastViewEvals[kViews] = {};
 bool g_viewLogged[kViews] = {};  // first DLSS evaluation of the view logged
 bool g_keyDown = false;
-bool g_expKeyDown = false;
-bool g_sr = false;  // DLSS SR: [dlaa] mode=dlss (sr.h in stereo, S2 in quad views)
+std::atomic<bool> g_sr{false};  // DLSS SR: [dlaa] mode=dlss (sr.h in stereo), in quad views also from TurnSrOn
 // The upscaler is AMD FSR instead of DLSS ([dlaa] upscaler, chosen when the first TAA resolve starts the backend).
 // Both may be ready at once: the [dlaa] key hotkey and the dlss_upscaler switch change it while the game runs.
 bool g_fsr = false;
@@ -115,29 +113,6 @@ const char* CockpitText(int mode) {
     return mode == 0 ? "nothing" : mode == 1 ? "displays and mirrors" : "displays, mirrors and the player's car";
 }
 thread_local bool t_after = false;  // the forwarded draw is the game's TAA resolve: DLSS and the cockpit after it
-// Exposure hotkey ([dlaa] exposure_key): step 0 = the ini settings, then DLSS auto exposure scaled down and fixed
-// exposures (dlaa-plan D4, test 4: the lower the exposure, the less DLSS dims the lights).
-struct ExpStep {
-    bool autoExp;
-    float value;  // fixed exposure (auto off) or scale (auto on)
-};
-constexpr ExpStep kExpSteps[] = {{false, 0}, {true, 1.0f}, {false, 0.005f}, {false, 0.002f}, {false, 0.001f}};
-constexpr int kExpStepCount = (int)(sizeof(kExpSteps) / sizeof(kExpSteps[0]));
-std::atomic<int> g_expStep{0};
-bool AutoExposureNow() {
-    const int s = g_expStep.load();
-    return s == 0 ? Cfg().dlaaAutoExposure : kExpSteps[s].autoExp;
-}
-float ExposureNow() {  // fixed exposure, 0 = none (DLSS auto exposure or its default 1)
-    const int s = g_expStep.load();
-    if (s == 0) return Cfg().dlaaAutoExposure ? 0.0f : Cfg().dlaaExposure;
-    return kExpSteps[s].autoExp ? 0.0f : kExpSteps[s].value;
-}
-float ExposureScaleNow() {
-    const int s = g_expStep.load();
-    if (s == 0) return Cfg().dlaaExposureScale;
-    return kExpSteps[s].autoExp ? kExpSteps[s].value : 1.0f;
-}
 // Benchmark sequence switches: the preset of all views, of outer's, of focus's; -1 = not set.
 std::atomic<int> g_presetSwitch[3] = {-1, -1, -1};
 // The preset of a view (kViewName): a benchmark switch, else the ini's for that kind of view.
@@ -155,18 +130,11 @@ std::string PresetName(int p) {
 }
 std::string ExposureText() {
     char buf[128];
-    const float e = ExposureNow(), k = ExposureScaleNow();
     const int outer = PresetFor(1), focus = PresetFor(3);
     const std::string names = Cfg().quadMode == QuadMode::Off ? PresetName(PresetFor(0))
                               : outer == focus               ? PresetName(outer)
                                                              : "outer " + PresetName(outer) + ", focus " + PresetName(focus);
-    const char* preset = names.c_str();
-    if (AutoExposureNow())
-        snprintf(buf, sizeof(buf), "exposure auto x %g, preset %s", k, preset);
-    else if (e > 0)
-        snprintf(buf, sizeof(buf), "exposure %g x %g, preset %s", e, k, preset);
-    else
-        snprintf(buf, sizeof(buf), "exposure 1 (DLSS default) x %g, preset %s", k, preset);
+    snprintf(buf, sizeof(buf), "exposure auto x %g, preset %s", Cfg().dlaaExposureScale, names.c_str());
     return buf;
 }
 std::atomic<uint64_t> g_frame{0};
@@ -211,6 +179,11 @@ std::atomic<uint64_t> g_evals{0}, g_fallbacks{0}, g_locksSkipped{0}, g_resolves{
 std::atomic<uint64_t> g_srEvals{0};  // DLSS SR evaluations (render size -> eye size)
 uint64_t g_lastSrEvals = 0;
 uint64_t g_lastEvals = 0, g_lastFallbacks = 0, g_lastLocks = 0, g_lastResolves = 0;
+// Time from the quad views' first builder call (the track loads) without a TAA resolve after which the game's TAA
+// counts as off. The first resolve comes 10 to 25 s after that call (the rest of the loading). Render thread.
+constexpr double kNoTaaMs = 90000;
+double g_trackStartMs = -1;
+bool g_taaChecked = false;
 std::mutex g_sm;
 std::string g_state = "not started";
 
@@ -258,6 +231,17 @@ bool Protect(const char* where, F&& f) {
     }
 }
 
+// At VR_Shutdown: one step each, so a fault in one (the drivers' NGX) leaves the others to run.
+template <class F>
+void ProtectShutdown(const char* step, F&& f) {
+    unsigned long code = 0;
+    __try {
+        f();
+    } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        Log("ERROR: exception 0x%08lX in DLAA at shutdown (%s); the other steps go on", code, step);
+    }
+}
+
 bool Pressed(int mod, int key, bool& wasDown) {
     bool down = key && (GetAsyncKeyState(key) & 0x8000) && (!mod || (GetAsyncKeyState(mod) & 0x8000));
     bool pressed = down && !wasDown;
@@ -302,11 +286,10 @@ constexpr const char* kProjectId = "6f1d3a8e-2c4b-4e7a-9b15-a2e5c9f40001";  // N
 
 struct Feature {
     NVSDK_NGX_Handle* handle = nullptr;
-    // FSR instead (g_fsr): its view of shared textures, our UAV on its depth, and the exposure it holds.
+    // FSR instead (g_fsr): its view of shared textures and our UAV on its depth.
     bool fsrBackend = false;  // made for FSR (g_fsr at its creation)
     fsr::View* fsr = nullptr;
     ID3D11UnorderedAccessView* fsrDepthUav = nullptr;
-    float fsrExposure = -1;
     int64_t fsrLastQpc = 0;  // the last evaluation's time (FSR's frame time)
     int view = 0;       // index in kViewName (quad eye group + 1)
     uintptr_t key = 0;  // the motion vector texture
@@ -346,7 +329,7 @@ std::atomic<int> g_ngxPresetLines{0};
 std::atomic<const char*> g_ngxMode{nullptr};
 std::atomic<int> g_ngxView{-1};
 bool g_formatsLogged[kViews] = {};
-// Bias-current-color mask (shaders/dlaa.hlsl) and the fixed exposure texture ([dlaa] bias_mask, exposure).
+// Bias-current-color mask (shaders/dlaa.hlsl, [dlaa] bias_mask).
 ID3D11ComputeShader* g_maskCs = nullptr;
 ID3D11ComputeShader* g_cockpitCs = nullptr;
 ID3D11Buffer* g_cockpitCb = nullptr;
@@ -372,9 +355,7 @@ struct StencilView {
     ID3D11ShaderResourceView* srv = nullptr;
 };
 std::vector<StencilView> g_stencilViews;
-ID3D11Texture2D* g_expTex = nullptr;
-float g_expValue = -1;
-uint64_t g_maskEvals = 0, g_expEvals = 0;
+uint64_t g_maskEvals = 0;
 
 // FSR's depth conversion (shaders/dlaa.hlsl CSFsrDepth) and its constant (depthK); FSR evaluations, failures logged.
 ID3D11ComputeShader* g_fsrDepthCs = nullptr;
@@ -393,7 +374,6 @@ void ReleaseFeature(Feature& f) {
     }
     f.fsr = nullptr;
     SafeRelease(f.fsrDepthUav);
-    f.fsrExposure = -1;
 }
 
 void NVSDK_CONV NgxLog(const char* message, NVSDK_NGX_Logging_Level, NVSDK_NGX_Feature) {
@@ -451,8 +431,6 @@ void DropNgxLocked() {
     SafeRelease(g_dispCs);
     SafeRelease(g_dispCb);
     g_dispFailed = false;
-    SafeRelease(g_expTex);
-    g_expValue = -1;
     DropCarry();
     if (g_params) NVSDK_NGX_D3D11_DestroyParameters(g_params);
     g_params = nullptr;
@@ -772,29 +750,6 @@ bool EnsureMaskShader() {
     return true;
 }
 
-// A 1 x 1 R32_FLOAT texture with the fixed DLSS exposure ([dlaa] exposure with auto_exposure=0).
-ID3D11Texture2D* ExposureTexture(ID3D11DeviceContext* c, float value) {
-    if (!g_expTex) {
-        D3D11_TEXTURE2D_DESC d{};
-        d.Width = d.Height = d.MipLevels = d.ArraySize = 1;
-        d.Format = DXGI_FORMAT_R32_FLOAT;
-        d.SampleDesc.Count = 1;
-        d.Usage = D3D11_USAGE_DEFAULT;
-        d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &g_expTex))) {
-            g_expTex = nullptr;
-            return nullptr;
-        }
-        g_expValue = -1;
-    }
-    if (value != g_expValue) {
-        c->UpdateSubresource(g_expTex, 0, nullptr, &value, sizeof(float), 0);
-        g_expValue = value;
-        Log("DLAA: fixed DLSS exposure %.5f", value);
-    }
-    return g_expTex;
-}
-
 ID3D11Texture2D* TexOf(ID3D11View* v) {
     if (!v) return nullptr;
     ID3D11Resource* r = nullptr;
@@ -807,7 +762,7 @@ ID3D11Texture2D* TexOf(ID3D11View* v) {
 }
 
 // ---------------------------------------------------------------- shot-frame measurement
-// In a quad shot frame (right Ctrl + F10) each view's TAA resolve is measured once: luminance of the input color and of
+// In a quad shot frame ([quad] shot_key) each view's TAA resolve is measured once: luminance of the input color and of
 // the output (DLSS or the game's TAA), the brightest input pixels and the stencil bits the game's TAA reads. Shows
 // whether DLSS loses highlight energy (dlaa-plan D4, test 2). Stalls the frame (read back), so only then.
 std::atomic<bool> g_shot{false};
@@ -1409,9 +1364,11 @@ const char* QualityName(NVSDK_NGX_PerfQuality_Value q) {
 Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UINT h, UINT ow, UINT oh, DXGI_FORMAT colour,
                     DXGI_FORMAT output) {
     const Config& cfg = Cfg();
-    int flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+    // DLSS measures the exposure itself (preset L always does): a fixed one does not follow the light, and in a dark
+    // scene DLSS then keeps stale history in dark detail (ghosting behind cars).
+    int flags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
+                NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     if (cfg.dlaaMvJittered) flags |= NVSDK_NGX_DLSS_Feature_Flags_MVJittered;
-    if (AutoExposureNow()) flags |= NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
     const int preset = g_fsr ? 0 : PresetFor(view);
     // Features of this view that another one replaced and that have not run for a while go (VRAM).
     const uint64_t frame = g_frame.load();
@@ -1460,25 +1417,23 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
         ci.width = w, ci.height = h, ci.outWidth = ow, ci.outHeight = oh;
         ci.colour = colour;
         ci.output = output;
-        ci.autoExposure = AutoExposureNow();
         ci.mvJittered = cfg.dlaaMvJittered;
         unsigned result = 0;
         f->fsr = fsr::Create(ci, result);
         ID3D11Texture2D* depth = f->fsr ? fsr::TexturesOf(f->fsr).depth : nullptr;
         if (depth && FAILED(g_dev->CreateUnorderedAccessView(depth, nullptr, &f->fsrDepthUav))) f->fsrDepthUav = nullptr;
         if (!f->fsr || !f->fsrDepthUav) {
-            Log("DLAA: FSR view for %s, motion vectors %p (%ux%u -> %ux%u, colour format %d, output format %d, %s) "
+            Log("DLAA: FSR view for %s, motion vectors %p (%ux%u -> %ux%u, colour format %d, output format %d) "
                 "failed: 0x%08X",
-                kViewName[view], (void*)key, w, h, ow, oh, (int)colour, (int)output,
-                ci.autoExposure ? "auto exposure" : "fixed exposure", result);
+                kViewName[view], (void*)key, w, h, ow, oh, (int)colour, (int)output, result);
             ReleaseFeature(*f);
             return nullptr;
         }
         f->flags = flags;
         f->preset = preset;
         f->fresh = true;
-        Log("DLAA: FSR view for %s, motion vectors %p created (%ux%u -> %ux%u, %s, %s)", kViewName[view], (void*)key, w,
-            h, ow, oh, fsr::ProviderInUse().c_str(), ci.autoExposure ? "auto exposure" : "fixed exposure");
+        Log("DLAA: FSR view for %s, motion vectors %p created (%ux%u -> %ux%u, %s)", kViewName[view], (void*)key, w, h,
+            ow, oh, fsr::ProviderInUse().c_str());
         g_featCount = g_feat.size();
         return f;
     }
@@ -1537,8 +1492,8 @@ void CollectFsr() {
 }
 
 // FSR in place of DLSS's evaluation, in DLAA's context state: the colour and the motion vectors copied into FSR's
-// shared textures, the linear depth converted into them (CSFsrDepth), the exposure set, FSR run on our D3D12 device and
-// its output copied into `out`. The rest (cockpit, displays pass, NR, the copy into the target) is the same as with DLSS.
+// shared textures, the linear depth converted into them (CSFsrDepth), FSR run on our D3D12 device and its output copied
+// into `out`. The rest (cockpit, displays pass, NR, the copy into the target) is the same as with DLSS.
 bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* colour, ID3D11ShaderResourceView* depthSrv,
                  ID3D11Resource* mv, ID3D11Texture2D* out, UINT iw, UINT ih, float jx, float jy, bool reset) {
     const fsr::Textures t = fsr::TexturesOf(f.fsr);
@@ -1563,15 +1518,6 @@ bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* c
     c->CSSetShaderResources(5, 1, &noSrv);
     c->CSSetUnorderedAccessViews(2, 1, &noUav, nullptr);
     c->CSSetShader(nullptr, nullptr, 0);
-    if (t.exposure) {
-        float e = ExposureNow() * ExposureScaleNow();
-        if (e <= 0) e = 1.0f;
-        if (e != f.fsrExposure) {
-            c->UpdateSubresource(t.exposure, 0, nullptr, &e, sizeof(float), 0);
-            f.fsrExposure = e;
-            Log("DLAA: fixed FSR exposure %.5f (%s)", e, kViewName[view]);
-        }
-    }
     fsr::Evaluation e;
     e.width = iw;
     e.height = ih;
@@ -1850,7 +1796,6 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 Log("DLAA: bias mask %.2f on stencil class 0x%02X (%s)", maskValue, maskBits, MaskBitsText(maskBits));
             }
         }
-        ID3D11Texture2D* expTex = !g_fsr && ExposureNow() > 0 ? ExposureTexture(c, ExposureNow()) : nullptr;
         // Cockpit from the game's TAA: its result (now in the target) is copied aside before DLSS overwrites anything.
         ID3D11ShaderResourceView* taaSrv = nullptr;
         ID3D11UnorderedAccessView* outUav = nullptr;
@@ -1893,7 +1838,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 j[0] = g_jit[0];
                 j[1] = g_jit[1];
             } else if (ctx < kMaxCtx) {
-                hooks::TryRead((const uint8_t*)dev + kJitterOffset + ctx * 8, j, sizeof(j));
+                hooks::TryRead((const uint8_t*)dev + hooks::Value(Id::JitterOffset) + ctx * 8, j, sizeof(j));
             }
         }
         if (g_diagLogs < 12 && dev) {
@@ -1940,7 +1885,6 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 c->CSSetShader(nullptr, nullptr, 0);
                 ++g_maskEvals;
             }
-            if (expTex) ++g_expEvals;
             NVSDK_NGX_D3D11_DLSS_Eval_Params e{};
             e.Feature.pInColor = in[1];
             e.Feature.pInOutput = out;
@@ -1955,9 +1899,8 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             e.InMVScaleX = -(float)iw;
             e.InMVScaleY = -(float)ih;
             e.InPreExposure = 1.0f;
-            e.InExposureScale = ExposureScaleNow();
+            e.InExposureScale = Cfg().dlaaExposureScale;
             e.pInBiasCurrentColorMask = mask;
-            e.pInExposureTexture = expTex;
             ViewSpanBegin(gpu::DlssEvalOuterL, view);
             if (!g_fsr) {
                 r = NGX_D3D11_EVALUATE_DLSS_EXT(c, f->handle, g_params, &e);
@@ -2102,13 +2045,17 @@ bool Replace(ID3D11DeviceContext* c, UINT n) {
     if (!Wanted()) {
 #ifdef QVFR_HAVE_DLSS
         // DLSS stopped earlier in this frame: a group already in its scene set still ends the scene phase at its TAA
-        // draw, so the game's TAA and the passes after it get the textures of the view size.
-        if (g_sr && clones::SceneIn()) {
+        // draw, so the game's TAA and the passes after it get the textures of the view size. Clones learning while the
+        // game's TAA runs (the hotkey) learn the scene phase's end at that draw too; without it every texture written
+        // after TAA joins the scene set, and once DLSS runs again outer L draws its eye's image into a render-size clone.
+        if (g_sr) {
             bool taa = false;
             Protect("draw", [&] { taa = BoundIsTaa(c); });
-            if (taa) {
+            if (taa && clones::SceneIn()) {
                 clones::SceneEnd(c);
                 g_fallbacks.fetch_add(1, std::memory_order_relaxed);
+            } else if (taa) {
+                clones::MarkTaa(c);
             }
         }
 #endif
@@ -2231,7 +2178,7 @@ void EnsureD3DHooks() {
 
 // Records the TAA resolve into the engine's command buffer: the render context gives the jitter at replay time.
 void __fastcall D_Resolve(void* taa, void* src, void* normal, uint32_t ctx, void* camera, uint64_t a6, int view) {
-    g_resolves.fetch_add(1, std::memory_order_relaxed);
+    if (g_resolves.fetch_add(1, std::memory_order_relaxed) == 0) diag::Set("Game TAA", diag::kGameTaaOn);
     g_lastCtx = ctx;
     if (Wanted()) EnsureD3DHooks();
     char ev[128] = "";
@@ -2396,15 +2343,14 @@ void Install() {
     if (Cfg().quadMode == QuadMode::Quad && !Cfg().taaViews)
         Log("DLAA: [debug] taa_views=0: the focus views share outer R's TAA targets and get motion vectors without the "
             "focus window's motion (smearing in the focus area)");
-    if (!hooks::EngineAvailable()) {
-        Log("DLAA: exe not supported (see the Hooks lines); the game's TAA stays");
-        SetState("off: unsupported game build");
+    // In quad mode DLAA runs on the quad views, so it needs them as well.
+    const Module need = !hooks::Ready(Module::Taa) || Cfg().quadMode != QuadMode::Quad ? Module::Taa : Module::Core;
+    if (!hooks::Ready(need)) {
+        Log("DLAA: off on this game build (%s%s; see the Resolve lines); the game's TAA stays",
+            need == Module::Core ? "quad views off: " : "", hooks::Lacks(need).c_str());
+        SetState("off: not available on this game build");
         return;
     }
-    if (sysinfo::GameSetting("temporalantialiasenabled") != "1")
-        diag::Report(diag::Level::Warning, "dlaa-taa",
-                     "[dlaa] mode=dlaa replaces the game's TAA, but TAA is off in the game's graphics options. Turn "
-                     "TAA on (and MSAA off) to use DLAA.");
     std::error_code ec;
     const fs::path dir = ModuleDir() / L"qvfr";
     const bool haveDlss = fs::exists(dir / L"nvngx_dlss.dll", ec);
@@ -2431,17 +2377,12 @@ void Install() {
         return;
     }
     Protect("Install", [&] {
-        const uint8_t* load = (const uint8_t*)hooks::Address(Anchor::TaaResolveDeviceLoad);
-        if (!load || load[0] != 0x48 || load[1] != 0x8B || load[2] != 0x0D) {
-            Log("DLAA: device load does not match; no DLAA");
-            return;
-        }
-        g_devGlobal = (void**)(load + 7 + *(const int32_t*)(load + 3));
-        bool ok = hooks::Create(Anchor::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
-        ok &= hooks::Create(Anchor::TaaLocks, (void*)D_Locks, (void**)&o_locks);
-        ok &= hooks::Create(Anchor::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
+        g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
+        bool ok = hooks::Create(Id::TaaResolve, (void*)D_Resolve, (void**)&o_resolve);
+        ok &= hooks::Create(Id::TaaLocks, (void*)D_Locks, (void**)&o_locks);
+        ok &= hooks::Create(Id::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
         // Optional: without it the game's jitter stays and DLSS still runs.
-        g_getJitterHooked = ok && hooks::Create(Anchor::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
+        g_getJitterHooked = ok && hooks::Create(Id::GetJitter, (void*)D_GetJitter, (void**)&o_getJitter);
         if (ok && !g_getJitterHooked) Log("DLAA: GetJitter hook failed; the game's jitter stays ([dlaa] jitter ignored)");
         g_installed = ok;
         g_on = ok;
@@ -2461,12 +2402,7 @@ void OnFrameStart() {
         const Config& c = Cfg();
         if (Pressed(c.dlaaKeyMod, c.dlaaKey, g_keyDown)) {
             // With FSR in the build: DLSS -> FSR -> the game's TAA -> DLSS (DLSS unavailable: FSR <-> the game's TAA).
-            // With DLSS SR only DLSS <-> FSR: the game's TAA there turns the render scales off and on again, which
-            // rebuilds the clones and MVR's copies.
-            if (g_sr && g_active.load() && fsr::Built()) {
-                g_upscalerReq = g_fsr ? 0 : 1;
-                Log("DLAA: hotkey: %s", g_fsr ? "DLSS" : "FSR");
-            } else if (g_active.load() && !g_fsr && fsr::Built()) {
+            if (g_active.load() && !g_fsr && fsr::Built()) {
                 g_upscalerReq = 1;
                 Log("DLAA: hotkey: FSR");
             } else {
@@ -2489,14 +2425,24 @@ void OnFrameStart() {
             if (on) ResetAllLocked();
 #endif
         }
-        if (Pressed(c.dlaaExpKeyMod, c.dlaaExpKey, g_expKeyDown)) {
-            g_expStep = (g_expStep.load() + 1) % kExpStepCount;
-            Log("DLAA: exposure hotkey: %s%s", ExposureText().c_str(), g_expStep.load() == 0 ? " (the ini settings)" : "");
-        }
 #ifdef QVFR_HAVE_DLSS
         CollectFsr();
 #endif
         UpdateJitterNow();
+        // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
+        if (!g_taaChecked && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
+            const double now = NowMs();
+            if (g_trackStartMs < 0) {
+                g_trackStartMs = now;
+            } else if (now - g_trackStartMs >= kNoTaaMs) {
+                g_taaChecked = true;
+                diag::Set("Game TAA", diag::kGameTaaOff);
+                diag::Report(diag::Level::Warning, "dlaa-taa",
+                             "[dlaa] mode=dlaa replaces the game's TAA, but the game ran %.0f s on the track without "
+                             "it. Turn TAA on (and MSAA off) in the game's graphics options to use DLAA.",
+                             kNoTaaMs / 1000);
+            }
+        }
         // Texture mip bias (DLSS Programming Guide 3.5): log2(render / output) - 1, per view with DLSS SR.
         const bool quad = c.quadMode == QuadMode::Quad;
         float focus = 1, outer = 1;
@@ -2511,6 +2457,16 @@ void OnFrameStart() {
 }
 
 bool SrWanted() { return g_sr && Wanted(); }
+
+bool EvaluatesNow() {
+    const uint64_t last = g_lastOkFrame.load();
+    return Wanted() && last && g_frame.load() <= last + 2;
+}
+
+void TurnSrOn(float focus, float outer) {
+    g_sr = true;
+    OnSrScalesChanged(focus, outer);
+}
 
 void OnSrScalesChanged(float focus, float outer) {
     Protect("render scales", [&] {
@@ -2538,16 +2494,6 @@ int GetUpscalerSwitch() {
 }
 
 void SetUpscalerSwitch(int fsrOn) { g_upscalerReq = fsrOn ? 1 : 0; }
-
-static_assert(kExposureSteps == kExpStepCount);
-
-int GetExposureSwitch() { return g_expStep.load(); }
-
-void SetExposureSwitch(int step) {
-    if (step < 0 || step >= kExpStepCount || step == g_expStep.load()) return;
-    g_expStep = step;
-    Log("DLAA: sequence switch: %s%s", ExposureText().c_str(), step == 0 ? " (the ini settings)" : "");
-}
 
 int GetJitterSwitch() { return g_jitterSwitch.load(); }
 
@@ -2597,11 +2543,10 @@ void LogStats(bool totals) {
         g_lastJitterReplaced = jr;
     }
 #ifdef QVFR_HAVE_DLSS
-    if (g_maskEvals || g_expEvals || g_cockpitEvals || g_dispEvals)
-        Log("DLAA: evaluations with the bias mask %llu, with the fixed exposure %llu, with the cockpit from the game's "
-            "TAA %llu, with the displays pass %llu (session; the pass now %s)",
-            (unsigned long long)g_maskEvals, (unsigned long long)g_expEvals, (unsigned long long)g_cockpitEvals,
-            (unsigned long long)g_dispEvals,
+    if (g_maskEvals || g_cockpitEvals || g_dispEvals)
+        Log("DLAA: evaluations with the bias mask %llu, with the cockpit from the game's TAA %llu, with the displays "
+            "pass %llu (session; the pass now %s)",
+            (unsigned long long)g_maskEvals, (unsigned long long)g_cockpitEvals, (unsigned long long)g_dispEvals,
             !DisplaysNow() ? "off" : Cfg().dlaaOuterDisplayPass ? "on" : "on, outer's displays with DLSS");
     if (g_fsrReady) {
         std::string ms;
@@ -2673,11 +2618,9 @@ void Shutdown() {
     if (!g_installed) return;
     g_on = false;
 #ifdef QVFR_HAVE_DLSS
-    Protect("Shutdown", [&] {
-        ReleasePending();
-        nr::Shutdown();  // the bridge's D3D12 work on the device ends first
-        DropNgxLocked();
-    });
+    ProtectShutdown("pending textures", [&] { ReleasePending(); });
+    ProtectShutdown("NR", [&] { nr::Shutdown(); });  // the bridge's D3D12 work on the device ends first
+    ProtectShutdown("DLSS", [&] { DropNgxLocked(); });
     g_ngxLogLines = 0;
     g_ngxPresetLines = 0;
 #endif

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "common.h"
 #include "hooks.h"
@@ -14,7 +15,8 @@ namespace qvfr::focus_cull {
 
 namespace {
 
-using hooks::Anchor;
+using hooks::Id;
+using hooks::Module;
 
 // Renderables set (gather result, 0x2f0 B, ctor 0xe21400). The gather stores its arguments here when it runs on a
 // worker (0xe216f0), which CMainSceneGather always asks for, so they can be read back for the inline run.
@@ -167,9 +169,9 @@ void Resolve() {
     static bool done = false;
     if (done) return;
     done = true;
-    g_gather = (GatherFn)hooks::Address(Anchor::SceneGather);
-    g_process = (ProcessFn)hooks::Address(Anchor::SceneProcess);
-    g_queueCopy = (QueueCopyFn)hooks::Address(Anchor::MainQueueCopy);
+    g_gather = (GatherFn)hooks::Address(Id::SceneGather);
+    g_process = (ProcessFn)hooks::Address(Id::SceneProcess);
+    g_queueCopy = (QueueCopyFn)hooks::Address(Id::MainQueueCopy);
 }
 
 template <class T>
@@ -205,6 +207,11 @@ bool CallEngine(uint8_t* ctx, uint8_t* set, uint8_t* proc, const uint8_t* block,
 }
 
 }  // namespace
+
+// Learn's limits: the angle between an eye edge and its block plane (cos 0.7: 45.6 degrees) and the distance of a side
+// plane from the eye (the block's apex can sit between the eyes).
+constexpr double kMinEdgeDot = 0.7;
+constexpr double kMaxPlaneDist = 0.15;
 
 bool Learn(const uint8_t* block, const float* view, const float* eyeProj, Layout& out, char* why, size_t whySize) {
     MakeTriples();
@@ -242,27 +249,31 @@ bool Learn(const uint8_t* block, const float* view, const float* eyeProj, Layout
     for (int j = 0; j < 3; ++j) eye[j] = -(view[12] * view[j * 4] + view[13] * view[j * 4 + 1] + view[14] * view[j * 4 + 2]);
     double m[16];
     Mul(view, eyeProj, m);
-    bool used[6] = {};
+    // The engine's block is a symmetric frustum around both eyes, so an eye's inner edge can be far from its plane
+    // (headsets with very asymmetric lenses: about 26 degrees). Each edge gets the side plane of the assignment whose
+    // worst edge-to-plane angle is the smallest, one plane per edge.
+    Plane edge[4];
+    for (int e = 0; e < 4; ++e) edge[e] = Edge(m, e, 1.0);
+    int order[4] = {0, 1, 2, 3}, bestOrder[4] = {};
+    double bestMin = -2;
+    do {
+        double worst = 2;
+        for (int e = 0; e < 4; ++e) worst = std::min(worst, Dot3(edge[e].n, pl[sides[order[e]]].n));
+        if (worst > bestMin) {
+            bestMin = worst;
+            std::copy(order, order + 4, bestOrder);
+        }
+    } while (std::next_permutation(order, order + 4));
+    if (bestMin < kMinEdgeDot) {
+        snprintf(why, whySize, "the eye's edges match no assignment of the block's side planes (worst dot %.3f)",
+                 bestMin);
+        return false;
+    }
     for (int e = 0; e < 4; ++e) {
-        Plane p = Edge(m, e, 1.0);
-        int best = -1;
-        double bestDot = -2;
-        for (int s = 0; s < nSides; ++s) {
-            double d = Dot3(p.n, pl[sides[s]].n);
-            if (d > bestDot) {
-                bestDot = d;
-                best = sides[s];
-            }
-        }
-        if (bestDot < 0.9 || used[best]) {
-            snprintf(why, whySize, "eye edge %d matches no block side plane (best plane %d, dot %.3f%s)", e, best,
-                     bestDot, best >= 0 && used[best] ? ", already taken" : "");
-            return false;
-        }
-        used[best] = true;
+        const int best = sides[bestOrder[e]];
         out.side[e] = best;
         double dist = Dot3(pl[best].n, eye) + pl[best].d;
-        if (std::fabs(dist) > 0.05) {
+        if (std::fabs(dist) > kMaxPlaneDist) {
             snprintf(why, whySize, "block side plane %d is %.3f m from the eye position of the view matrix", best, dist);
             return false;
         }
@@ -325,6 +336,42 @@ bool Learn(const uint8_t* block, const float* view, const float* eyeProj, Layout
     return true;
 }
 
+std::string Describe(const uint8_t* block, const float* view, const float* eyeProj) {
+    const float* f = (const float*)block;
+    double eye[3];
+    for (int j = 0; j < 3; ++j) eye[j] = -(view[12] * view[j * 4] + view[13] * view[j * 4 + 1] + view[14] * view[j * 4 + 2]);
+    // World normal to the view's axes (x right, y, z forward).
+    auto inView = [&](const Plane& p, double* n) {
+        for (int j = 0; j < 3; ++j) n[j] = p.n[0] * view[j] + p.n[1] * view[4 + j] + p.n[2] * view[8 + j];
+    };
+    std::string s = "block planes (view x y z, m from the eye):";
+    Plane pl[6];
+    char buf[160];
+    for (int i = 0; i < 6; ++i) {
+        pl[i] = ReadPlane(f + 4 * i);
+        Normalize(pl[i]);
+        double n[3];
+        inView(pl[i], n);
+        snprintf(buf, sizeof(buf), " %d (%.4f %.4f %.4f, %.3f)", i, n[0], n[1], n[2], Dot3(pl[i].n, eye) + pl[i].d);
+        s += buf;
+    }
+    double m[16];
+    Mul(view, eyeProj, m);
+    s += "; eye edges L R B T (view x y z, nearest plane, degrees):";
+    for (int e = 0; e < 4; ++e) {
+        const Plane p = Edge(m, e, 1.0);
+        double n[3];
+        inView(p, n);
+        int best = 0;
+        for (int i = 1; i < 6; ++i)
+            if (Dot3(p.n, pl[i].n) > Dot3(p.n, pl[best].n)) best = i;
+        const double deg = std::acos(std::clamp(Dot3(p.n, pl[best].n), -1.0, 1.0)) * 57.29577951308232;
+        snprintf(buf, sizeof(buf), " (%.4f %.4f %.4f, %d, %.1f)", n[0], n[1], n[2], best, deg);
+        s += buf;
+    }
+    return s;
+}
+
 void Build(const uint8_t* eyeBlock, const Layout& l, const float* view, const float* focusProj, float margin,
            uint8_t* out) {
     memcpy(out, eyeBlock, kBlockSize);
@@ -344,6 +391,7 @@ void Build(const uint8_t* eyeBlock, const Layout& l, const float* view, const fl
 }
 
 bool Available() {
+    if (!hooks::Ready(Module::Cull)) return false;
     Resolve();
     return g_gather && g_process && g_queueCopy;
 }

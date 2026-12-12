@@ -1,16 +1,18 @@
-// qvfr_config --selftest <dir>: the ini, settings, log and file code without a window (run by the agent after a build).
+// qvfr_config --selftest <dir>: the ini, settings, log, file and update code without a window (run by the agent after a build).
 
 #include <windows.h>
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 #include "files.h"
 #include "ini_file.h"
 #include "log_reader.h"
 #include "settings.h"
+#include "update.h"
 
 namespace fs = std::filesystem;
 using namespace qvfr::config;
@@ -19,9 +21,10 @@ namespace {
 
 int g_fail = 0;
 
-void Expect(bool ok, const char* what) {
+bool Expect(bool ok, const char* what) {
     printf("%s %s\n", ok ? "  ok  " : "  FAIL", what);
     if (!ok) ++g_fail;
+    return ok;
 }
 
 bool Near(float a, float b) { return a > b - 1e-4f && a < b + 1e-4f; }
@@ -34,8 +37,145 @@ int CountComments(const std::string& t) {
 }
 
 void Write(const fs::path& p, const std::string& text) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
     std::ofstream o(p, std::ios::binary);
     o << text;
+}
+
+std::string Read(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// A zip of `entries` in `folder` (its x64\, as the release zip has it) by Windows' tar.exe.
+bool Zip(const fs::path& folder, const fs::path& zip, const wchar_t* entries = L"x64") {
+    wchar_t system[MAX_PATH] = {};
+    GetSystemDirectoryW(system, MAX_PATH);
+    const fs::path tar = fs::path(system) / L"tar.exe";
+    std::wstring cmd = L"\"" + tar.wstring() + L"\" -a -cf \"" + zip.wstring() + L"\" -C \"" + folder.wstring() + L"\" " + entries;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(tar.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    DWORD code = 1;
+    WaitForSingleObject(pi.hProcess, 60000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+// A releases list as GitHub's API gives it (the fields the GUI reads), newest first.
+const char* kReleasesJson = R"([
+  {"tag_name": "v0.9.0", "draft": true, "html_url": "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.9.0",
+   "assets": [{"name": "ams2-qvfr-0.9.0.zip", "size": 10, "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.9.0/ams2-qvfr-0.9.0.zip"}]},
+  {"tag_name": "v0.8.0", "draft": false, "body": "Café 🏎 \"quoted\"",
+   "assets": [{"name": "ams2-qvfr-0.8.0-diag.zip", "size": 10, "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.8.0/ams2-qvfr-0.8.0-diag.zip"}]},
+  {"tag_name": "v0.7.1", "draft": false,
+   "assets": [{"name": "ams2-qvfr-0.7.1.zip", "size": 10, "digest": null,
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.7.1/ams2-qvfr-0.7.1.zip"}]},
+  {"tag_name": "v0.7.2", "draft": false,
+   "assets": [{"name": "ams2-qvfr-0.7.2.zip", "size": 10, "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+               "browser_download_url": "https://github.com/someone/else/releases/download/v0.7.2/ams2-qvfr-0.7.2.zip"}]},
+  {"tag_name": "v0.7.0-alpha2", "draft": false, "prerelease": true,
+   "assets": [{"name": "ams2-qvfr-0.7.0-alpha2.zip", "size": 20, "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.7.0-alpha2/ams2-qvfr-0.7.0-alpha2.zip"}]},
+  {"tag_name": "v0.6.1", "draft": false, "html_url": "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
+   "assets": [{"name": "ams2-qvfr-0.6.1.zip", "size": 43224841, "digest": "sha256:f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.1/ams2-qvfr-0.6.1.zip"}]},
+  {"tag_name": "v0.6.0-alpha3", "draft": false, "assets": []}
+])";
+
+void TestUpdates(const fs::path& dir, const fs::path& mod) {
+    Expect(ValidVersion("0.6.0") && ValidVersion("v0.6.0-alpha3") && !ValidVersion("dev") && !ValidVersion("0.6.") &&
+               !ValidVersion("0.6.0-") && !ValidVersion("0.6.0-al pha"),
+           "versions: valid ones and not");
+    Expect(CompareVersions("0.6.0-alpha3", "0.6.0") < 0 && CompareVersions("0.6.0-alpha", "0.6.0-alpha2") < 0 &&
+               CompareVersions("0.6.0-alpha3", "0.6.0-alpha2") > 0 && CompareVersions("0.6.0-alpha9", "0.6.0-beta") < 0 &&
+               CompareVersions("0.6.0", "0.7.0-alpha1") < 0 && CompareVersions("v0.6.0", "0.6.0") == 0 &&
+               CompareVersions("0.10.0", "0.9.0") > 0 && CompareVersions("0.6", "0.6.0") == 0,
+           "versions: order with labels");
+
+    Release r;
+    Expect(NewestRelease(kReleasesJson, "0.6.0", r) && r.version == "0.6.1" && r.size == 43224841 &&
+               r.sha256 == "f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904" &&
+               r.page == "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
+           "releases: a release gets the newest release with its zip (no draft, digest, other repository or name)");
+    Expect(NewestRelease(kReleasesJson, "0.6.0-alpha3", r) && r.version == "0.7.0-alpha2" && r.page.empty(),
+           "releases: a pre-release gets newer pre-releases too");
+    Expect(!NewestRelease(kReleasesJson, "0.7.0-alpha2", r) && !NewestRelease(kReleasesJson, "0.6.1", r),
+           "releases: nothing newer");
+    Expect(!NewestRelease("{\"message\": \"API rate limit exceeded\"}", "0.6.0", r) && !NewestRelease("[{", "0.6.0", r),
+           "releases: not a list");
+    Expect(TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/ams2-qvfr-0.6.0.zip") &&
+               !TrustedDownload("http://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/a.zip") &&
+               !TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/../../x.zip") &&
+               !TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/a.zip?x=1") &&
+               !TrustedPage("https://github.com/hypeapps/ams2-qvfr/releases/tag/v1\" & calc"),
+           "release addresses: only the repository's, plain");
+
+    if (GameRunning()) {
+        printf("  skip  install and Go back (the game is running)\n");
+        return;
+    }
+    // The game folder as the earlier tests left it, plus the GUI and the player's ini.
+    const fs::path x64 = dir / L"x64";
+    Write(mod / L"qvfr_config.exe", "gui 1");
+    Write(mod / L"qvfr.ini", "[quad]\npreset=quality\n");
+    Write(mod / L"nvngx_dlssnr.dll", "player's model");
+    const std::string proxy1 = Read(x64 / L"openvr_api.dll");
+    // Version 2: another proxy and GUI, a new file, an ini (never installed).
+    const fs::path pkg = dir / L"pkg", zip = dir / L"ams2-qvfr-0.7.0.zip";
+    Write(pkg / L"x64" / L"openvr_api.dll", "MZ...ams2-qvfr openvr_api.dll proxy, build 2");
+    Write(pkg / L"x64" / L"qvfr" / L"qvfr_config.exe", "gui 2");
+    Write(pkg / L"x64" / L"qvfr" / L"new" / L"added.txt", "added");
+    Write(pkg / L"x64" / L"qvfr" / L"qvfr.ini", "[quad]\npreset=performance\n");
+    if (!Expect(Zip(pkg, zip), "update: a test zip from tar.exe")) return;
+
+    InstallResult res = InstallZip(mod, zip, "0.6.0");
+    Expect(res.ok && res.files == 3, ("update: installed (" + res.error + ")").c_str());
+    Expect(Read(x64 / L"openvr_api.dll") == "MZ...ams2-qvfr openvr_api.dll proxy, build 2" && Read(mod / L"qvfr_config.exe") == "gui 2" &&
+               Read(mod / L"new" / L"added.txt") == "added",
+           "update: the zip's files in place");
+    Expect(Read(mod / L"qvfr.ini") == "[quad]\npreset=quality\n" && Read(mod / L"nvngx_dlssnr.dll") == "player's model",
+           "update: the player's ini and files stay");
+    Backup b;
+    Expect(FindBackup(mod, b) && b.version == "0.6.0" && Read(b.dir / L"x64" / L"openvr_api.dll") == proxy1 &&
+               Read(b.dir / L"x64" / L"qvfr" / L"qvfr_config.exe") == "gui 1",
+           "update: the replaced files in update\\backup-0.6.0");
+    std::error_code ec;
+    Expect(!fs::exists(mod / L"update" / L"staged", ec), "update: nothing left staged");
+
+    res = RestoreBackup(mod, b, "0.7.0");
+    Expect(res.ok, ("go back: done (" + res.error + ")").c_str());
+    Expect(Read(x64 / L"openvr_api.dll") == proxy1 && Read(mod / L"qvfr_config.exe") == "gui 1" &&
+               !fs::exists(mod / L"new" / L"added.txt", ec) && Read(mod / L"qvfr.ini") == "[quad]\npreset=quality\n",
+           "go back: the old files back, the added one gone, the ini as it was");
+    Backup back;
+    Expect(FindBackup(mod, back) && back.version == "0.7.0" && !fs::exists(b.dir, ec), "go back: 0.7.0 in its own backup");
+    res = RestoreBackup(mod, back, "0.6.0");
+    Expect(res.ok && Read(x64 / L"openvr_api.dll") == "MZ...ams2-qvfr openvr_api.dll proxy, build 2" &&
+               Read(mod / L"new" / L"added.txt") == "added",
+           "go back: undone the same way");
+
+    // Leftovers of a download and an older backup go at the next start; the newest backup stays.
+    Write(mod / L"update" / L"staged" / L"x64" / L"left.txt", "x");
+    Write(mod / L"update" / L"ams2-qvfr-0.9.0.zip", "x");
+    CleanUpdateFolder(mod);
+    size_t entries = 0;
+    for (const auto& e : fs::directory_iterator(mod / L"update", ec)) entries += e.is_directory(ec) || e.is_regular_file(ec);
+    Expect(FindBackup(mod, back) && back.version == "0.6.0" && entries == 1, "update folder: only the newest backup left");
+
+    // A zip with a file outside x64 changes nothing.
+    Write(pkg / L"evil.txt", "x");
+    const fs::path badZip = dir / L"bad.zip";
+    Zip(pkg, badZip, L"x64 evil.txt");
+    Write(mod / L"qvfr_config.exe", "gui 3");
+    res = InstallZip(mod, badZip, "0.7.0");
+    Expect(!res.ok && Read(mod / L"qvfr_config.exe") == "gui 3", ("update: a zip with a file outside x64 refused (" + res.error + ")").c_str());
 }
 
 }  // namespace
@@ -54,10 +194,11 @@ int RunSelfTest(const fs::path& dir) {
     Expect(s.quad && s.openxr && s.preset == 1 && !s.Custom(), "default ini: quad, openxr, balanced, no overrides");
     Expect(Near(s.peripheral, 0.5f) && Near(s.focusX, 0.35f) && Near(s.fixedY, 0.45f) && Near(s.focusMultiplier, 1.0f),
           "default ini: balanced values");
-    Expect(s.gazeKey == 0x75 && s.benchKey == 0 && s.outerKey == 0 && s.warningBox, "default ini: player hotkeys");
+    Expect(s.gazeKey == 0x70 && s.benchKey == 0 && s.shotKey == 0 && s.warningBox, "default ini: player hotkeys");
     Expect(!s.dlss && !s.dlssUpscale && s.dlssPreset == "k" && s.dlssOuterPreset == "f" && s.dlssFocusPreset == "k" &&
-               !s.dlaaAutoExposure && Near(s.dlaaExposure, 0.002f) && s.dlaaKey == 0 && s.dlaaExpKey == 0,
-           "default ini: DLSS off, preset K, the periphery F, fixed exposure 0.002, no DLSS hotkeys");
+               ini.GetOr("dlaa", "key", "") == "0" && ini.GetOr("dlaa", "auto_exposure", "") == "" &&
+               ini.GetOr("dlaa", "exposure", "") == "",
+           "default ini: DLSS off, preset K, the periphery F, no fixed exposure, no DLSS hotkeys");
     Expect(s.mvr, "default ini: NVIDIA Multi-View Rendering on");
     {
         IniFile d = ini;
@@ -73,7 +214,7 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(d).dlss && !Read(d).dlssUpscale && ch.size() == 1 && ch[0] == "NVIDIA DLSS", "DLAA on needs a restart");
     }
     {
-        // The DLSS options of the Rendering card, in quad views.
+        // The DLSS options of the DLSS page, in quad views.
         IniFile d = ini;
         WriteDlss(d, true);
         Settings n = Read(d);
@@ -84,7 +225,26 @@ int RunSelfTest(const fs::path& dir) {
         Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(n.dlssOuterScale) == 1 && DlssModeIndex(n.dlssFocusScale) == 0,
                "peripheral Quality: mode=dlss, the focus stays DLAA");
         auto ch = ChangedRestartKeys(ini, d);
-        Expect(ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode of the periphery", "a DLSS mode needs a restart");
+        Expect(ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode of the periphery",
+               "started with DLSS off: a DLSS mode needs a restart");
+        IniFile dlaa = ini;
+        WriteDlss(dlaa, true);
+        Expect(LiveDlssModes(Read(dlaa)) && ChangedRestartKeys(dlaa, d).empty(),
+               "quad views started with DLAA: an upscaling mode needs no restart");
+        Expect(ChangedRestartKeys(d, dlaa).empty(), "quad views: back to DLAA needs no restart");
+        IniFile off = dlaa;
+        WriteDlss(off, false);
+        Expect(ChangedRestartKeys(dlaa, off) == std::vector<std::string>{"NVIDIA DLSS"},
+               "quad views started with DLAA: DLSS off needs a restart");
+        IniFile st = dlaa;
+        WriteQuad(st, false);
+        IniFile stUp = st;
+        WriteDlssScale(stUp, DlssView::Stereo, kDlssModes[1].scale);
+        ch = ChangedRestartKeys(st, stUp);
+        Expect(!LiveDlssModes(Read(st)) && ch.size() == 2 && ch[0] == "NVIDIA DLSS" && ch[1] == "DLSS mode",
+               "quad views off, started with DLAA: the first upscaling mode needs a restart");
+        Expect(LiveDlssModes(Read(stUp)) && ChangedRestartKeys(stUp, st).empty(),
+               "quad views off, started with upscaling: DLAA needs no restart");
         WriteDlss(d, false);
         Expect(!Read(d).dlss && !Read(d).dlssUpscale, "DLSS off");
         WriteDlss(d, true);
@@ -137,35 +297,70 @@ int RunSelfTest(const fs::path& dir) {
         d.LoadText("[quad]\nmode=off\n[dlaa]\nmode=dlss\nrender_scale=0.58\nouter_render_scale=1.0\nfocus_render_scale=1.0\n");
         n = Read(d);
         Expect(DlssModeIndex(n.dlssScale) == 2, "stereo: render_scale");
-        d.Set("quad", "mode", "quad");
-        SyncDlssMode(d);
+        WriteQuad(d, true);
         Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "quad views on with nothing to upscale: mode=dlaa");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(Read(d).dlssScale) == 2,
+               "quad views off again: the stereo mode comes back");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=dlss\nrender_scale=1.0\nouter_render_scale=0.33\n"
+                   "focus_render_scale=1.0\n");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "quad views off, DLAA in stereo: mode=dlaa");
+        WriteDlss(d, false);
+        WriteDlss(d, true);
+        WriteQuad(d, true);
+        n = Read(d);
+        Expect(n.dlssUpscale && Near(n.dlssOuterScale, 0.33f) && Near(n.dlssFocusScale, 1),
+               "quad views on again: their modes come back");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=dlaa\nrender_scale=1.0\nouter_render_scale=0.5\n");
+        WriteQuad(d, false);
+        WriteQuad(d, true);
+        Expect(d.GetOr("dlaa", "mode", "") == "dlaa", "DLAA in quad views stays, not the old scales");
+        d.LoadText("[quad]\nmode=quad\n[dlaa]\nmode=off\nouter_render_scale=0.5\n");
+        WriteQuad(d, false);
+        Expect(d.GetOr("dlaa", "mode", "") == "off" && d.GetOr("quad", "mode", "") == "off", "DLSS off stays off");
     }
     Expect(!s.nr && Near(s.nrIntensity, 1) && Near(s.nrStrength, 1) && s.nrStyle == 0 && s.nrPreset == 0 &&
                s.nrAutoMask && s.nrOuter && s.nrOuterStep == 2 && Near(s.nrOuterArea, 1) && !s.nrOuterSeparate,
-           "default ini: DLSS 5 off, the proxy's defaults (outer on at 1/2)");
+           "default ini: DLSS5 off, the proxy's defaults (outer on at 1/2)");
+    {
+        IniFile d = ini;
+        d.Set("dlaa", "key", "0x70");
+        d.Set("debug", "cull_key", "0x73");
+        WriteHotkey(d, "debug", "gaze_key", 0);
+        Expect(Read(d).gazeKey == 0 && d.GetOr("dlaa", "key", "") == "0x70", "hotkey off: the tester keys stay");
+        WriteHotkey(d, "debug", "gaze_key", kGazeHotkey);
+        Expect(Read(d).gazeKey == 0x70 && d.GetOr("dlaa", "key", "") == "0" &&
+                   d.GetOr("debug", "cull_key", "") == "0x73",
+               "hotkey on: only the tester key on the same key is off");
+        WriteHotkey(d, "benchmark", "key", kBenchHotkey);
+        WriteHotkey(d, "quad", "shot_key", kShotHotkey);
+        const Settings n = Read(d);
+        Expect(n.shotKey == 0x73 && n.benchKey == 0x74 && d.GetOr("debug", "cull_key", "") == "0",
+               "screenshot F4, benchmark F5");
+    }
     {
         IniFile d = ini;
         WriteNr(d, true);
         Settings n = Read(d);
         const auto ch = ChangedRestartKeys(ini, d);
         Expect(n.nr && n.dlss && d.GetOr("nr", "mode", "") == "final" && ch.size() == 1 && ch[0] == "NVIDIA DLSS",
-               "DLSS 5 on: [nr] mode=final and DLSS on (only DLSS needs a restart)");
+               "DLSS5 on: [nr] mode=final and DLSS on (only DLSS needs a restart)");
         WriteNr(d, false);
         n = Read(d);
-        Expect(!n.nr && n.dlss, "DLSS 5 off: DLSS stays on");
+        Expect(!n.nr && n.dlss, "DLSS5 off: DLSS stays on");
         WriteDlssScale(d, DlssView::Focus, kDlssModes[2].scale);
         WriteNr(d, true);
         Expect(d.GetOr("dlaa", "mode", "") == "dlss" && DlssModeIndex(Read(d).dlssFocusScale) == 2,
-               "DLSS 5 on keeps the chosen DLSS mode");
+               "DLSS5 on keeps the chosen DLSS mode");
         WriteDlss(d, false);
         n = Read(d);
-        Expect(!n.dlss && !n.nr, "DLSS off turns DLSS 5 off too");
+        Expect(!n.dlss && !n.nr, "DLSS off turns DLSS5 off too");
         d.Set("nr", "outer_resolution", "0.333");
         d.Set("nr", "outer_atlas", "separate");
         d.Set("nr", "intensity", "1.5");
         n = Read(d);
-        Expect(n.nrOuterStep == 3 && n.nrOuterSeparate && Near(n.nrIntensity, 1.5f), "DLSS 5 options read back");
+        Expect(n.nrOuterStep == 3 && n.nrOuterSeparate && Near(n.nrIntensity, 1.5f), "DLSS5 options read back");
     }
 
     Expect(ini.Set("quad", "peripheral_multiplier", Num(0.4f)), "set an empty key");
@@ -246,13 +441,13 @@ int RunSelfTest(const fs::path& dir) {
     };
     Expect(rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == -1 &&
                rowOf(CheckFiles(mod, false, true, true), "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Error,
-           "files: the DLSS 5 model is no row without DLSS 5, an error with it");
+           "files: the DLSS5 model is no row without DLSS5, an error with it");
     Write(mod / L"nvngx_dlssnr.dll", "MZ nr");
     Write(mod / L"nvngx.dll_qvfr_nr.dll", "MZ fwd");
     f = CheckFiles(mod, false, true, true);
     Expect(f.nrModel && f.nrForwarder && rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Ok &&
                rowOf(f, "x64\\qvfr\\nvngx.dll_qvfr_nr.dll") == (int)Status::Ok,
-           "files: the DLSS 5 files present");
+           "files: the DLSS5 files present");
     Write(dir / L"x64" / L"openvr_api.dll", "MZ... OpenComposite ...");
     Expect(CheckFiles(mod, false).gameDll == GameDll::OpenComposite, "files: OpenComposite in x64");
     if (GameRunning()) {
@@ -265,6 +460,7 @@ int RunSelfTest(const fs::path& dir) {
         for (const auto& e : fs::directory_iterator(mod / L"backup", ec)) kept += e.path().extension() == L".dll";
         Expect(kept == 1, "Repair kept the OpenComposite DLL in backup");
     }
+    TestUpdates(dir, mod);
     printf("%s (%d failures)\n", g_fail ? "qvfr_config self-test FAILED" : "qvfr_config self-test OK", g_fail);
     return g_fail ? 1 : 0;
 }

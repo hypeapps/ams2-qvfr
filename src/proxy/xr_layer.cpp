@@ -85,6 +85,8 @@ int g_sessions = 0;
 std::mutex g_gm;  // the gaze result (read by the proxy on the game's render thread)
 Gaze g_gaze;
 std::atomic<int64_t> g_periodNs{0};  // predictedDisplayPeriod of the last xrWaitFrame
+std::atomic<int64_t> g_lastDisplayNs{0};  // predictedDisplayTime of the last xrWaitFrame
+std::atomic<uint64_t> g_refreshes{0}, g_repeated{0};
 hud::Dispatch g_hudApi;
 hud::Overlay g_hud;
 bool g_shouldRender = false;
@@ -208,6 +210,7 @@ void ResetSession() {
     g_hud.Stop();  // destroy its swapchain before the session/VIEW space disappear
     g_shouldRender = false;
     g_periodNs = 0;
+    g_lastDisplayNs = 0;
     if (g_next.destroySpace) {
         if (g_s.gazeSpace) g_next.destroySpace(g_s.gazeSpace);
         if (g_s.viewSpace) g_next.destroySpace(g_s.viewSpace);
@@ -600,7 +603,18 @@ XrResult XRAPI_CALL HookSync(XrSession session, const XrActionsSyncInfo* info) {
 
 XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
     XrResult r = g_next.waitFrame(session, info, state);
-    if (XR_SUCCEEDED(r) && state) g_periodNs = state->predictedDisplayPeriod;
+    if (XR_SUCCEEDED(r) && state) {
+        g_periodNs = state->predictedDisplayPeriod;
+        const int64_t t = state->predictedDisplayTime, period = state->predictedDisplayPeriod;
+        const int64_t prev = g_lastDisplayNs.exchange(t);
+        if (prev > 0 && t > prev && period > 0) {
+            const int64_t spanned = (t - prev + period / 2) / period;
+            if (spanned >= 1 && spanned < 1000) {
+                g_refreshes += (uint64_t)spanned;
+                g_repeated += (uint64_t)(spanned - 1);
+            }
+        }
+    }
     if (XR_SUCCEEDED(r) && state)
         Guarded("xr WaitFrame", [&] {
             std::lock_guard lock(g_m);
@@ -627,14 +641,14 @@ XrResult XRAPI_CALL HookEndFrame(XrSession session, const XrFrameEndInfo* info) 
         LogEndFrame(info);
         // A HUD problem must not trip the proxy's global diagnostic kill switch or interrupt the scene.
         try {
-            added = g_hud.Prepare(info, withHud, hudQuad, hudLayers, NowMs(), g_periodNs.load() / 1e6, shouldRender);
+            added = g_hud.Prepare(info, withHud, hudQuad, hudLayers, shouldRender);
         } catch (...) { g_hud.Disable("exception while preparing overlay"); }
     });
     const XrResult r = g_next.endFrame(session, added ? &withHud : info);  // exactly one downstream EndFrame
     {
         std::lock_guard lock(g_m);
         if (session == g_s.h) {
-            try { g_hud.Ended(info, r, NowMs(), added, shouldRender); }
+            try { g_hud.Ended(r, added); }
             catch (...) { g_hud.Disable("exception while sampling frames"); }
         }
     }
@@ -844,6 +858,11 @@ bool GazeAttached() {
 }
 
 double DisplayPeriodMs() { return g_periodNs.load() / 1e6; }
+
+void RepeatedFrames(uint64_t& refreshes, uint64_t& repeated) {
+    refreshes = g_refreshes.load();
+    repeated = g_repeated.load();
+}
 
 bool ReadGaze(Gaze& out) {
     if (!g_loaded.load()) return false;

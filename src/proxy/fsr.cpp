@@ -288,18 +288,17 @@ View* Create(const CreateInfo& info, unsigned& result) {
     auto* v = new View;
     v->width = info.width, v->height = info.height, v->outWidth = info.outWidth, v->outHeight = info.outHeight;
     HRESULT hr = S_OK;
-    if (!bridge.make_view(v, info.width, info.height, info.colour, !info.autoExposure, info.outWidth, info.outHeight,
-                          info.output, hr)) {
+    if (!bridge.make_view(v, info.width, info.height, info.colour, info.outWidth, info.outHeight, info.output, hr)) {
         result = static_cast<unsigned>(hr);
         bridge.discard(v);
         return nullptr;
     }
     ffxCreateContextDescUpscale desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-    // HDR linear colour (the scene before the game's tone mapping), reversed depth with an infinite far plane, vectors
-    // at the render size.
+    // HDR linear colour (the scene before the game's tone mapping), FSR's own exposure, reversed depth with an infinite
+    // far plane, vectors at the render size.
     desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE |
-                 (info.autoExposure ? FFX_UPSCALE_ENABLE_AUTO_EXPOSURE : 0u) |
+                 FFX_UPSCALE_ENABLE_AUTO_EXPOSURE |
                  (info.mvJittered ? FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION : 0u);
     desc.maxRenderSize = {info.width, info.height};
     desc.maxUpscaleSize = {info.outWidth, info.outHeight};
@@ -349,7 +348,6 @@ Textures TexturesOf(View* v) {
         t.colour = v->colour11.Get();
         t.depth = v->depth11.Get();
         t.vectors = v->vectors11.Get();
-        t.exposure = v->exposure11.Get();
         t.output = v->output11.Get();
     }
     return t;
@@ -366,7 +364,6 @@ bool Evaluate(ID3D11DeviceContext* context, View* v, const Evaluation& e, unsign
     d.color = ffxApiGetResourceDX12(v->colour.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.depth = ffxApiGetResourceDX12(v->depth.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.motionVectors = ffxApiGetResourceDX12(v->vectors.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
-    if (v->exposure) d.exposure = ffxApiGetResourceDX12(v->exposure.Get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
     d.output = ffxApiGetResourceDX12(v->output.Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     d.motionVectorScale = {e.mvScaleX, e.mvScaleY};
     d.jitterOffset = {e.jitterX, e.jitterY};

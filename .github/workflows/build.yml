@@ -1,6 +1,9 @@
 # Builds the mod on every push and pull request, runs the tests that need no GPU or headset, and keeps the release zip
 # as an artifact. A tag v<version> (the version in CMakeLists.txt) also publishes a GitHub release with the zip, and a tag
-# v<version>-<label> (e.g. v0.6.0-alpha) a pre-release named and zipped with the label.
+# v<version>-<label> (QVFR_VERSION_LABEL in CMakeLists.txt, e.g. v0.6.0-alpha3) a pre-release. The settings GUI finds
+# updates among these releases by their tag and their zip ams2-qvfr-<version>.zip. A manual run with "diagnostic"
+# builds the beta testers' diagnostic build (the test hotkey on by default) as the artifact ams2-qvfr-<version>-diag.zip,
+# never a release.
 name: Build
 
 on:
@@ -9,6 +12,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      diagnostic:
+        description: Diagnostic build for beta testers (test hotkey on by default; artifact only)
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -25,7 +33,8 @@ jobs:
 
       - name: Build (Release)
         shell: pwsh
-        run: ./build.ps1 -Config Release
+        run: |
+          if ('${{ inputs.diagnostic }}' -eq 'true') { ./build.ps1 -Config Release -Diagnostic } else { ./build.ps1 -Config Release }
 
       - name: Tests without GPU or headset
         shell: pwsh
@@ -46,9 +55,9 @@ jobs:
         id: package
         shell: pwsh
         run: |
-          ./tools/package.ps1
+          if ('${{ inputs.diagnostic }}' -eq 'true') { ./tools/package.ps1 -Label diag } else { ./tools/package.ps1 }
           $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
-          $version = $zip.BaseName -replace '^ams2-qvfr-', ''
+          $version = $zip.BaseName -replace '^ams2-qvfr-', '' -replace '-diag$', ''
           "zip=$($zip.FullName)" >> $env:GITHUB_OUTPUT
           "name=$($zip.Name)" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
@@ -60,7 +69,7 @@ jobs:
           if-no-files-found: error
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && inputs.diagnostic != true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,18 +77,16 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
           ZIP: ${{ steps.package.outputs.zip }}
         run: |
-          # v<version> is a release; v<version>-<label> (e.g. v0.6.0-alpha) a pre-release with the label in its name and zip.
-          if ($env:TAG -notmatch "^v$([regex]::Escape($env:VERSION))(-[0-9A-Za-z.]+)?$") {
-            throw "Tag $env:TAG does not match the project version $env:VERSION (CMakeLists.txt)."
+          # v<version> is a release; v<version>-<label> (e.g. v0.6.0-alpha3) a pre-release. The version and its label come
+          # from CMakeLists.txt (project VERSION, QVFR_VERSION_LABEL): the settings GUI built from it compares that whole
+          # version with this release's tag to offer updates.
+          if ($env:TAG -ne "v$($env:VERSION)") {
+            throw "Tag $env:TAG does not match the project version $env:VERSION (CMakeLists.txt: VERSION and QVFR_VERSION_LABEL)."
           }
-          $name = $env:TAG.Substring(1)
+          $name = $env:VERSION
           $pre = @()
+          if ($name.Contains('-')) { $pre = @('--prerelease') }
           $zip = $env:ZIP
-          if ($name -ne $env:VERSION) {
-            $pre = @('--prerelease')
-            $zip = Join-Path (Split-Path $env:ZIP) "ams2-qvfr-$name.zip"
-            Move-Item $env:ZIP $zip
-          }
           $notes = @"
           AMS2 QVFR $($name): quad views foveated rendering for Automobilista 2 in VR.
 

@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace qvfr::focus_cull {
 
@@ -23,6 +24,10 @@ struct Layout {
 // Learns the layout from an engine block of an eye and that eye's view (row vectors, world to view) and projection.
 // False (reason in why) when the block does not look like the engine format this code was written for.
 bool Learn(const uint8_t* block, const float* view, const float* eyeProj, Layout& out, char* why, size_t whySize);
+
+// For the log: the block's six planes and the eye's four edges in the eye's view axes (normal, distance from the eye),
+// each edge with its nearest plane and the angle to it.
+std::string Describe(const uint8_t* block, const float* view, const float* eyeProj);
 
 // The eye block with the four side planes of view * focusProj (each edge pushed out by `margin` in NDC), masks and
 // corners recomputed. Near and far stay the eye's.
