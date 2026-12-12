@@ -106,18 +106,12 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 On graphics cards without NVIDIA DLSS, the mod can replace the game's TAA with AMD FSR. It uses the same switch and the
 same modes as DLSS, and the same image data from the game. AMD's files come with the mod in `x64\qvfr\`.
 
-- **Experimental.** We tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. We have no AMD or Intel graphics card, so
-  FSR there, and FSR 4 in general, is untested. If you try it, please [send us your log](#issue-reporting).
+- **Experimental.** Tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. If you try it, please [send us your log](#issue-reporting).
 - **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
   settings app, turn on **DLSS or FSR**, set **Upscaler** to **AMD FSR** and restart the game. The modes work as
-  described above. The presets belong to DLSS and have no effect on FSR.
-- **Upscaler.** **NVIDIA DLSS** is the default and needs an RTX graphics card. You can change the upscaler while you
-  drive, with a short hitch.
+  described above.
 - **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
   `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
-- **On NVIDIA RTX.** To compare the two, change **Upscaler** on the **Rendering** tab of the settings in the headset
-  (right Ctrl + F2). FSR cost more than DLSS in our test on an RTX 5090: 0.9 ms more GPU time and 0.75 ms more CPU time
-  per frame.
 - **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
   on the **Rendering** tab in the headset.
 
