@@ -3377,23 +3377,43 @@ bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSt
            (SrScene() && (HalfOf(d, g_sz.ow, g_sz.oh) || HalfOf(d, g_sz.gw, g_sz.gh)));
 }
 
-// O3: the eye's forward color (the engine's texture or any clone of it) is the first color bound.
-bool OnForwardColor(int e, UINT n, ID3D11RenderTargetView* const* rtv) {
-    if (e < 0 || e > 1 || !rtv || !n || !rtv[0] || !g_fwdPair[e][0]) return false;
+// O3: the eye's forward color, the engine's texture and its clones (compared only), noted at the start of a
+// CForwardRender: the clones module binds targets with its lock held (SceneEnd, inside this task with DLSS SR), so a
+// bind must not ask it which texture a clone stands for.
+ID3D11Resource* g_fwdColors[6] = {};
+void NoteForwardColors(int e) {
+    for (ID3D11Resource*& r : g_fwdColors) r = nullptr;
+    ID3D11Resource* color = g_fwdPair[e & 1][0];
+    if (!color) return;
+    ID3D11Resource* engine = EngineOf(color);
+    g_fwdColors[0] = color;
+    g_fwdColors[1] = engine;
+    if (g_cloneFn) {
+        g_fwdColors[2] = g_cloneFn(engine);
+        return;
+    }
+    const clones::Set sets[] = {clones::Outer, clones::Focus, clones::OuterScene, clones::FocusScene};
+    for (int i = 0; i < 4; ++i) g_fwdColors[2 + i] = clones::CloneOf(engine, sets[i]);
+}
+bool OnForwardColor(UINT n, ID3D11RenderTargetView* const* rtv) {
+    if (!rtv || !n || !rtv[0]) return false;
     ComPtr<ID3D11Resource> r;
     rtv[0]->GetResource(&r);
-    return EngineOf(r.Get()) == EngineOf(g_fwdPair[e][0]);
+    for (ID3D11Resource* x : g_fwdColors)
+        if (x && x == r.Get()) return true;
+    return false;
 }
 
 void FocusForwardBegin(uint8_t* task, int eye) {
     g_ff = FocusForward{};
     if (!g_fwdT || eye < 0 || eye > 1 || g_fwdTOk[eye] != g_frame) return;
+    NoteForwardColors(eye);
     g_ff.task = task;
     g_ff.eye = eye;
 }
 void FocusForwardBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     FocusForward& f = g_ff;
-    f.onColor = OnForwardColor(f.eye, n, rtv);
+    f.onColor = OnForwardColor(n, rtv);
     f.onHalf = false;
     if (f.onColor && f.seg == 0) f.seg = 1;
     if (!f.onColor && f.seg == 1 && n && rtv && rtv[0]) f.seg = 2;
@@ -6347,6 +6367,7 @@ void TransparentBegin(uint8_t* task, int e) {
         }
         return;
     }
+    NoteForwardColors(e);
     Pass& p = g_p;
     ResetLastTex();
     p = Pass{};
@@ -6640,7 +6661,7 @@ bool BeforeTask(uint8_t* task, int group) {
         if (group <= kOuterR)
             Protect("BeforeTask", [&] { TransparentBegin(task, group); });
         else
-            FocusForwardBegin(task, group - kFocusL);
+            Protect("BeforeTask", [&] { FocusForwardBegin(task, group - kFocusL); });
         return false;
     }
     if (g_ltRenderVt && (vt == g_ltRenderVt || (g_ltBuildVt && vt == g_ltBuildVt))) {
@@ -6917,7 +6938,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
     if (g_p.fwdT && !t_internal && c == Imm())
         Protect("MapTargets (O3)", [&] {
             g_p.halfBound = HalfTarget(g_p.eye, n, rtv, dsv);
-            g_p.lateColorBound = g_p.part == PartTail && OnForwardColor(g_p.eye, n, rtv);
+            g_p.lateColorBound = g_p.part == PartTail && OnForwardColor(n, rtv);
         });
     if (g_ff.task && !t_internal && c == Imm())
         Protect("MapTargets (O3 focus)", [&] { FocusForwardBind(n, rtv, dsv); });

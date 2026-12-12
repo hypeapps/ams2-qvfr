@@ -624,6 +624,9 @@ int g_fwdTHalf = 1;
 ComPtr<ID3D11RenderTargetView> g_fwdTVel;
 ComPtr<ID3D11DepthStencilState> g_fwdTNoWrite;  // set: the transparent objects test depth but write none
 ComPtr<ID3D11DepthStencilState> g_fwdTTail;     // set: the pair's second draw without a depth test
+// After the MVR part the module must not ask the clones module for a texture: it may bind with its lock held.
+bool g_fwdTTailOn = false;
+int g_fwdTTailAsks = 0;
 const Set* g_fwdTLate = nullptr;  // set: a low-resolution object after the resolve, into this set's 1/2 size target
 void __fastcall FwdRenderExecute(void* task) {
     ID3D11DeviceContext* c = g_s.ctx;
@@ -652,6 +655,7 @@ void __fastcall FwdRenderExecute(void* task) {
     ID3D11RenderTargetView* vel = g_fwdTVel.Get();
     c->OMSetRenderTargets(1, &vel, s.dsv.Get());
     c->Draw(6, 0);
+    g_fwdTTailOn = true;
     c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
     if (g_fwdTTail) c->OMSetDepthStencilState(g_fwdTTail.Get(), 0);
     ID3D11Buffer* pcb[2] = {nullptr, s.g.Get()};
@@ -671,6 +675,7 @@ void __fastcall FwdRenderExecute(void* task) {
         c->Draw(6, 0);
     }
     c->OMSetRenderTargets(0, nullptr, nullptr);
+    g_fwdTTailOn = false;
     (*(TaskFn**)task)[0x38 / 8](task);
 }
 
@@ -1598,7 +1603,8 @@ int RunMvrForward() {
                 g_fwdTVel.Reset();
                 if (fv) dev->CreateRenderTargetView(fv.Get(), nullptr, &g_fwdTVel);
                 qvfr::mvrpass::TestOriginal([](ID3D11Resource* x) -> ID3D11Resource* {
-                    return x == g_s.focus.color.Get() ? g_s.game.color.Get() : x;
+                    g_fwdTTailAsks += g_fwdTTailOn;
+                    return x;
                 });
                 qvfr::mvrpass::SetSizes(kW, kH, kW, kH, kFW, kFH);
                 g_outerSet = &g_s.focus;
@@ -2323,6 +2329,7 @@ int RunMvrForward() {
             ctx->ClearRenderTargetView(g_s.focus.halfRtv.Get(), mark);
             ctx->ClearDepthStencilView(g_s.focus.halfDsv.Get(), D3D11_CLEAR_DEPTH, 0.25f, 0);
             qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
+                g_fwdTTailAsks += g_fwdTTailOn;
                 const Set& o = s_oc;
                 const Set& f = g_s.focus;
                 if (r == o.color.Get()) return f.color.Get();
@@ -2552,7 +2559,7 @@ int RunMvrForward() {
     for (size_t i = 0; i < cm1.fd.size() && i < cfD.size(); ++i) o3cDepthOff += cm1.fd[i] != cfD[i];
     const bool o3cLateOk = o3c[5].lv.transparentPasses == 1 && o3c[5].lv.transparentOk == 0 && !o3c[5].fc.empty() &&
                            o3c[5].fc == o3c[5].liveC;
-    const bool o3cOk = cornerMade && cm1.lv.transparentPasses == 1 && cm1.lv.transparentOk == 1 &&
+    const bool o3cOk = g_fwdTTailAsks == 0 && cornerMade && cm1.lv.transparentPasses == 1 && cm1.lv.transparentOk == 1 &&
                        cm1.lv.transparentKept == 0 && o3cZeros > 0 && o3cZeros == o3cChanged && o3cOuterZeros == 0 &&
                        o3cDepthOff == 0 && cm2.lv.transparentOk == 1 && cm2.lv.transparentKept >= 3 &&
                        o3cSame(cm1, cm2) && cm2n.lv.transparentOk == 1 && cm2n.lv.transparentBackSkips == 1 &&
@@ -2797,11 +2804,11 @@ int RunMvrForward() {
            "objects (%d changed), depth %d px off the live pass's, outer's color zeros %d; mode 2: copy-ins skipped %u, "
            "same as mode 1: %s; without depth writes: back / out skipped %u / %u, same as mode 1: %s; with DLSS SR's "
            "scene sizes: into focus's targets %u, skipped %u, same: %s; a low-resolution object after the resolve: into "
-           "focus's targets %u, focus's color %s (%s)\n",
+           "focus's targets %u, focus's color %s; clones asked for at binds after the MVR part %d (%s)\n",
            cm1.lv.transparentOk, cm1.lv.transparentPasses, o3cZeros, o3cChanged, o3cDepthOff, o3cOuterZeros,
            cm2.lv.transparentKept, o3cSame(cm1, cm2) ? "yes" : "NO", cm2n.lv.transparentBackSkips,
            cm2n.lv.transparentOutSkips, o3cSame(cm1n, cm2n) ? "yes" : "NO", csr.lv.transparentOk,
            csr.lv.transparentKept, o3cSame(cm2n, csr) ? "yes" : "NO", o3c[5].lv.transparentOk,
-           o3c[5].fc == o3c[5].liveC ? "unchanged" : "CHANGED", o3cOk ? "OK" : "WRONG");
+           o3c[5].fc == o3c[5].liveC ? "unchanged" : "CHANGED", g_fwdTTailAsks, o3cOk ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }
