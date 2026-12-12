@@ -37,7 +37,7 @@ struct Settings {
     bool mvr = true;                 // mode=mvr, anything but off (restart)
     // [dlaa] (docs/dlaa.md): NVIDIA DLSS or AMD FSR instead of the game's TAA
     bool dlss = false;               // mode=dlaa or dlss (restart)
-    std::string upscaler = "auto";   // auto (DLSS on NVIDIA RTX, FSR on other graphics cards), dlss, fsr; live
+    std::string upscaler = "dlss";   // dlss (NVIDIA RTX only) or fsr; live
     float fsrSharpness = 0;          // fsr_sharpness 0..1, live
     bool dlssUpscale = false;        // mode=dlss
     // The share of each axis the game renders, as the proxy uses it: 1 unless mode=dlss (restart).

@@ -214,18 +214,18 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(d).dlss && !Read(d).dlssUpscale && ch.size() == 1 && ch[0] == "DLSS or FSR", "DLAA on needs a restart");
     }
     {
-        // The upscaler and FSR's sharpening: live, auto for an unknown name and without the key.
+        // The upscaler and FSR's sharpening: live, dlss for an unknown name and without the key.
         IniFile d = ini;
         WriteDlss(d, true);
         IniFile e = d;
-        Expect(Read(d).upscaler == "auto" && Near(Read(d).fsrSharpness, 0), "the default upscaler is auto");
+        Expect(Read(d).upscaler == "dlss" && Near(Read(d).fsrSharpness, 0), "the default upscaler is DLSS");
         e.Set("dlaa", "upscaler", "fsr");
         e.Set("dlaa", "fsr_sharpness", "0.35");
         Expect(Read(e).upscaler == "fsr" && Near(Read(e).fsrSharpness, 0.35f) && ChangedRestartKeys(d, e).empty(),
                "FSR and its sharpening need no restart");
         e.Set("dlaa", "upscaler", "xess");
         e.Set("dlaa", "fsr_sharpness", "7");
-        Expect(Read(e).upscaler == "auto" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is auto, sharpening up to 1");
+        Expect(Read(e).upscaler == "dlss" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is DLSS, sharpening up to 1");
     }
     {
         // The DLSS options of the DLSS page, in quad views.

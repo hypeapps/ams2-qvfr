@@ -553,16 +553,16 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaDisplayPassMinScale =
         std::clamp(IniFloat(ini, L"dlaa", L"display_pass_min_scale", c.dlaaDisplayPassMinScale), 0.0f, 1.0f);
     c.dlaaDisplayEdge = std::clamp(IniInt(ini, L"dlaa", L"display_pass_edge", c.dlaaDisplayEdge), 0, 2);
-    const std::string upscaler = IniString(ini, L"dlaa", L"upscaler", L"auto");
-    c.dlaaUpscaler = upscaler == "dlss" ? 0 : upscaler == "fsr" ? 1 : 2;
-    if (upscaler != "dlss" && upscaler != "fsr" && upscaler != "auto")
-        Log("Settings: unknown [dlaa] upscaler=\"%s\", using auto", upscaler.c_str());
+    const std::string upscaler = IniString(ini, L"dlaa", L"upscaler", L"dlss");
+    c.dlaaUpscaler = upscaler == "fsr" ? 1 : 0;
+    if (upscaler != "dlss" && upscaler != "fsr")
+        Log("Settings: unknown [dlaa] upscaler=\"%s\", using dlss", upscaler.c_str());
     c.dlaaFsrVersion = IniInt(ini, L"dlaa", L"fsr_version", c.dlaaFsrVersion) == 3 ? 3 : 0;
     c.dlaaFsrSharpness = std::clamp(IniFloat(ini, L"dlaa", L"fsr_sharpness", c.dlaaFsrSharpness), 0.0f, 1.0f);
     c.dlaaFsrNear = std::clamp(IniFloat(ini, L"dlaa", L"fsr_near", c.dlaaFsrNear), 1e-4f, 10.0f);
     c.dlaaFsrFar = std::clamp(IniFloat(ini, L"dlaa", L"fsr_far", c.dlaaFsrFar), 100.0f, 1e7f);
     if (c.dlaa)
-        Log("Settings: [dlaa] upscaler=%s fsr_version=%d fsr_sharpness=%.2f fsr_near=%g fsr_far=%g", upscaler.c_str(),
+        Log("Settings: [dlaa] upscaler=%s fsr_version=%d fsr_sharpness=%.2f fsr_near=%g fsr_far=%g", c.dlaaUpscaler ? "fsr" : "dlss",
             c.dlaaFsrVersion, c.dlaaFsrSharpness, c.dlaaFsrNear, c.dlaaFsrFar);
     c.windscreenDepth = std::clamp(IniInt(ini, L"dlaa", L"windscreen_depth", c.windscreenDepth), 0, 3);
     Log("Settings: [dlaa] windscreen_depth=%d", c.windscreenDepth);

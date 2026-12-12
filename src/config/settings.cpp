@@ -122,8 +122,7 @@ Settings Read(const IniFile& ini) {
     const std::string dlss = ini.GetOr("dlaa", "mode", "off");
     s.dlss = dlss == "dlaa" || dlss == "dlss";
     s.dlssUpscale = dlss == "dlss";
-    s.upscaler = ini.GetOr("dlaa", "upscaler", "auto");
-    if (s.upscaler != "dlss" && s.upscaler != "fsr") s.upscaler = "auto";
+    s.upscaler = ini.GetOr("dlaa", "upscaler", "dlss") == "fsr" ? "fsr" : "dlss";
     s.fsrSharpness = Clamp(ParseFloat(ini.GetOr("dlaa", "fsr_sharpness", ""), 0), 0, 1);
     if (s.dlssUpscale) {
         s.dlssScale = StoredScale(ini, "render_scale", true);

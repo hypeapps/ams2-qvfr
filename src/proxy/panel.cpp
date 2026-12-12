@@ -477,7 +477,7 @@ bool Changed(const Item& it) {
         case Src::HudShow: return hud::Current().enabled != IniCfg().fpsHud.enabled;
         case Src::NrOn: return nr::FinalOn() != NrIni();
         case Src::DlssOn: return DlssRuns() != IniCfg().dlaa;
-        case Src::Upscaler: return Cfg().dlaa && dlaa::GetUpscalerSwitch() != dlaa::IniUpscaler();
+        case Src::Upscaler: return Cfg().dlaa && dlaa::GetUpscalerSwitch() != IniCfg().dlaaUpscaler;
     }
     return false;
 }
@@ -511,7 +511,7 @@ void ClearValue(const Item& it) {
             if (Cfg().dlaa) dlaa::SetGameTaaSwitch(IniCfg().dlaa ? 0 : 1);
             break;
         case Src::Upscaler:
-            if (Changed(it)) dlaa::SetUpscalerSwitch(dlaa::IniUpscaler());
+            if (Changed(it)) dlaa::SetUpscalerSwitch(IniCfg().dlaaUpscaler);
             break;
     }
 }

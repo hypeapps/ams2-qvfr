@@ -207,7 +207,7 @@ if ((Test-Path $srcFsr[0]) -and (Test-Path $srcFsr[1])) {
         Copy-Item $srcFsr[$i] $fsrDlls[$i] -Force
         if ((Md5 $fsrDlls[$i]) -ne (Md5 $srcFsr[$i])) { throw "The $(Split-Path -Leaf $srcFsr[$i]) copy does not match the build." }
     }
-    "AMD FSR runtime copied to $qvfr ([dlaa] upscaler=fsr or auto)."
+    "AMD FSR runtime copied to $qvfr ([dlaa] upscaler=fsr)."
 }
 if ($OpenComposite) {
     New-Item -ItemType Directory -Force (Split-Path $ocDll) | Out-Null

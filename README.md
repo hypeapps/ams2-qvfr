@@ -8,7 +8,7 @@ The mod puts both together for each eye before the image goes to the headset.
 
 You get a sharp image where you look and render far fewer pixels, so you have headroom for higher settings or a steadier frame rate.
 
-On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it uses AMD FSR instead.
+On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it can use AMD FSR.
 
 ## Install
 
@@ -78,7 +78,7 @@ NVIDIA DLSS replaces the game's temporal anti-aliasing, TAA. The mod gives DLSS 
 include the cars and wheels, and the game's depth and camera jitter. It runs DLSS for each of the four views. The DLSS
 file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 
-- **Requirements.** You need an NVIDIA RTX graphics card. Other cards run [AMD FSR](#amd-fsr) instead. In the game's graphics options, turn **TAA on and MSAA off**.
+- **Requirements.** You need an NVIDIA RTX graphics card. For other cards, see [AMD FSR](#amd-fsr). In the game's graphics options, turn **TAA on and MSAA off**.
   Without them, the game keeps its own anti-aliasing.
 - **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **DLSS or FSR**. Then restart the game.
   DLSS is off by default and starts in the DLAA mode.
@@ -103,16 +103,16 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 
 ## AMD FSR
 
-On graphics cards without NVIDIA DLSS, the mod replaces the game's TAA with AMD FSR. It uses the same switch and the
+On graphics cards without NVIDIA DLSS, the mod can replace the game's TAA with AMD FSR. It uses the same switch and the
 same modes as DLSS, and the same image data from the game. AMD's files come with the mod in `x64\qvfr\`.
 
 - **Experimental.** We tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. We have no AMD or Intel graphics card, so
   FSR there, and FSR 4 in general, is untested. If you try it, please [send us your log](#issue-reporting).
 - **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
-  settings app, turn on **DLSS or FSR** and restart the game. The modes work as described above. The presets belong to
-  DLSS and have no effect on FSR.
-- **Upscaler.** **Auto**, the default, takes DLSS on NVIDIA RTX and FSR on other graphics cards. You can also choose
-  **NVIDIA DLSS** or **AMD FSR**. The change works while you drive, with a short hitch.
+  settings app, turn on **DLSS or FSR**, set **Upscaler** to **AMD FSR** and restart the game. The modes work as
+  described above. The presets belong to DLSS and have no effect on FSR.
+- **Upscaler.** **NVIDIA DLSS** is the default and needs an RTX graphics card. You can change the upscaler while you
+  drive, with a short hitch.
 - **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
   `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
 - **On NVIDIA RTX.** To compare the two, change **Upscaler** on the **Rendering** tab of the settings in the headset

@@ -139,7 +139,7 @@ FileState CheckFiles(const fs::path& modDir, bool openxrPath, bool dlaa, bool nr
     st.fsr = fs::exists(modDir / L"amd_fidelityfx_loader_dx12.dll", ec) &&
              fs::exists(modDir / L"amd_fidelityfx_upscaler_dx12.dll", ec);
     add(st.fsr ? Status::Ok : Status::Info, "x64\\qvfr\\amd_fidelityfx_*_dx12.dll",
-        st.fsr ? "AMD FSR" : "missing (needed only for AMD FSR on graphics cards without NVIDIA DLSS)");
+        st.fsr ? "AMD FSR" : "missing (needed only for AMD FSR)");
     st.nrModel = fs::exists(modDir / L"nvngx_dlssnr.dll", ec);
     st.nrForwarder = fs::exists(modDir / L"nvngx.dll_qvfr_nr.dll", ec);
     if (nr) {

@@ -475,6 +475,10 @@
                         <span class="banner-title">nvngx_dlss.dll is missing in x64\qvfr.</span>
                         NVIDIA DLSS cannot start without it, so the game's own TAA stays. Unpack the mod's zip again.
                     </div>
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; dlss_refused">
+                        <span class="banner-title">NVIDIA DLSS could not start ({{ log_when }}).</span>
+                        It needs an NVIDIA RTX graphics card and a current driver, so the game's own TAA stayed. On other graphics cards choose AMD FSR.
+                    </div>
                     <div class="banner gaze-warn" data-if="dlss &amp;&amp; fsr_on &amp;&amp; !fsr_dll">
                         <span class="banner-title">AMD's FSR files are missing in x64\qvfr.</span>
                         FSR needs amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll there. Unpack the mod's zip again.
@@ -495,11 +499,10 @@
                     <div class="row" data-if="dlss">
                         <div class="label">
                             <div class="name">Upscaler</div>
-                            <div class="desc">Auto: DLSS on NVIDIA RTX, FSR on other graphics cards. FSR is experimental</div>
+                            <div class="desc">DLSS needs an NVIDIA RTX graphics card. FSR also runs on others and is experimental</div>
                         </div>
                         <div class="control">
                             <div class="seg">
-                                <button data-class-on="upscaler == 'auto'" data-event-click="upscaler = 'auto'">Auto</button>
                                 <button data-class-on="upscaler == 'dlss'" data-event-click="upscaler = 'dlss'">NVIDIA DLSS</button>
                                 <button data-class-on="upscaler == 'fsr'" data-event-click="upscaler = 'fsr'">AMD FSR</button>
                             </div>

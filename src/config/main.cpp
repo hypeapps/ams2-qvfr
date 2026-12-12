@@ -818,9 +818,12 @@ void BindModel(Rml::Context* ctx) {
             if (kv.key == key) return kv.value;
         return {};
     };
-    // FSR runs with these settings: chosen, or auto took it on this graphics card at the last game start.
-    c.BindFunc("fsr_on", [detected](Rml::Variant& v) {
-        v = g.s.upscaler == "fsr" || (g.s.upscaler == "auto" && detected("Upscaler") == "AMD FSR (auto)");
+    c.BindFunc("fsr_on", [](Rml::Variant& v) { v = g.s.upscaler == "fsr"; });
+    // The proxy's DLAA line: NGX gave no DLSS on this graphics card or with this driver.
+    c.BindFunc("dlss_refused", [detected](Rml::Variant& v) {
+        const std::string d = detected("DLAA");
+        v = g.s.upscaler == "dlss" && (d.rfind("off: NVIDIA NGX", 0) == 0 || d.rfind("off: DLSS not available", 0) == 0 ||
+                                       d.rfind("off: DLSS needs a newer", 0) == 0);
     });
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
         v = detected("Game TAA").rfind("off", 0) == 0;

@@ -87,6 +87,7 @@ std::atomic<int> g_upscalerReq{-1};    // 0 DLSS, 1 FSR at the next TAA resolve 
 bool g_haveFsr = false, g_haveDlss = false;  // their DLLs are in x64\qvfr (Install)
 unsigned g_vendor = 0;                 // PCI vendor id of the game's graphics card (InitBackend; 0 = not known yet)
 int g_cfgUpscaler = -1;                // the [dlaa] upscaler applied last (OnFrameStart)
+bool g_startFailed = false;            // g_failed because the upscaler did not start: the other one may (OnFrameStart)
 const char* Upscaler() { return g_fsr ? "FSR" : "DLSS"; }
 // Displays/cockpit from the game's TAA (ini, read live); not with DLSS SR (the game's TAA would run at the render size)
 // and not with [dlaa] display_pass (the displays pass takes these pixels).
@@ -542,29 +543,16 @@ void DropNgxOnly() {
     g_ngxInit = false;
 }
 
-// The device, then the upscaler [dlaa] upscaler asks for; auto takes DLSS on NVIDIA and FSR on other GPUs or where
-// NGX refuses DLSS (a GTX card, an old driver).
+// The device, then the upscaler the panel or the sequence switch asked for, else [dlaa] upscaler's.
 bool InitBackend(ID3D11DeviceContext* c) {
     if (!InitDevice(c)) return false;
-    const int want = Cfg().dlaaUpscaler;
+    const int asked = g_upscalerReq.exchange(-1);
+    g_cfgUpscaler = Cfg().dlaaUpscaler;
     g_vendor = fsr::AdapterVendor(g_dev);
-    g_cfgUpscaler = want;
-    Log("DLAA: upscaler %s, GPU vendor 0x%04X", want == 0 ? "dlss" : want == 1 ? "fsr" : "auto", g_vendor);
-    // The settings app reads the "(auto)" line: the DLSS presets have no effect on this graphics card.
-    auto startFsr = [&] {
-        g_fsr = InitFsr();
-        if (g_fsr) diag::Set("Upscaler", want == 2 ? "AMD FSR (auto)" : "AMD FSR");
-        return g_fsr;
-    };
-    if (want == 1 || (want == 2 && g_vendor != fsr::kVendorNvidia)) return startFsr();
-    if (InitNgx()) {
-        diag::Set("Upscaler", want == 2 ? "NVIDIA DLSS (auto)" : "NVIDIA DLSS");
-        return true;
-    }
-    DropNgxOnly();
-    if (want != 2) return false;
-    Log("DLAA: DLSS is not available; AMD FSR instead ([dlaa] upscaler=auto)");
-    return startFsr();
+    const bool fsrWanted = (asked >= 0 ? asked : g_cfgUpscaler) == 1;
+    Log("DLAA: upscaler %s, GPU vendor 0x%04X", fsrWanted ? "fsr" : "dlss", g_vendor);
+    if (fsrWanted) return g_fsr = InitFsr();
+    return InitNgx();
 }
 
 void ResetAllLocked();
@@ -1661,7 +1649,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             DropNgxLocked();
         }
         if (!g_dev && !InitBackend(c)) {
-            g_failed = true;
+            g_failed = g_startFailed = true;
             g_on = false;
             DropNgxLocked();
             return;
@@ -2387,8 +2375,7 @@ void Install() {
         SetState("off: x64\\qvfr\\amd_fidelityfx_upscaler_dx12.dll missing");
         return;
     }
-    // auto: DLSS's DLL, or FSR's on a GPU that takes FSR.
-    if (!haveDlss && (Cfg().dlaaUpscaler == 0 || (Cfg().dlaaUpscaler == 2 && !haveFsr))) {
+    if (Cfg().dlaaUpscaler == 0 && !haveDlss) {
         diag::Report(diag::Level::Warning, "dlaa-dll",
                      "[dlaa] mode=dlaa needs x64\\qvfr\\nvngx_dlss.dll (NVIDIA DLSS); it is missing, so the game's TAA "
                      "stays.");
@@ -2438,7 +2425,13 @@ void OnFrameStart() {
         // [dlaa] upscaler changed in the ini while the game runs.
         if (g_vendor && g_cfgUpscaler != c.dlaaUpscaler) {
             g_cfgUpscaler = c.dlaaUpscaler;
-            SetUpscalerSwitch(IniUpscaler());
+            SetUpscalerSwitch(c.dlaaUpscaler);
+        }
+        // The upscaler of the start is not available here (DLSS without an RTX card) and another one is chosen now.
+        if (g_startFailed && g_upscalerReq.load() >= 0) {
+            g_startFailed = g_failed = false;
+            g_on = true;
+            Log("DLAA: starting again with %s", g_upscalerReq.load() == 1 ? "FSR" : "DLSS");
         }
         const int req = g_gameTaaReq.exchange(-1);
         if (req >= 0 && (req == 0) != g_active.load()) {
@@ -2519,14 +2512,8 @@ int GetUpscalerSwitch() {
 
 void SetUpscalerSwitch(int fsrOn) { g_upscalerReq = fsrOn ? 1 : 0; }
 
-int IniUpscaler() {
-    const int want = IniCfg().dlaaUpscaler;
-    if (want != 2) return want;
-    if (!g_vendor) return g_fsr ? 1 : 0;  // nothing ran yet
-    return g_vendor != fsr::kVendorNvidia || NgxRefused() ? 1 : 0;
-}
-
 bool UpscalerChoice() {
+    if (g_startFailed) return g_haveFsr;  // DLSS did not start: FSR may
     return g_haveFsr && g_haveDlss && (!g_vendor || g_vendor == fsr::kVendorNvidia) && !NgxRefused();
 }
 
