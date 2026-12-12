@@ -354,7 +354,7 @@ bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
-bool g_mvrFwdTLateCfg = false;  // Cfg().mvrForwardTransparentLate last seen
+bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {

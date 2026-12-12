@@ -1556,6 +1556,7 @@ int RunMvrForward() {
         g_vtFwdRender[0x48 / 8] = (void*)&FwdRenderExecute;
         qvfr::mvrpass::SetForwardRenderVtable((uintptr_t)g_vtFwdRender);
         qvfr::mvrpass::SetForwardTransparent(1);  // mode 2: below
+        qvfr::mvrpass::SetForwardTransparentLate(false);  // on: below
         auto run = [&](int half) {
             g_fwdTHalf = half;
             FakeTask t{g_vtFwdRender};

@@ -305,7 +305,7 @@ struct Config {
     int mvrForwardTransparent = 2;
     // Live: the focus group keeps the queue's objects drawn after the velocity pass (late_queue.h), which outer's MVR part
     // does not draw, and frames with low-resolution objects go through O3 too (mvr_pass.h SetForwardTransparentLate).
-    bool mvrForwardTransparentLate = false;
+    bool mvrForwardTransparentLate = true;
     // O2 step 2 (diagnosis, docs/mvr_optimizations.md): a focus group whose G-buffer and forward come from outer gets
     // an empty draw queue before its CForwardBuildCommandThread (focus loses its transparent objects).
     bool mvrEmptyQueue = false;

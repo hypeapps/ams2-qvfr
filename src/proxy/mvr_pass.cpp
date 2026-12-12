@@ -902,7 +902,7 @@ struct FwdTStats {
     std::vector<Reason> reasons;
 };
 FwdTStats g_ts, g_ttot;
-bool g_fwdTLate = false;        // [debug] mvr_forward_transparent_late (live)
+bool g_fwdTLate = true;         // [debug] mvr_forward_transparent_late (live)
 bool g_fwdTLow[2] = {};         // the eye's CForwardRender with O3 had low-resolution objects (latest)
 // Focus's CForwardRender of an O3 frame: its draws by target (FwdTStats::Late).
 struct FocusForward {
