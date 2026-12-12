@@ -302,13 +302,19 @@ const char* FromOuterWhy(int eye);
 void SetForwardRenderVtable(uintptr_t vt);  // quad: CForwardRender's, by class name
 void SetForwardTransparent(int mode);
 int GetForwardTransparent();
+// [debug] mvr_forward_transparent_late (live): the focus group's queue keeps the objects the game draws after the
+// velocity pass, at full size and into the low-resolution target (quad, late_queue.h): outer's MVR part does not draw
+// them. Frames with low-resolution objects then stay with O3. Off: such a frame goes to the focus group.
+void SetForwardTransparentLate(bool on);
+bool GetForwardTransparentLate();
 // quad, every frame start: why DLSS does not stand in for the game's TAA now (null: it does).
 void SetTransparentDlssWhy(const char* why);
 // Focus group (quad): null when outer's CForwardRender put the eye's transparent objects into focus's clones in this
 // frame, else why not.
 const char* TransparentFromOuterWhy(int eye);
-// quad: the focus group's queue was emptied, or its culling skipped, for O3 (counted in the stats line).
-void TransparentFocus(int eye, bool emptied, bool cullSkipped);
+// quad: the focus group's queue was emptied (`kept`: but for its late objects, `low` of them low-resolution), or its
+// culling skipped, for O3 (counted in the stats line).
+void TransparentFocus(int eye, bool emptied, bool cullSkipped, unsigned kept = 0, unsigned low = 0);
 // clones (CopySubresourceRegion, CopyResource, ResolveSubresource; UINT_MAX: all subresources): a write O3 mode 2 needs
 // to see.
 void NoteCopy(ID3D11DeviceContext* c, ID3D11Resource* dst, UINT subresource);
@@ -438,6 +444,7 @@ struct TestLiveState {
     // focus's clone skipped, a draw or clear of its MVR part wrote depth or stencil.
     unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;
     bool transparentDepthWritten = false;
+    unsigned focusFirst = 0, focusLate = 0, focusHalf = 0;  // focus's CForwardRender after O3: draws by target
 };
 TestLiveState TestLiveGet();
 // mvr_forward_other and mvr_gbuffer_with_forward as the ini would set them.

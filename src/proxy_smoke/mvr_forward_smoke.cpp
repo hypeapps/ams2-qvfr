@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "hooks.h"
+#include "late_queue.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
@@ -582,6 +583,37 @@ void __fastcall GbufExecute(void* task) {
     (*(TaskFn**)task)[0x38 / 8](task);
 }
 void RunTask(FakeTask& t) { (*(TaskFn**)&t)[0x48 / 8](&t); }
+
+// late_queue.h: type 1 and 3 objects, one of type 3 low-resolution, one whose type getter is not a constant. The type 3
+// entries move to the front in their order, the queue comes back as it was; an unreadable object leaves it alone.
+bool LateQueueOk() {
+    namespace lq = qvfr::latequeue;
+    static const uint8_t code[3][6] = {
+        {0xB8, 1, 0, 0, 0, 0xC3}, {0xB8, 3, 0, 0, 0, 0xC3}, {0x48, 0x8B, 0x01, 0xC3, 0xCC, 0xCC}};
+    const void* vt[3][32] = {};
+    for (int i = 0; i < 3; ++i) vt[i][lq::kVtType / 8] = code[i];
+    struct Obj {
+        const void* vt;
+        uint64_t a, flags;
+    };
+    const uint64_t low = 1ull << 35;
+    Obj o[6] = {{vt[0], 0, 0}, {vt[1], 0, low}, {vt[0], 0, low}, {vt[2], 0, 0}, {vt[1], 0, 1}, {vt[0], 0, 0}};
+    std::vector<lq::Entry> q;
+    for (int i = 0; i < 6; ++i) q.push_back({(uint16_t)i, 0, 0, (uint64_t)&o[i], (uint64_t)(100 + i)});
+    const std::vector<lq::Entry> was = q;
+    const auto same = [&] { return memcmp(q.data(), was.data(), q.size() * sizeof(lq::Entry)) == 0; };
+    lq::Cut cut;
+    const uint64_t begin = (uint64_t)q.data();
+    bool ok = lq::CutToLate(begin, 6, cut) && cut.kept == 2 && cut.low == 1 && cut.unknown == 1 && q[0].param == 101 &&
+              q[1].param == 104 && !same();
+    lq::PutBack(begin, cut);
+    ok &= same();
+    q[5].obj = 16;
+    const uint64_t bad = q[5].obj;
+    ok &= !lq::CutToLate(begin, 6, cut) && q[5].obj == bad && q[0].param == 100 && q[1].param == 101;
+    ok &= lq::CutToLate(begin, 0, cut) && cut.kept == 0;
+    return ok;
+}
 
 // O3: outer's CForwardRender as the game's (forward map, docs/mvr_optimizations.md): the 1/2 size target's draws
 // (g_fwdTHalf: 1 the pass's own fill, 2 with low-resolution objects), the transparent objects (zero PS) on the eye's
@@ -1508,7 +1540,7 @@ int RunMvrForward() {
         qvfr::mvrpass::TestLiveState lv;
         std::vector<uint64_t> fc, fd, gc, gd;
     };
-    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w;
+    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w, o3l;
     bool o3LowResSame = false;
     qvfr::mvrpass::TestLiveState o3a{}, o3b{};
     const char* o3Why = "not run";
@@ -1542,7 +1574,7 @@ int RunMvrForward() {
         // live pass left them) and, with objects that write no depth, without the depth's copies back and out: the same
         // targets as mode 1. A clear of focus's color clone in between brings its copy in back; objects that write
         // depth the depth's copies back and out.
-        auto again = [&](int mode, bool clearBetween) {
+        auto again = [&](int mode, bool clearBetween, int half = 1) {
             qvfr::mvrpass::SetForwardTransparent(mode);
             Restore();
             qvfr::mvrpass::OnFrameStart(true);
@@ -1554,11 +1586,30 @@ int RunMvrForward() {
             const float between[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             if (clearBetween) ctx->ClearRenderTargetView(g_s.focus.rtv.Get(), between);
             O3Run r;
-            r.lv = run(1);
+            r.lv = run(half);
             r.fc = Read(g_s.focus.color.Get());
             r.fd = Read(g_s.focus.depth.Get());
             r.gc = Read(g_s.game.color.Get());
             r.gd = Read(g_s.game.depth.Get());
+            if (half > 1) {  // focus L's
+                FakeTask f{g_vtFwdRender};
+                const ComPtr<ID3D11RenderTargetView> outerVel = g_fwdTVel;
+                ComPtr<ID3D11Texture2D> fv = Tex(kFW, kFH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
+                g_fwdTVel.Reset();
+                if (fv) dev->CreateRenderTargetView(fv.Get(), nullptr, &g_fwdTVel);
+                qvfr::mvrpass::TestOriginal([](ID3D11Resource* x) -> ID3D11Resource* {
+                    return x == g_s.focus.color.Get() ? g_s.game.color.Get() : x;
+                });
+                qvfr::mvrpass::SetSizes(kW, kH, kW, kH, kFW, kFH);
+                g_outerSet = &g_s.focus;
+                if (!qvfr::mvrpass::BeforeTask((uint8_t*)&f, 2)) RunTask(f);
+                qvfr::mvrpass::AfterTask((uint8_t*)&f);
+                g_outerSet = nullptr;
+                qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+                qvfr::mvrpass::TestOriginal(nullptr);
+                g_fwdTVel = outerVel;
+                r.lv = qvfr::mvrpass::TestLiveGet();
+            }
             return r;
         };
         D3D11_DEPTH_STENCIL_DESC nw{};
@@ -1572,10 +1623,17 @@ int RunMvrForward() {
         g_fwdTNoWrite.Reset();
         o3m2w = again(2, false);
         o3m1w = again(1, false);
+        // mvr_forward_transparent_late: a frame with low-resolution objects stays with O3 (without it: above), and the
+        // draws of focus's CForwardRender are counted by target.
+        qvfr::mvrpass::SetForwardTransparentLate(true);
+        o3l = again(2, false, 2);
+        qvfr::mvrpass::SetForwardTransparentLate(false);
         qvfr::mvrpass::SetForwardTransparent(2);
         qvfr::mvrpass::SetForwardRenderVtable(0);
         g_fwdTVel.Reset();
     }
+    const bool o3LateOk = o3l.lv.transparentOk == 1 && o3l.lv.focusFirst == 1 && o3l.lv.focusLate == 1 &&
+                          o3l.lv.focusHalf == 2 && LateQueueOk();
     // Mode 3 (default): focus's velocity pass (an R16G16 target with the depth clone) gets the conservative copy.
     ComPtr<ID3D11Texture2D> velTex = Tex(kFW, kFH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> velRtv;
@@ -2606,7 +2664,7 @@ int RunMvrForward() {
     qvfr::mvrpass::TestStateCheck(trkChecks, trkMis);
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
-    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3cOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
+    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3cOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
                     ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
@@ -2730,6 +2788,11 @@ int RunMvrForward() {
            o3Same(o3m1, o3m2) ? "yes" : "NO", o3m2c.lv.transparentKept, o3ClearPx, o3m2w.lv.transparentKept,
            o3m2w.lv.transparentBackSkips, o3m2w.lv.transparentOutSkips, o3Same(o3m1w, o3m2w) ? "yes" : "NO",
            o3KeepOk ? "OK" : "WRONG");
+    printf("  O3 late objects: a frame with low-resolution objects into focus's clones %u of %u; focus's own "
+           "CForwardRender draws: first segment %u, forward color after it %u, low-resolution target %u; the queue cut to "
+           "type 3 and put back %s (%s)\n",
+           o3l.lv.transparentOk, o3l.lv.transparentPasses, o3l.lv.focusFirst, o3l.lv.focusLate, o3l.lv.focusHalf,
+           LateQueueOk() ? "yes" : "NO", o3LateOk ? "OK" : "WRONG");
     printf("  O3 in the corner layout: mode 1 into focus's targets %u of %u, focus's color: %d px of the transparent "
            "objects (%d changed), depth %d px off the live pass's, outer's color zeros %d; mode 2: copy-ins skipped %u, "
            "same as mode 1: %s; without depth writes: back / out skipped %u / %u, same as mode 1: %s; with DLSS SR's "

@@ -27,6 +27,7 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "late_queue.h"
 #include "live_cfg.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
@@ -353,6 +354,7 @@ bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
+bool g_mvrFwdTLateCfg = false;  // Cfg().mvrForwardTransparentLate last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -562,8 +564,11 @@ struct EmptiedQueue {
     int group = -1;
     uint32_t count = 0;
     uint64_t begin = 0, cursor = 0;
+    uint32_t kept = 0;  // O3: the late objects left in it, at its front (g_lateCut holds what was there)
 };
 EmptiedQueue g_eq;
+latequeue::Cut g_lateCut;
+bool g_lateFailLogged = false, g_lateUnknownLogged = false;
 bool g_eqLogged = false, g_eqFailLogged = false;
 const char* g_eqWhy = "";  // the latest reason a focus group kept its queue
 bool g_qbOn = false, g_qbCfg = false;  // O2 step 3, [debug] queue_breakdown (live) and as last applied
@@ -642,10 +647,29 @@ void EmptyQueueLocked(int group) {
         }
         return;
     }
-    g_eq = {ctx, group, count, begin, cursor};
-    *(uint32_t*)(ctx + kCtxQueueCount) = 0;
-    *(uint64_t*)(ctx + kCtxQueueCursor) = begin;
-    if (o3) mvrpass::TransparentFocus(eye, true, false);
+    g_lateCut = latequeue::Cut{};
+    if (o3 && count && mvrpass::GetForwardTransparentLate()) {
+        // Outer's view 1 is in focus's clones already, so a full queue would draw its objects twice: on a failure the
+        // queue goes empty and the next frames with low-resolution objects stay with the focus group.
+        if (bytes != count * sizeof(latequeue::Entry) || !latequeue::CutToLate(begin, count, g_lateCut)) {
+            g_lateCut = latequeue::Cut{};
+            mvrpass::SetForwardTransparentLate(false);
+            if (!g_lateFailLogged) {
+                g_lateFailLogged = true;
+                Log("Quad: WARNING: %s draw queue's late objects not readable (frame %llu, %u entries of %llu B); "
+                    "mvr_forward_transparent_late off",
+                    kGroupNames[group], (unsigned long long)g_frameNo, count, (unsigned long long)(bytes / count));
+            }
+        } else if (g_lateCut.unknown && !g_lateUnknownLogged) {
+            g_lateUnknownLogged = true;
+            Log("Quad: WARNING: %s draw queue has %u of %u objects of an unknown type (not kept for focus)",
+                kGroupNames[group], g_lateCut.unknown, count);
+        }
+    }
+    g_eq = {ctx, group, count, begin, cursor, g_lateCut.kept};
+    *(uint32_t*)(ctx + kCtxQueueCount) = g_lateCut.kept;
+    *(uint64_t*)(ctx + kCtxQueueCursor) = begin + g_lateCut.kept * sizeof(latequeue::Entry);
+    if (o3) mvrpass::TransparentFocus(eye, true, false, g_lateCut.kept, g_lateCut.low);
     ++g_st.eqEmptied[eye];
     g_st.eqEntries[eye] += count;
     if (!g_eqLogged) {
@@ -802,10 +826,12 @@ void ForwardBuild(uint8_t* task, int group) {
 void EmptyQueueRestoreLocked(int group) {
     EmptiedQueue& q = g_eq;
     if (!q.ctx || q.group != group) return;
-    uint32_t count = 1;
+    uint32_t count = ~0u;
     uint64_t begin = 0, cursor = 0;
     if (hooks::TryRead(q.ctx + kCtxQueueCount, &count, 4) && hooks::TryRead(q.ctx + kCtxQueueBegin, &begin, 8) &&
-        hooks::TryRead(q.ctx + kCtxQueueCursor, &cursor, 8) && !count && begin == q.begin && cursor == q.begin) {
+        hooks::TryRead(q.ctx + kCtxQueueCursor, &cursor, 8) && count == q.kept && begin == q.begin &&
+        cursor == q.begin + q.kept * sizeof(latequeue::Entry)) {
+        latequeue::PutBack(q.begin, g_lateCut);
         *(uint64_t*)(q.ctx + kCtxQueueCursor) = q.cursor;
         *(uint32_t*)(q.ctx + kCtxQueueCount) = q.count;
     } else {
@@ -1861,6 +1887,11 @@ void HandleToolsLocked() {
         mvrpass::SetForwardTransparent(c.mvrForwardTransparent);
         Log("Quad: MVR focus's transparent objects from outer's CForwardRender %s (ini)",
             c.mvrForwardTransparent == 2 ? "on" : c.mvrForwardTransparent ? "on, always copying" : "off");
+    }
+    if (mvrpass::On() && c.mvrForwardTransparentLate != g_mvrFwdTLateCfg) {
+        g_mvrFwdTLateCfg = c.mvrForwardTransparentLate;
+        mvrpass::SetForwardTransparentLate(c.mvrForwardTransparentLate);
+        Log("Quad: MVR focus keeps its late objects with O3 %s (ini)", c.mvrForwardTransparentLate ? "on" : "off");
     }
     // O3: the game's TAA (not DLSS) reads a mask of the objects the forward pass draws, which view 1 does not draw.
     if (mvrpass::On())
@@ -3252,6 +3283,7 @@ void Install() {
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
             g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
             g_mvrFwdTCfg = Cfg().mvrForwardTransparent;
+            g_mvrFwdTLateCfg = Cfg().mvrForwardTransparentLate;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
         else if (Cfg().mvrGbuffer)
@@ -3628,6 +3660,8 @@ const Switch kSwitches[] = {
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
     {"mvr_forward_transparent", true, 0, 2, [] { return mvrpass::GetForwardTransparent(); },
      [](int v) { mvrpass::SetForwardTransparent(v); }},
+    {"mvr_forward_transparent_late", true, 0, 1, [] { return (int)mvrpass::GetForwardTransparentLate(); },
+     [](int v) { mvrpass::SetForwardTransparentLate(v != 0); }},
     // 1: a task map with PS resources (and CForwardRender's binds, MVR forward map) in the next frame, once.
     {"mvr_map", true, 0, 1, [] { return 0; }, [](int v) {
          if (!v) return;
