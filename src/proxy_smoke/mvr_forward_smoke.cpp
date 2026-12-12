@@ -592,6 +592,7 @@ int g_fwdTHalf = 1;
 ComPtr<ID3D11RenderTargetView> g_fwdTVel;
 ComPtr<ID3D11DepthStencilState> g_fwdTNoWrite;  // set: the transparent objects test depth but write none
 ComPtr<ID3D11DepthStencilState> g_fwdTTail;     // set: the pair's second draw without a depth test
+const Set* g_fwdTLate = nullptr;  // set: a low-resolution object after the resolve, into this set's 1/2 size target
 void __fastcall FwdRenderExecute(void* task) {
     ID3D11DeviceContext* c = g_s.ctx;
     const Set& s = g_outerSet ? *g_outerSet : g_s.game;
@@ -631,6 +632,12 @@ void __fastcall FwdRenderExecute(void* task) {
     c->Draw(kQuads * 6, 0);
     ID3D11ShaderResourceView* none[8] = {};
     c->PSSetShaderResources(0, 8, none);
+    if (g_fwdTLate) {
+        ID3D11RenderTargetView* lrtv = g_fwdTLate->halfRtv.Get();
+        c->OMSetRenderTargets(1, &lrtv, g_fwdTLate->halfDsv.Get());
+        c->PSSetShader(g_s.zero.Get(), nullptr, 0);
+        c->Draw(6, 0);
+    }
     c->OMSetRenderTargets(0, nullptr, nullptr);
     (*(TaskFn**)task)[0x38 / 8](task);
 }
@@ -2226,7 +2233,9 @@ int RunMvrForward() {
         qvfr::mvrpass::TestLiveState lv;
         std::vector<uint64_t> liveC, oc, od, fc, fd;
     };
-    O3Corner o3c[5];  // mode 1, mode 2, mode 2 and mode 1 without depth writes, mode 2 without them with SR
+    // mode 1, mode 2, mode 2 and mode 1 without depth writes, mode 2 without them with SR; the last one again with a
+    // low-resolution object after the resolve, at half of outer's view size (the scene phase is over): focus draws its own
+    O3Corner o3c[6];
     if (cornerMade) {
         ComPtr<ID3D11Texture2D> vt = Tex(kOW, kOH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
         if (vt) dev->CreateRenderTargetView(vt.Get(), nullptr, &g_fwdTVel);
@@ -2303,6 +2312,9 @@ int RunMvrForward() {
         o3c[2] = run(2, false, false);
         o3c[3] = run(1, false, false);
         o3c[4] = run(2, false, true);
+        g_fwdTLate = &g_s.focus;
+        o3c[5] = run(2, false, true);
+        g_fwdTLate = nullptr;
         g_fwdTNoWrite.Reset();
         g_fwdTTail.Reset();
         qvfr::mvrpass::SetForwardTransparent(2);
@@ -2480,13 +2492,15 @@ int RunMvrForward() {
     }
     for (uint64_t v : cm1.oc) o3cOuterZeros += v == 0;
     for (size_t i = 0; i < cm1.fd.size() && i < cfD.size(); ++i) o3cDepthOff += cm1.fd[i] != cfD[i];
+    const bool o3cLateOk = o3c[5].lv.transparentPasses == 1 && o3c[5].lv.transparentOk == 0 && !o3c[5].fc.empty() &&
+                           o3c[5].fc == o3c[5].liveC;
     const bool o3cOk = cornerMade && cm1.lv.transparentPasses == 1 && cm1.lv.transparentOk == 1 &&
                        cm1.lv.transparentKept == 0 && o3cZeros > 0 && o3cZeros == o3cChanged && o3cOuterZeros == 0 &&
                        o3cDepthOff == 0 && cm2.lv.transparentOk == 1 && cm2.lv.transparentKept >= 3 &&
                        o3cSame(cm1, cm2) && cm2n.lv.transparentOk == 1 && cm2n.lv.transparentBackSkips == 1 &&
                        cm2n.lv.transparentOutSkips == 1 && !cm2n.lv.transparentDepthWritten && o3cSame(cm1n, cm2n) &&
                        csr.lv.transparentOk == 1 && csr.lv.transparentKept == cm2n.lv.transparentKept &&
-                       o3cSame(cm2n, csr);
+                       o3cSame(cm2n, csr) && o3cLateOk;
     const int velPx = (int)(kFW * kFH);
     const bool velSkipOk = g_fill.calls == 1 && g_fill.eye == 0 && g_fill.depth == g_s.focus.gt2.Get() &&
                            g_fill.target == velTex.Get() && lv.velFilled == 1 && lv.velSkippedDraws == 2 &&
@@ -2719,10 +2733,12 @@ int RunMvrForward() {
     printf("  O3 in the corner layout: mode 1 into focus's targets %u of %u, focus's color: %d px of the transparent "
            "objects (%d changed), depth %d px off the live pass's, outer's color zeros %d; mode 2: copy-ins skipped %u, "
            "same as mode 1: %s; without depth writes: back / out skipped %u / %u, same as mode 1: %s; with DLSS SR's "
-           "scene sizes: into focus's targets %u, skipped %u, same: %s (%s)\n",
+           "scene sizes: into focus's targets %u, skipped %u, same: %s; a low-resolution object after the resolve: into "
+           "focus's targets %u, focus's color %s (%s)\n",
            cm1.lv.transparentOk, cm1.lv.transparentPasses, o3cZeros, o3cChanged, o3cDepthOff, o3cOuterZeros,
            cm2.lv.transparentKept, o3cSame(cm1, cm2) ? "yes" : "NO", cm2n.lv.transparentBackSkips,
            cm2n.lv.transparentOutSkips, o3cSame(cm1n, cm2n) ? "yes" : "NO", csr.lv.transparentOk,
-           csr.lv.transparentKept, o3cSame(cm2n, csr) ? "yes" : "NO", o3cOk ? "OK" : "WRONG");
+           csr.lv.transparentKept, o3cSame(cm2n, csr) ? "yes" : "NO", o3c[5].lv.transparentOk,
+           o3c[5].fc == o3c[5].liveC ? "unchanged" : "CHANGED", o3cOk ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }

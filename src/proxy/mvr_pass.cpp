@@ -3339,7 +3339,8 @@ bool FwdPairBound(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11Depth
 }
 
 // O3: a color at half the size of the eye's forward color, with a depth (CForwardRender's low-resolution transparent
-// objects).
+// objects, from the draw queue). The game draws them after its TAA resolve: with DLSS SR the scene phase is over there
+// and the target is half of outer's view size, or of the game's when it has no clone.
 bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     if (e < 0 || e > 1 || !dsv || !rtv || !n || !rtv[0] || !g_fwdPair[e][0]) return false;
     ComPtr<ID3D11Resource> r;
@@ -3348,7 +3349,8 @@ bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSt
     const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok), full = DescOf(g_fwdPair[e][0], &okFull);
     if (!ok || !okFull) return false;
     const auto halfOf = [](UINT half, UINT whole) { return 2 * half + 1 >= whole && 2 * half <= whole + 1; };
-    return halfOf(d.Width, full.Width) && halfOf(d.Height, full.Height);
+    const auto half = [&](UINT w, UINT h) { return w && h && halfOf(d.Width, w) && halfOf(d.Height, h); };
+    return half(full.Width, full.Height) || (SrScene() && (half(g_sz.ow, g_sz.oh) || half(g_sz.gw, g_sz.gh)));
 }
 
 // O3 keep (FwdKeep): the slices of an array a view reaches (bit 0: slice 0, bit 1: slice 1).
