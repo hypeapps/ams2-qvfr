@@ -132,6 +132,9 @@ def gen_header(text: str) -> str:
         "",
         "// Requires openvr.h 0.9.12 to be included first, and the declaration:",
         "//   void qvfr::TraceCall(int iface, int method);",
+        "// Every call into the runtime is a frame profile scope (frame_prof.h).",
+        "",
+        "#include \"../frame_prof.h\"",
         "",
         "namespace qvfr { void TraceCall(int iface, int method); }",
         "",
@@ -160,7 +163,7 @@ def gen_header(text: str) -> str:
             c = " const" if const else ""
             ret_kw = "" if ret == "void" else "return "
             lines.append(f"    {ret} {name}({sig}){c} override {{ qvfr::TraceCall({idx}, {mi}); "
-                         f"{ret_kw}real_->{name}({args}); }}")
+                         f"qvfr::frameprof::VrScope fp_({idx}, {mi}); {ret_kw}real_->{name}({args}); }}")
         lines.append("")
         lines.append("protected:")
         lines.append(f"    {cls}* real_;")

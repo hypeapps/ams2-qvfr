@@ -156,6 +156,7 @@ add_library(qvfr_proxy SHARED
   generated/thunks.asm
   wrappers.cpp
   frame.cpp
+  frame_prof.cpp
   experiment.cpp
   focus_geometry.cpp
   focus_cull.cpp

@@ -3,6 +3,9 @@
 
 // Requires openvr.h 0.9.12 to be included first, and the declaration:
 //   void qvfr::TraceCall(int iface, int method);
+// Every call into the runtime is a frame profile scope (frame_prof.h).
+
+#include "../frame_prof.h"
 
 namespace qvfr { void TraceCall(int iface, int method); }
 
@@ -62,48 +65,48 @@ public:
     explicit SystemWrapBase(IVRSystem* real) : real_(real) {}
     IVRSystem* Real() const { return real_; }
 
-    void GetRecommendedRenderTargetSize(uint32_t * pnWidth, uint32_t * pnHeight) override { qvfr::TraceCall(0, 0); real_->GetRecommendedRenderTargetSize(pnWidth, pnHeight); }
-    HmdMatrix44_t GetProjectionMatrix(EVREye eEye, float fNearZ, float fFarZ, EGraphicsAPIConvention eProjType) override { qvfr::TraceCall(0, 1); return real_->GetProjectionMatrix(eEye, fNearZ, fFarZ, eProjType); }
-    void GetProjectionRaw(EVREye eEye, float * pfLeft, float * pfRight, float * pfTop, float * pfBottom) override { qvfr::TraceCall(0, 2); real_->GetProjectionRaw(eEye, pfLeft, pfRight, pfTop, pfBottom); }
-    DistortionCoordinates_t ComputeDistortion(EVREye eEye, float fU, float fV) override { qvfr::TraceCall(0, 3); return real_->ComputeDistortion(eEye, fU, fV); }
-    HmdMatrix34_t GetEyeToHeadTransform(EVREye eEye) override { qvfr::TraceCall(0, 4); return real_->GetEyeToHeadTransform(eEye); }
-    bool GetTimeSinceLastVsync(float * pfSecondsSinceLastVsync, uint64_t * pulFrameCounter) override { qvfr::TraceCall(0, 5); return real_->GetTimeSinceLastVsync(pfSecondsSinceLastVsync, pulFrameCounter); }
-    int32_t GetD3D9AdapterIndex() override { qvfr::TraceCall(0, 6); return real_->GetD3D9AdapterIndex(); }
-    void GetDXGIOutputInfo(int32_t * pnAdapterIndex) override { qvfr::TraceCall(0, 7); real_->GetDXGIOutputInfo(pnAdapterIndex); }
-    bool IsDisplayOnDesktop() override { qvfr::TraceCall(0, 8); return real_->IsDisplayOnDesktop(); }
-    bool SetDisplayVisibility(bool bIsVisibleOnDesktop) override { qvfr::TraceCall(0, 9); return real_->SetDisplayVisibility(bIsVisibleOnDesktop); }
-    void GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin eOrigin, float fPredictedSecondsToPhotonsFromNow, TrackedDevicePose_t * pTrackedDevicePoseArray, uint32_t unTrackedDevicePoseArrayCount) override { qvfr::TraceCall(0, 10); real_->GetDeviceToAbsoluteTrackingPose(eOrigin, fPredictedSecondsToPhotonsFromNow, pTrackedDevicePoseArray, unTrackedDevicePoseArrayCount); }
-    void ResetSeatedZeroPose() override { qvfr::TraceCall(0, 11); real_->ResetSeatedZeroPose(); }
-    HmdMatrix34_t GetSeatedZeroPoseToStandingAbsoluteTrackingPose() override { qvfr::TraceCall(0, 12); return real_->GetSeatedZeroPoseToStandingAbsoluteTrackingPose(); }
-    HmdMatrix34_t GetRawZeroPoseToStandingAbsoluteTrackingPose() override { qvfr::TraceCall(0, 13); return real_->GetRawZeroPoseToStandingAbsoluteTrackingPose(); }
-    uint32_t GetSortedTrackedDeviceIndicesOfClass(ETrackedDeviceClass eTrackedDeviceClass, vr::TrackedDeviceIndex_t * punTrackedDeviceIndexArray, uint32_t unTrackedDeviceIndexArrayCount, vr::TrackedDeviceIndex_t unRelativeToTrackedDeviceIndex) override { qvfr::TraceCall(0, 14); return real_->GetSortedTrackedDeviceIndicesOfClass(eTrackedDeviceClass, punTrackedDeviceIndexArray, unTrackedDeviceIndexArrayCount, unRelativeToTrackedDeviceIndex); }
-    EDeviceActivityLevel GetTrackedDeviceActivityLevel(vr::TrackedDeviceIndex_t unDeviceId) override { qvfr::TraceCall(0, 15); return real_->GetTrackedDeviceActivityLevel(unDeviceId); }
-    void ApplyTransform(TrackedDevicePose_t * pOutputPose, const TrackedDevicePose_t * pTrackedDevicePose, const HmdMatrix34_t * pTransform) override { qvfr::TraceCall(0, 16); real_->ApplyTransform(pOutputPose, pTrackedDevicePose, pTransform); }
-    ETrackedDeviceClass GetTrackedDeviceClass(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 17); return real_->GetTrackedDeviceClass(unDeviceIndex); }
-    bool IsTrackedDeviceConnected(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 18); return real_->IsTrackedDeviceConnected(unDeviceIndex); }
-    bool GetBoolTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 19); return real_->GetBoolTrackedDeviceProperty(unDeviceIndex, prop, pError); }
-    float GetFloatTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 20); return real_->GetFloatTrackedDeviceProperty(unDeviceIndex, prop, pError); }
-    int32_t GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 21); return real_->GetInt32TrackedDeviceProperty(unDeviceIndex, prop, pError); }
-    uint64_t GetUint64TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 22); return real_->GetUint64TrackedDeviceProperty(unDeviceIndex, prop, pError); }
-    HmdMatrix34_t GetMatrix34TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 23); return real_->GetMatrix34TrackedDeviceProperty(unDeviceIndex, prop, pError); }
-    uint32_t GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, char * pchValue, uint32_t unBufferSize, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 24); return real_->GetStringTrackedDeviceProperty(unDeviceIndex, prop, pchValue, unBufferSize, pError); }
-    const char * GetPropErrorNameFromEnum(ETrackedPropertyError error) override { qvfr::TraceCall(0, 25); return real_->GetPropErrorNameFromEnum(error); }
-    bool PollNextEvent(VREvent_t * pEvent) override { qvfr::TraceCall(0, 26); return real_->PollNextEvent(pEvent); }
-    bool PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, vr::VREvent_t * pEvent, vr::TrackedDevicePose_t * pTrackedDevicePose) override { qvfr::TraceCall(0, 27); return real_->PollNextEventWithPose(eOrigin, pEvent, pTrackedDevicePose); }
-    const char * GetEventTypeNameFromEnum(EVREventType eType) override { qvfr::TraceCall(0, 28); return real_->GetEventTypeNameFromEnum(eType); }
-    HiddenAreaMesh_t GetHiddenAreaMesh(EVREye eEye) override { qvfr::TraceCall(0, 29); return real_->GetHiddenAreaMesh(eEye); }
-    bool GetControllerState(vr::TrackedDeviceIndex_t unControllerDeviceIndex, vr::VRControllerState_t * pControllerState) override { qvfr::TraceCall(0, 30); return real_->GetControllerState(unControllerDeviceIndex, pControllerState); }
-    bool GetControllerStateWithPose(ETrackingUniverseOrigin eOrigin, vr::TrackedDeviceIndex_t unControllerDeviceIndex, vr::VRControllerState_t * pControllerState, TrackedDevicePose_t * pTrackedDevicePose) override { qvfr::TraceCall(0, 31); return real_->GetControllerStateWithPose(eOrigin, unControllerDeviceIndex, pControllerState, pTrackedDevicePose); }
-    void TriggerHapticPulse(vr::TrackedDeviceIndex_t unControllerDeviceIndex, uint32_t unAxisId, unsigned short usDurationMicroSec) override { qvfr::TraceCall(0, 32); real_->TriggerHapticPulse(unControllerDeviceIndex, unAxisId, usDurationMicroSec); }
-    const char * GetButtonIdNameFromEnum(EVRButtonId eButtonId) override { qvfr::TraceCall(0, 33); return real_->GetButtonIdNameFromEnum(eButtonId); }
-    const char * GetControllerAxisTypeNameFromEnum(EVRControllerAxisType eAxisType) override { qvfr::TraceCall(0, 34); return real_->GetControllerAxisTypeNameFromEnum(eAxisType); }
-    bool CaptureInputFocus() override { qvfr::TraceCall(0, 35); return real_->CaptureInputFocus(); }
-    void ReleaseInputFocus() override { qvfr::TraceCall(0, 36); real_->ReleaseInputFocus(); }
-    bool IsInputFocusCapturedByAnotherProcess() override { qvfr::TraceCall(0, 37); return real_->IsInputFocusCapturedByAnotherProcess(); }
-    uint32_t DriverDebugRequest(vr::TrackedDeviceIndex_t unDeviceIndex, const char * pchRequest, char * pchResponseBuffer, uint32_t unResponseBufferSize) override { qvfr::TraceCall(0, 38); return real_->DriverDebugRequest(unDeviceIndex, pchRequest, pchResponseBuffer, unResponseBufferSize); }
-    vr::EVRFirmwareError PerformFirmwareUpdate(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 39); return real_->PerformFirmwareUpdate(unDeviceIndex); }
-    void AcknowledgeQuit_Exiting() override { qvfr::TraceCall(0, 40); real_->AcknowledgeQuit_Exiting(); }
-    void AcknowledgeQuit_UserPrompt() override { qvfr::TraceCall(0, 41); real_->AcknowledgeQuit_UserPrompt(); }
+    void GetRecommendedRenderTargetSize(uint32_t * pnWidth, uint32_t * pnHeight) override { qvfr::TraceCall(0, 0); qvfr::frameprof::VrScope fp_(0, 0); real_->GetRecommendedRenderTargetSize(pnWidth, pnHeight); }
+    HmdMatrix44_t GetProjectionMatrix(EVREye eEye, float fNearZ, float fFarZ, EGraphicsAPIConvention eProjType) override { qvfr::TraceCall(0, 1); qvfr::frameprof::VrScope fp_(0, 1); return real_->GetProjectionMatrix(eEye, fNearZ, fFarZ, eProjType); }
+    void GetProjectionRaw(EVREye eEye, float * pfLeft, float * pfRight, float * pfTop, float * pfBottom) override { qvfr::TraceCall(0, 2); qvfr::frameprof::VrScope fp_(0, 2); real_->GetProjectionRaw(eEye, pfLeft, pfRight, pfTop, pfBottom); }
+    DistortionCoordinates_t ComputeDistortion(EVREye eEye, float fU, float fV) override { qvfr::TraceCall(0, 3); qvfr::frameprof::VrScope fp_(0, 3); return real_->ComputeDistortion(eEye, fU, fV); }
+    HmdMatrix34_t GetEyeToHeadTransform(EVREye eEye) override { qvfr::TraceCall(0, 4); qvfr::frameprof::VrScope fp_(0, 4); return real_->GetEyeToHeadTransform(eEye); }
+    bool GetTimeSinceLastVsync(float * pfSecondsSinceLastVsync, uint64_t * pulFrameCounter) override { qvfr::TraceCall(0, 5); qvfr::frameprof::VrScope fp_(0, 5); return real_->GetTimeSinceLastVsync(pfSecondsSinceLastVsync, pulFrameCounter); }
+    int32_t GetD3D9AdapterIndex() override { qvfr::TraceCall(0, 6); qvfr::frameprof::VrScope fp_(0, 6); return real_->GetD3D9AdapterIndex(); }
+    void GetDXGIOutputInfo(int32_t * pnAdapterIndex) override { qvfr::TraceCall(0, 7); qvfr::frameprof::VrScope fp_(0, 7); real_->GetDXGIOutputInfo(pnAdapterIndex); }
+    bool IsDisplayOnDesktop() override { qvfr::TraceCall(0, 8); qvfr::frameprof::VrScope fp_(0, 8); return real_->IsDisplayOnDesktop(); }
+    bool SetDisplayVisibility(bool bIsVisibleOnDesktop) override { qvfr::TraceCall(0, 9); qvfr::frameprof::VrScope fp_(0, 9); return real_->SetDisplayVisibility(bIsVisibleOnDesktop); }
+    void GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin eOrigin, float fPredictedSecondsToPhotonsFromNow, TrackedDevicePose_t * pTrackedDevicePoseArray, uint32_t unTrackedDevicePoseArrayCount) override { qvfr::TraceCall(0, 10); qvfr::frameprof::VrScope fp_(0, 10); real_->GetDeviceToAbsoluteTrackingPose(eOrigin, fPredictedSecondsToPhotonsFromNow, pTrackedDevicePoseArray, unTrackedDevicePoseArrayCount); }
+    void ResetSeatedZeroPose() override { qvfr::TraceCall(0, 11); qvfr::frameprof::VrScope fp_(0, 11); real_->ResetSeatedZeroPose(); }
+    HmdMatrix34_t GetSeatedZeroPoseToStandingAbsoluteTrackingPose() override { qvfr::TraceCall(0, 12); qvfr::frameprof::VrScope fp_(0, 12); return real_->GetSeatedZeroPoseToStandingAbsoluteTrackingPose(); }
+    HmdMatrix34_t GetRawZeroPoseToStandingAbsoluteTrackingPose() override { qvfr::TraceCall(0, 13); qvfr::frameprof::VrScope fp_(0, 13); return real_->GetRawZeroPoseToStandingAbsoluteTrackingPose(); }
+    uint32_t GetSortedTrackedDeviceIndicesOfClass(ETrackedDeviceClass eTrackedDeviceClass, vr::TrackedDeviceIndex_t * punTrackedDeviceIndexArray, uint32_t unTrackedDeviceIndexArrayCount, vr::TrackedDeviceIndex_t unRelativeToTrackedDeviceIndex) override { qvfr::TraceCall(0, 14); qvfr::frameprof::VrScope fp_(0, 14); return real_->GetSortedTrackedDeviceIndicesOfClass(eTrackedDeviceClass, punTrackedDeviceIndexArray, unTrackedDeviceIndexArrayCount, unRelativeToTrackedDeviceIndex); }
+    EDeviceActivityLevel GetTrackedDeviceActivityLevel(vr::TrackedDeviceIndex_t unDeviceId) override { qvfr::TraceCall(0, 15); qvfr::frameprof::VrScope fp_(0, 15); return real_->GetTrackedDeviceActivityLevel(unDeviceId); }
+    void ApplyTransform(TrackedDevicePose_t * pOutputPose, const TrackedDevicePose_t * pTrackedDevicePose, const HmdMatrix34_t * pTransform) override { qvfr::TraceCall(0, 16); qvfr::frameprof::VrScope fp_(0, 16); real_->ApplyTransform(pOutputPose, pTrackedDevicePose, pTransform); }
+    ETrackedDeviceClass GetTrackedDeviceClass(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 17); qvfr::frameprof::VrScope fp_(0, 17); return real_->GetTrackedDeviceClass(unDeviceIndex); }
+    bool IsTrackedDeviceConnected(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 18); qvfr::frameprof::VrScope fp_(0, 18); return real_->IsTrackedDeviceConnected(unDeviceIndex); }
+    bool GetBoolTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 19); qvfr::frameprof::VrScope fp_(0, 19); return real_->GetBoolTrackedDeviceProperty(unDeviceIndex, prop, pError); }
+    float GetFloatTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 20); qvfr::frameprof::VrScope fp_(0, 20); return real_->GetFloatTrackedDeviceProperty(unDeviceIndex, prop, pError); }
+    int32_t GetInt32TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 21); qvfr::frameprof::VrScope fp_(0, 21); return real_->GetInt32TrackedDeviceProperty(unDeviceIndex, prop, pError); }
+    uint64_t GetUint64TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 22); qvfr::frameprof::VrScope fp_(0, 22); return real_->GetUint64TrackedDeviceProperty(unDeviceIndex, prop, pError); }
+    HmdMatrix34_t GetMatrix34TrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 23); qvfr::frameprof::VrScope fp_(0, 23); return real_->GetMatrix34TrackedDeviceProperty(unDeviceIndex, prop, pError); }
+    uint32_t GetStringTrackedDeviceProperty(vr::TrackedDeviceIndex_t unDeviceIndex, ETrackedDeviceProperty prop, char * pchValue, uint32_t unBufferSize, ETrackedPropertyError * pError) override { qvfr::TraceCall(0, 24); qvfr::frameprof::VrScope fp_(0, 24); return real_->GetStringTrackedDeviceProperty(unDeviceIndex, prop, pchValue, unBufferSize, pError); }
+    const char * GetPropErrorNameFromEnum(ETrackedPropertyError error) override { qvfr::TraceCall(0, 25); qvfr::frameprof::VrScope fp_(0, 25); return real_->GetPropErrorNameFromEnum(error); }
+    bool PollNextEvent(VREvent_t * pEvent) override { qvfr::TraceCall(0, 26); qvfr::frameprof::VrScope fp_(0, 26); return real_->PollNextEvent(pEvent); }
+    bool PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, vr::VREvent_t * pEvent, vr::TrackedDevicePose_t * pTrackedDevicePose) override { qvfr::TraceCall(0, 27); qvfr::frameprof::VrScope fp_(0, 27); return real_->PollNextEventWithPose(eOrigin, pEvent, pTrackedDevicePose); }
+    const char * GetEventTypeNameFromEnum(EVREventType eType) override { qvfr::TraceCall(0, 28); qvfr::frameprof::VrScope fp_(0, 28); return real_->GetEventTypeNameFromEnum(eType); }
+    HiddenAreaMesh_t GetHiddenAreaMesh(EVREye eEye) override { qvfr::TraceCall(0, 29); qvfr::frameprof::VrScope fp_(0, 29); return real_->GetHiddenAreaMesh(eEye); }
+    bool GetControllerState(vr::TrackedDeviceIndex_t unControllerDeviceIndex, vr::VRControllerState_t * pControllerState) override { qvfr::TraceCall(0, 30); qvfr::frameprof::VrScope fp_(0, 30); return real_->GetControllerState(unControllerDeviceIndex, pControllerState); }
+    bool GetControllerStateWithPose(ETrackingUniverseOrigin eOrigin, vr::TrackedDeviceIndex_t unControllerDeviceIndex, vr::VRControllerState_t * pControllerState, TrackedDevicePose_t * pTrackedDevicePose) override { qvfr::TraceCall(0, 31); qvfr::frameprof::VrScope fp_(0, 31); return real_->GetControllerStateWithPose(eOrigin, unControllerDeviceIndex, pControllerState, pTrackedDevicePose); }
+    void TriggerHapticPulse(vr::TrackedDeviceIndex_t unControllerDeviceIndex, uint32_t unAxisId, unsigned short usDurationMicroSec) override { qvfr::TraceCall(0, 32); qvfr::frameprof::VrScope fp_(0, 32); real_->TriggerHapticPulse(unControllerDeviceIndex, unAxisId, usDurationMicroSec); }
+    const char * GetButtonIdNameFromEnum(EVRButtonId eButtonId) override { qvfr::TraceCall(0, 33); qvfr::frameprof::VrScope fp_(0, 33); return real_->GetButtonIdNameFromEnum(eButtonId); }
+    const char * GetControllerAxisTypeNameFromEnum(EVRControllerAxisType eAxisType) override { qvfr::TraceCall(0, 34); qvfr::frameprof::VrScope fp_(0, 34); return real_->GetControllerAxisTypeNameFromEnum(eAxisType); }
+    bool CaptureInputFocus() override { qvfr::TraceCall(0, 35); qvfr::frameprof::VrScope fp_(0, 35); return real_->CaptureInputFocus(); }
+    void ReleaseInputFocus() override { qvfr::TraceCall(0, 36); qvfr::frameprof::VrScope fp_(0, 36); real_->ReleaseInputFocus(); }
+    bool IsInputFocusCapturedByAnotherProcess() override { qvfr::TraceCall(0, 37); qvfr::frameprof::VrScope fp_(0, 37); return real_->IsInputFocusCapturedByAnotherProcess(); }
+    uint32_t DriverDebugRequest(vr::TrackedDeviceIndex_t unDeviceIndex, const char * pchRequest, char * pchResponseBuffer, uint32_t unResponseBufferSize) override { qvfr::TraceCall(0, 38); qvfr::frameprof::VrScope fp_(0, 38); return real_->DriverDebugRequest(unDeviceIndex, pchRequest, pchResponseBuffer, unResponseBufferSize); }
+    vr::EVRFirmwareError PerformFirmwareUpdate(vr::TrackedDeviceIndex_t unDeviceIndex) override { qvfr::TraceCall(0, 39); qvfr::frameprof::VrScope fp_(0, 39); return real_->PerformFirmwareUpdate(unDeviceIndex); }
+    void AcknowledgeQuit_Exiting() override { qvfr::TraceCall(0, 40); qvfr::frameprof::VrScope fp_(0, 40); real_->AcknowledgeQuit_Exiting(); }
+    void AcknowledgeQuit_UserPrompt() override { qvfr::TraceCall(0, 41); qvfr::frameprof::VrScope fp_(0, 41); real_->AcknowledgeQuit_UserPrompt(); }
 
 protected:
     IVRSystem* real_;
@@ -144,30 +147,30 @@ public:
     explicit CompositorWrapBase(IVRCompositor* real) : real_(real) {}
     IVRCompositor* Real() const { return real_; }
 
-    void SetTrackingSpace(ETrackingUniverseOrigin eOrigin) override { qvfr::TraceCall(1, 0); real_->SetTrackingSpace(eOrigin); }
-    ETrackingUniverseOrigin GetTrackingSpace() override { qvfr::TraceCall(1, 1); return real_->GetTrackingSpace(); }
-    EVRCompositorError WaitGetPoses(TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount) override { qvfr::TraceCall(1, 2); return real_->WaitGetPoses(pRenderPoseArray, unRenderPoseArrayCount, pGamePoseArray, unGamePoseArrayCount); }
-    EVRCompositorError GetLastPoses(TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount) override { qvfr::TraceCall(1, 3); return real_->GetLastPoses(pRenderPoseArray, unRenderPoseArrayCount, pGamePoseArray, unGamePoseArrayCount); }
-    EVRCompositorError Submit(EVREye eEye, const Texture_t * pTexture, const VRTextureBounds_t* pBounds, EVRSubmitFlags nSubmitFlags) override { qvfr::TraceCall(1, 4); return real_->Submit(eEye, pTexture, pBounds, nSubmitFlags); }
-    void ClearLastSubmittedFrame() override { qvfr::TraceCall(1, 5); real_->ClearLastSubmittedFrame(); }
-    void PostPresentHandoff() override { qvfr::TraceCall(1, 6); real_->PostPresentHandoff(); }
-    bool GetFrameTiming(Compositor_FrameTiming * pTiming, uint32_t unFramesAgo) override { qvfr::TraceCall(1, 7); return real_->GetFrameTiming(pTiming, unFramesAgo); }
-    float GetFrameTimeRemaining() override { qvfr::TraceCall(1, 8); return real_->GetFrameTimeRemaining(); }
-    void FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground) override { qvfr::TraceCall(1, 9); real_->FadeToColor(fSeconds, fRed, fGreen, fBlue, fAlpha, bBackground); }
-    void FadeGrid(float fSeconds, bool bFadeIn) override { qvfr::TraceCall(1, 10); real_->FadeGrid(fSeconds, bFadeIn); }
-    EVRCompositorError SetSkyboxOverride(const Texture_t * pTextures, uint32_t unTextureCount) override { qvfr::TraceCall(1, 11); return real_->SetSkyboxOverride(pTextures, unTextureCount); }
-    void ClearSkyboxOverride() override { qvfr::TraceCall(1, 12); real_->ClearSkyboxOverride(); }
-    void CompositorBringToFront() override { qvfr::TraceCall(1, 13); real_->CompositorBringToFront(); }
-    void CompositorGoToBack() override { qvfr::TraceCall(1, 14); real_->CompositorGoToBack(); }
-    void CompositorQuit() override { qvfr::TraceCall(1, 15); real_->CompositorQuit(); }
-    bool IsFullscreen() override { qvfr::TraceCall(1, 16); return real_->IsFullscreen(); }
-    uint32_t GetCurrentSceneFocusProcess() override { qvfr::TraceCall(1, 17); return real_->GetCurrentSceneFocusProcess(); }
-    uint32_t GetLastFrameRenderer() override { qvfr::TraceCall(1, 18); return real_->GetLastFrameRenderer(); }
-    bool CanRenderScene() override { qvfr::TraceCall(1, 19); return real_->CanRenderScene(); }
-    void ShowMirrorWindow() override { qvfr::TraceCall(1, 20); real_->ShowMirrorWindow(); }
-    void HideMirrorWindow() override { qvfr::TraceCall(1, 21); real_->HideMirrorWindow(); }
-    bool IsMirrorWindowVisible() override { qvfr::TraceCall(1, 22); return real_->IsMirrorWindowVisible(); }
-    void CompositorDumpImages() override { qvfr::TraceCall(1, 23); real_->CompositorDumpImages(); }
+    void SetTrackingSpace(ETrackingUniverseOrigin eOrigin) override { qvfr::TraceCall(1, 0); qvfr::frameprof::VrScope fp_(1, 0); real_->SetTrackingSpace(eOrigin); }
+    ETrackingUniverseOrigin GetTrackingSpace() override { qvfr::TraceCall(1, 1); qvfr::frameprof::VrScope fp_(1, 1); return real_->GetTrackingSpace(); }
+    EVRCompositorError WaitGetPoses(TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount) override { qvfr::TraceCall(1, 2); qvfr::frameprof::VrScope fp_(1, 2); return real_->WaitGetPoses(pRenderPoseArray, unRenderPoseArrayCount, pGamePoseArray, unGamePoseArrayCount); }
+    EVRCompositorError GetLastPoses(TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount) override { qvfr::TraceCall(1, 3); qvfr::frameprof::VrScope fp_(1, 3); return real_->GetLastPoses(pRenderPoseArray, unRenderPoseArrayCount, pGamePoseArray, unGamePoseArrayCount); }
+    EVRCompositorError Submit(EVREye eEye, const Texture_t * pTexture, const VRTextureBounds_t* pBounds, EVRSubmitFlags nSubmitFlags) override { qvfr::TraceCall(1, 4); qvfr::frameprof::VrScope fp_(1, 4); return real_->Submit(eEye, pTexture, pBounds, nSubmitFlags); }
+    void ClearLastSubmittedFrame() override { qvfr::TraceCall(1, 5); qvfr::frameprof::VrScope fp_(1, 5); real_->ClearLastSubmittedFrame(); }
+    void PostPresentHandoff() override { qvfr::TraceCall(1, 6); qvfr::frameprof::VrScope fp_(1, 6); real_->PostPresentHandoff(); }
+    bool GetFrameTiming(Compositor_FrameTiming * pTiming, uint32_t unFramesAgo) override { qvfr::TraceCall(1, 7); qvfr::frameprof::VrScope fp_(1, 7); return real_->GetFrameTiming(pTiming, unFramesAgo); }
+    float GetFrameTimeRemaining() override { qvfr::TraceCall(1, 8); qvfr::frameprof::VrScope fp_(1, 8); return real_->GetFrameTimeRemaining(); }
+    void FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground) override { qvfr::TraceCall(1, 9); qvfr::frameprof::VrScope fp_(1, 9); real_->FadeToColor(fSeconds, fRed, fGreen, fBlue, fAlpha, bBackground); }
+    void FadeGrid(float fSeconds, bool bFadeIn) override { qvfr::TraceCall(1, 10); qvfr::frameprof::VrScope fp_(1, 10); real_->FadeGrid(fSeconds, bFadeIn); }
+    EVRCompositorError SetSkyboxOverride(const Texture_t * pTextures, uint32_t unTextureCount) override { qvfr::TraceCall(1, 11); qvfr::frameprof::VrScope fp_(1, 11); return real_->SetSkyboxOverride(pTextures, unTextureCount); }
+    void ClearSkyboxOverride() override { qvfr::TraceCall(1, 12); qvfr::frameprof::VrScope fp_(1, 12); real_->ClearSkyboxOverride(); }
+    void CompositorBringToFront() override { qvfr::TraceCall(1, 13); qvfr::frameprof::VrScope fp_(1, 13); real_->CompositorBringToFront(); }
+    void CompositorGoToBack() override { qvfr::TraceCall(1, 14); qvfr::frameprof::VrScope fp_(1, 14); real_->CompositorGoToBack(); }
+    void CompositorQuit() override { qvfr::TraceCall(1, 15); qvfr::frameprof::VrScope fp_(1, 15); real_->CompositorQuit(); }
+    bool IsFullscreen() override { qvfr::TraceCall(1, 16); qvfr::frameprof::VrScope fp_(1, 16); return real_->IsFullscreen(); }
+    uint32_t GetCurrentSceneFocusProcess() override { qvfr::TraceCall(1, 17); qvfr::frameprof::VrScope fp_(1, 17); return real_->GetCurrentSceneFocusProcess(); }
+    uint32_t GetLastFrameRenderer() override { qvfr::TraceCall(1, 18); qvfr::frameprof::VrScope fp_(1, 18); return real_->GetLastFrameRenderer(); }
+    bool CanRenderScene() override { qvfr::TraceCall(1, 19); qvfr::frameprof::VrScope fp_(1, 19); return real_->CanRenderScene(); }
+    void ShowMirrorWindow() override { qvfr::TraceCall(1, 20); qvfr::frameprof::VrScope fp_(1, 20); real_->ShowMirrorWindow(); }
+    void HideMirrorWindow() override { qvfr::TraceCall(1, 21); qvfr::frameprof::VrScope fp_(1, 21); real_->HideMirrorWindow(); }
+    bool IsMirrorWindowVisible() override { qvfr::TraceCall(1, 22); qvfr::frameprof::VrScope fp_(1, 22); return real_->IsMirrorWindowVisible(); }
+    void CompositorDumpImages() override { qvfr::TraceCall(1, 23); qvfr::frameprof::VrScope fp_(1, 23); real_->CompositorDumpImages(); }
 
 protected:
     IVRCompositor* real_;
@@ -241,63 +244,63 @@ public:
     explicit OverlayWrapBase(IVROverlay* real) : real_(real) {}
     IVROverlay* Real() const { return real_; }
 
-    EVROverlayError FindOverlay(const char * pchOverlayKey, VROverlayHandle_t * pOverlayHandle) override { qvfr::TraceCall(2, 0); return real_->FindOverlay(pchOverlayKey, pOverlayHandle); }
-    EVROverlayError CreateOverlay(const char * pchOverlayKey, const char * pchOverlayFriendlyName, VROverlayHandle_t * pOverlayHandle) override { qvfr::TraceCall(2, 1); return real_->CreateOverlay(pchOverlayKey, pchOverlayFriendlyName, pOverlayHandle); }
-    EVROverlayError DestroyOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 2); return real_->DestroyOverlay(ulOverlayHandle); }
-    EVROverlayError SetHighQualityOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 3); return real_->SetHighQualityOverlay(ulOverlayHandle); }
-    vr::VROverlayHandle_t GetHighQualityOverlay() override { qvfr::TraceCall(2, 4); return real_->GetHighQualityOverlay(); }
-    uint32_t GetOverlayKey(VROverlayHandle_t ulOverlayHandle, char * pchValue, uint32_t unBufferSize, EVROverlayError * pError) override { qvfr::TraceCall(2, 5); return real_->GetOverlayKey(ulOverlayHandle, pchValue, unBufferSize, pError); }
-    uint32_t GetOverlayName(VROverlayHandle_t ulOverlayHandle, char * pchValue, uint32_t unBufferSize, EVROverlayError * pError) override { qvfr::TraceCall(2, 6); return real_->GetOverlayName(ulOverlayHandle, pchValue, unBufferSize, pError); }
-    EVROverlayError GetOverlayImageData(VROverlayHandle_t ulOverlayHandle, void * pvBuffer, uint32_t unBufferSize, uint32_t * punWidth, uint32_t * punHeight) override { qvfr::TraceCall(2, 7); return real_->GetOverlayImageData(ulOverlayHandle, pvBuffer, unBufferSize, punWidth, punHeight); }
-    const char * GetOverlayErrorNameFromEnum(EVROverlayError error) override { qvfr::TraceCall(2, 8); return real_->GetOverlayErrorNameFromEnum(error); }
-    EVROverlayError SetOverlayFlag(VROverlayHandle_t ulOverlayHandle, VROverlayFlags eOverlayFlag, bool bEnabled) override { qvfr::TraceCall(2, 9); return real_->SetOverlayFlag(ulOverlayHandle, eOverlayFlag, bEnabled); }
-    EVROverlayError GetOverlayFlag(VROverlayHandle_t ulOverlayHandle, VROverlayFlags eOverlayFlag, bool * pbEnabled) override { qvfr::TraceCall(2, 10); return real_->GetOverlayFlag(ulOverlayHandle, eOverlayFlag, pbEnabled); }
-    EVROverlayError SetOverlayColor(VROverlayHandle_t ulOverlayHandle, float fRed, float fGreen, float fBlue) override { qvfr::TraceCall(2, 11); return real_->SetOverlayColor(ulOverlayHandle, fRed, fGreen, fBlue); }
-    EVROverlayError GetOverlayColor(VROverlayHandle_t ulOverlayHandle, float * pfRed, float * pfGreen, float * pfBlue) override { qvfr::TraceCall(2, 12); return real_->GetOverlayColor(ulOverlayHandle, pfRed, pfGreen, pfBlue); }
-    EVROverlayError SetOverlayAlpha(VROverlayHandle_t ulOverlayHandle, float fAlpha) override { qvfr::TraceCall(2, 13); return real_->SetOverlayAlpha(ulOverlayHandle, fAlpha); }
-    EVROverlayError GetOverlayAlpha(VROverlayHandle_t ulOverlayHandle, float * pfAlpha) override { qvfr::TraceCall(2, 14); return real_->GetOverlayAlpha(ulOverlayHandle, pfAlpha); }
-    EVROverlayError SetOverlayWidthInMeters(VROverlayHandle_t ulOverlayHandle, float fWidthInMeters) override { qvfr::TraceCall(2, 15); return real_->SetOverlayWidthInMeters(ulOverlayHandle, fWidthInMeters); }
-    EVROverlayError GetOverlayWidthInMeters(VROverlayHandle_t ulOverlayHandle, float * pfWidthInMeters) override { qvfr::TraceCall(2, 16); return real_->GetOverlayWidthInMeters(ulOverlayHandle, pfWidthInMeters); }
-    EVROverlayError SetOverlayAutoCurveDistanceRangeInMeters(VROverlayHandle_t ulOverlayHandle, float fMinDistanceInMeters, float fMaxDistanceInMeters) override { qvfr::TraceCall(2, 17); return real_->SetOverlayAutoCurveDistanceRangeInMeters(ulOverlayHandle, fMinDistanceInMeters, fMaxDistanceInMeters); }
-    EVROverlayError GetOverlayAutoCurveDistanceRangeInMeters(VROverlayHandle_t ulOverlayHandle, float * pfMinDistanceInMeters, float * pfMaxDistanceInMeters) override { qvfr::TraceCall(2, 18); return real_->GetOverlayAutoCurveDistanceRangeInMeters(ulOverlayHandle, pfMinDistanceInMeters, pfMaxDistanceInMeters); }
-    EVROverlayError SetOverlayTextureColorSpace(VROverlayHandle_t ulOverlayHandle, EColorSpace eTextureColorSpace) override { qvfr::TraceCall(2, 19); return real_->SetOverlayTextureColorSpace(ulOverlayHandle, eTextureColorSpace); }
-    EVROverlayError GetOverlayTextureColorSpace(VROverlayHandle_t ulOverlayHandle, EColorSpace * peTextureColorSpace) override { qvfr::TraceCall(2, 20); return real_->GetOverlayTextureColorSpace(ulOverlayHandle, peTextureColorSpace); }
-    EVROverlayError SetOverlayTextureBounds(VROverlayHandle_t ulOverlayHandle, const VRTextureBounds_t * pOverlayTextureBounds) override { qvfr::TraceCall(2, 21); return real_->SetOverlayTextureBounds(ulOverlayHandle, pOverlayTextureBounds); }
-    EVROverlayError GetOverlayTextureBounds(VROverlayHandle_t ulOverlayHandle, VRTextureBounds_t * pOverlayTextureBounds) override { qvfr::TraceCall(2, 22); return real_->GetOverlayTextureBounds(ulOverlayHandle, pOverlayTextureBounds); }
-    EVROverlayError GetOverlayTransformType(VROverlayHandle_t ulOverlayHandle, VROverlayTransformType * peTransformType) override { qvfr::TraceCall(2, 23); return real_->GetOverlayTransformType(ulOverlayHandle, peTransformType); }
-    EVROverlayError SetOverlayTransformAbsolute(VROverlayHandle_t ulOverlayHandle, ETrackingUniverseOrigin eTrackingOrigin, const HmdMatrix34_t * pmatTrackingOriginToOverlayTransform) override { qvfr::TraceCall(2, 24); return real_->SetOverlayTransformAbsolute(ulOverlayHandle, eTrackingOrigin, pmatTrackingOriginToOverlayTransform); }
-    EVROverlayError GetOverlayTransformAbsolute(VROverlayHandle_t ulOverlayHandle, ETrackingUniverseOrigin * peTrackingOrigin, HmdMatrix34_t * pmatTrackingOriginToOverlayTransform) override { qvfr::TraceCall(2, 25); return real_->GetOverlayTransformAbsolute(ulOverlayHandle, peTrackingOrigin, pmatTrackingOriginToOverlayTransform); }
-    EVROverlayError SetOverlayTransformTrackedDeviceRelative(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unTrackedDevice, const HmdMatrix34_t * pmatTrackedDeviceToOverlayTransform) override { qvfr::TraceCall(2, 26); return real_->SetOverlayTransformTrackedDeviceRelative(ulOverlayHandle, unTrackedDevice, pmatTrackedDeviceToOverlayTransform); }
-    EVROverlayError GetOverlayTransformTrackedDeviceRelative(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t * punTrackedDevice, HmdMatrix34_t * pmatTrackedDeviceToOverlayTransform) override { qvfr::TraceCall(2, 27); return real_->GetOverlayTransformTrackedDeviceRelative(ulOverlayHandle, punTrackedDevice, pmatTrackedDeviceToOverlayTransform); }
-    EVROverlayError ShowOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 28); return real_->ShowOverlay(ulOverlayHandle); }
-    EVROverlayError HideOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 29); return real_->HideOverlay(ulOverlayHandle); }
-    bool IsOverlayVisible(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 30); return real_->IsOverlayVisible(ulOverlayHandle); }
-    bool PollNextOverlayEvent(VROverlayHandle_t ulOverlayHandle, VREvent_t * pEvent) override { qvfr::TraceCall(2, 31); return real_->PollNextOverlayEvent(ulOverlayHandle, pEvent); }
-    EVROverlayError GetOverlayInputMethod(VROverlayHandle_t ulOverlayHandle, VROverlayInputMethod * peInputMethod) override { qvfr::TraceCall(2, 32); return real_->GetOverlayInputMethod(ulOverlayHandle, peInputMethod); }
-    EVROverlayError SetOverlayInputMethod(VROverlayHandle_t ulOverlayHandle, VROverlayInputMethod eInputMethod) override { qvfr::TraceCall(2, 33); return real_->SetOverlayInputMethod(ulOverlayHandle, eInputMethod); }
-    EVROverlayError GetOverlayMouseScale(VROverlayHandle_t ulOverlayHandle, HmdVector2_t * pvecMouseScale) override { qvfr::TraceCall(2, 34); return real_->GetOverlayMouseScale(ulOverlayHandle, pvecMouseScale); }
-    EVROverlayError SetOverlayMouseScale(VROverlayHandle_t ulOverlayHandle, const HmdVector2_t * pvecMouseScale) override { qvfr::TraceCall(2, 35); return real_->SetOverlayMouseScale(ulOverlayHandle, pvecMouseScale); }
-    bool ComputeOverlayIntersection(VROverlayHandle_t ulOverlayHandle, const VROverlayIntersectionParams_t * pParams, VROverlayIntersectionResults_t * pResults) override { qvfr::TraceCall(2, 36); return real_->ComputeOverlayIntersection(ulOverlayHandle, pParams, pResults); }
-    bool HandleControllerOverlayInteractionAsMouse(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unControllerDeviceIndex) override { qvfr::TraceCall(2, 37); return real_->HandleControllerOverlayInteractionAsMouse(ulOverlayHandle, unControllerDeviceIndex); }
-    bool IsHoverTargetOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 38); return real_->IsHoverTargetOverlay(ulOverlayHandle); }
-    vr::VROverlayHandle_t GetGamepadFocusOverlay() override { qvfr::TraceCall(2, 39); return real_->GetGamepadFocusOverlay(); }
-    EVROverlayError SetGamepadFocusOverlay(VROverlayHandle_t ulNewFocusOverlay) override { qvfr::TraceCall(2, 40); return real_->SetGamepadFocusOverlay(ulNewFocusOverlay); }
-    EVROverlayError SetOverlayNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom, VROverlayHandle_t ulTo) override { qvfr::TraceCall(2, 41); return real_->SetOverlayNeighbor(eDirection, ulFrom, ulTo); }
-    EVROverlayError MoveGamepadFocusToNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom) override { qvfr::TraceCall(2, 42); return real_->MoveGamepadFocusToNeighbor(eDirection, ulFrom); }
-    EVROverlayError SetOverlayTexture(VROverlayHandle_t ulOverlayHandle, const Texture_t * pTexture) override { qvfr::TraceCall(2, 43); return real_->SetOverlayTexture(ulOverlayHandle, pTexture); }
-    EVROverlayError ClearOverlayTexture(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 44); return real_->ClearOverlayTexture(ulOverlayHandle); }
-    EVROverlayError SetOverlayRaw(VROverlayHandle_t ulOverlayHandle, void * pvBuffer, uint32_t unWidth, uint32_t unHeight, uint32_t unDepth) override { qvfr::TraceCall(2, 45); return real_->SetOverlayRaw(ulOverlayHandle, pvBuffer, unWidth, unHeight, unDepth); }
-    EVROverlayError SetOverlayFromFile(VROverlayHandle_t ulOverlayHandle, const char * pchFilePath) override { qvfr::TraceCall(2, 46); return real_->SetOverlayFromFile(ulOverlayHandle, pchFilePath); }
-    EVROverlayError CreateDashboardOverlay(const char * pchOverlayKey, const char * pchOverlayFriendlyName, VROverlayHandle_t * pMainHandle, VROverlayHandle_t * pThumbnailHandle) override { qvfr::TraceCall(2, 47); return real_->CreateDashboardOverlay(pchOverlayKey, pchOverlayFriendlyName, pMainHandle, pThumbnailHandle); }
-    bool IsDashboardVisible() override { qvfr::TraceCall(2, 48); return real_->IsDashboardVisible(); }
-    bool IsActiveDashboardOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 49); return real_->IsActiveDashboardOverlay(ulOverlayHandle); }
-    EVROverlayError SetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t unProcessId) override { qvfr::TraceCall(2, 50); return real_->SetDashboardOverlaySceneProcess(ulOverlayHandle, unProcessId); }
-    EVROverlayError GetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t * punProcessId) override { qvfr::TraceCall(2, 51); return real_->GetDashboardOverlaySceneProcess(ulOverlayHandle, punProcessId); }
-    void ShowDashboard(const char * pchOverlayToShow) override { qvfr::TraceCall(2, 52); real_->ShowDashboard(pchOverlayToShow); }
-    EVROverlayError ShowKeyboard(EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode, const char * pchDescription, uint32_t unCharMax, const char * pchExistingText, bool bUseMinimalMode, uint64_t uUserValue) override { qvfr::TraceCall(2, 53); return real_->ShowKeyboard(eInputMode, eLineInputMode, pchDescription, unCharMax, pchExistingText, bUseMinimalMode, uUserValue); }
-    EVROverlayError ShowKeyboardForOverlay(VROverlayHandle_t ulOverlayHandle, EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode, const char * pchDescription, uint32_t unCharMax, const char * pchExistingText, bool bUseMinimalMode, uint64_t uUserValue) override { qvfr::TraceCall(2, 54); return real_->ShowKeyboardForOverlay(ulOverlayHandle, eInputMode, eLineInputMode, pchDescription, unCharMax, pchExistingText, bUseMinimalMode, uUserValue); }
-    uint32_t GetKeyboardText(char * pchText, uint32_t cchText) override { qvfr::TraceCall(2, 55); return real_->GetKeyboardText(pchText, cchText); }
-    void HideKeyboard() override { qvfr::TraceCall(2, 56); real_->HideKeyboard(); }
+    EVROverlayError FindOverlay(const char * pchOverlayKey, VROverlayHandle_t * pOverlayHandle) override { qvfr::TraceCall(2, 0); qvfr::frameprof::VrScope fp_(2, 0); return real_->FindOverlay(pchOverlayKey, pOverlayHandle); }
+    EVROverlayError CreateOverlay(const char * pchOverlayKey, const char * pchOverlayFriendlyName, VROverlayHandle_t * pOverlayHandle) override { qvfr::TraceCall(2, 1); qvfr::frameprof::VrScope fp_(2, 1); return real_->CreateOverlay(pchOverlayKey, pchOverlayFriendlyName, pOverlayHandle); }
+    EVROverlayError DestroyOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 2); qvfr::frameprof::VrScope fp_(2, 2); return real_->DestroyOverlay(ulOverlayHandle); }
+    EVROverlayError SetHighQualityOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 3); qvfr::frameprof::VrScope fp_(2, 3); return real_->SetHighQualityOverlay(ulOverlayHandle); }
+    vr::VROverlayHandle_t GetHighQualityOverlay() override { qvfr::TraceCall(2, 4); qvfr::frameprof::VrScope fp_(2, 4); return real_->GetHighQualityOverlay(); }
+    uint32_t GetOverlayKey(VROverlayHandle_t ulOverlayHandle, char * pchValue, uint32_t unBufferSize, EVROverlayError * pError) override { qvfr::TraceCall(2, 5); qvfr::frameprof::VrScope fp_(2, 5); return real_->GetOverlayKey(ulOverlayHandle, pchValue, unBufferSize, pError); }
+    uint32_t GetOverlayName(VROverlayHandle_t ulOverlayHandle, char * pchValue, uint32_t unBufferSize, EVROverlayError * pError) override { qvfr::TraceCall(2, 6); qvfr::frameprof::VrScope fp_(2, 6); return real_->GetOverlayName(ulOverlayHandle, pchValue, unBufferSize, pError); }
+    EVROverlayError GetOverlayImageData(VROverlayHandle_t ulOverlayHandle, void * pvBuffer, uint32_t unBufferSize, uint32_t * punWidth, uint32_t * punHeight) override { qvfr::TraceCall(2, 7); qvfr::frameprof::VrScope fp_(2, 7); return real_->GetOverlayImageData(ulOverlayHandle, pvBuffer, unBufferSize, punWidth, punHeight); }
+    const char * GetOverlayErrorNameFromEnum(EVROverlayError error) override { qvfr::TraceCall(2, 8); qvfr::frameprof::VrScope fp_(2, 8); return real_->GetOverlayErrorNameFromEnum(error); }
+    EVROverlayError SetOverlayFlag(VROverlayHandle_t ulOverlayHandle, VROverlayFlags eOverlayFlag, bool bEnabled) override { qvfr::TraceCall(2, 9); qvfr::frameprof::VrScope fp_(2, 9); return real_->SetOverlayFlag(ulOverlayHandle, eOverlayFlag, bEnabled); }
+    EVROverlayError GetOverlayFlag(VROverlayHandle_t ulOverlayHandle, VROverlayFlags eOverlayFlag, bool * pbEnabled) override { qvfr::TraceCall(2, 10); qvfr::frameprof::VrScope fp_(2, 10); return real_->GetOverlayFlag(ulOverlayHandle, eOverlayFlag, pbEnabled); }
+    EVROverlayError SetOverlayColor(VROverlayHandle_t ulOverlayHandle, float fRed, float fGreen, float fBlue) override { qvfr::TraceCall(2, 11); qvfr::frameprof::VrScope fp_(2, 11); return real_->SetOverlayColor(ulOverlayHandle, fRed, fGreen, fBlue); }
+    EVROverlayError GetOverlayColor(VROverlayHandle_t ulOverlayHandle, float * pfRed, float * pfGreen, float * pfBlue) override { qvfr::TraceCall(2, 12); qvfr::frameprof::VrScope fp_(2, 12); return real_->GetOverlayColor(ulOverlayHandle, pfRed, pfGreen, pfBlue); }
+    EVROverlayError SetOverlayAlpha(VROverlayHandle_t ulOverlayHandle, float fAlpha) override { qvfr::TraceCall(2, 13); qvfr::frameprof::VrScope fp_(2, 13); return real_->SetOverlayAlpha(ulOverlayHandle, fAlpha); }
+    EVROverlayError GetOverlayAlpha(VROverlayHandle_t ulOverlayHandle, float * pfAlpha) override { qvfr::TraceCall(2, 14); qvfr::frameprof::VrScope fp_(2, 14); return real_->GetOverlayAlpha(ulOverlayHandle, pfAlpha); }
+    EVROverlayError SetOverlayWidthInMeters(VROverlayHandle_t ulOverlayHandle, float fWidthInMeters) override { qvfr::TraceCall(2, 15); qvfr::frameprof::VrScope fp_(2, 15); return real_->SetOverlayWidthInMeters(ulOverlayHandle, fWidthInMeters); }
+    EVROverlayError GetOverlayWidthInMeters(VROverlayHandle_t ulOverlayHandle, float * pfWidthInMeters) override { qvfr::TraceCall(2, 16); qvfr::frameprof::VrScope fp_(2, 16); return real_->GetOverlayWidthInMeters(ulOverlayHandle, pfWidthInMeters); }
+    EVROverlayError SetOverlayAutoCurveDistanceRangeInMeters(VROverlayHandle_t ulOverlayHandle, float fMinDistanceInMeters, float fMaxDistanceInMeters) override { qvfr::TraceCall(2, 17); qvfr::frameprof::VrScope fp_(2, 17); return real_->SetOverlayAutoCurveDistanceRangeInMeters(ulOverlayHandle, fMinDistanceInMeters, fMaxDistanceInMeters); }
+    EVROverlayError GetOverlayAutoCurveDistanceRangeInMeters(VROverlayHandle_t ulOverlayHandle, float * pfMinDistanceInMeters, float * pfMaxDistanceInMeters) override { qvfr::TraceCall(2, 18); qvfr::frameprof::VrScope fp_(2, 18); return real_->GetOverlayAutoCurveDistanceRangeInMeters(ulOverlayHandle, pfMinDistanceInMeters, pfMaxDistanceInMeters); }
+    EVROverlayError SetOverlayTextureColorSpace(VROverlayHandle_t ulOverlayHandle, EColorSpace eTextureColorSpace) override { qvfr::TraceCall(2, 19); qvfr::frameprof::VrScope fp_(2, 19); return real_->SetOverlayTextureColorSpace(ulOverlayHandle, eTextureColorSpace); }
+    EVROverlayError GetOverlayTextureColorSpace(VROverlayHandle_t ulOverlayHandle, EColorSpace * peTextureColorSpace) override { qvfr::TraceCall(2, 20); qvfr::frameprof::VrScope fp_(2, 20); return real_->GetOverlayTextureColorSpace(ulOverlayHandle, peTextureColorSpace); }
+    EVROverlayError SetOverlayTextureBounds(VROverlayHandle_t ulOverlayHandle, const VRTextureBounds_t * pOverlayTextureBounds) override { qvfr::TraceCall(2, 21); qvfr::frameprof::VrScope fp_(2, 21); return real_->SetOverlayTextureBounds(ulOverlayHandle, pOverlayTextureBounds); }
+    EVROverlayError GetOverlayTextureBounds(VROverlayHandle_t ulOverlayHandle, VRTextureBounds_t * pOverlayTextureBounds) override { qvfr::TraceCall(2, 22); qvfr::frameprof::VrScope fp_(2, 22); return real_->GetOverlayTextureBounds(ulOverlayHandle, pOverlayTextureBounds); }
+    EVROverlayError GetOverlayTransformType(VROverlayHandle_t ulOverlayHandle, VROverlayTransformType * peTransformType) override { qvfr::TraceCall(2, 23); qvfr::frameprof::VrScope fp_(2, 23); return real_->GetOverlayTransformType(ulOverlayHandle, peTransformType); }
+    EVROverlayError SetOverlayTransformAbsolute(VROverlayHandle_t ulOverlayHandle, ETrackingUniverseOrigin eTrackingOrigin, const HmdMatrix34_t * pmatTrackingOriginToOverlayTransform) override { qvfr::TraceCall(2, 24); qvfr::frameprof::VrScope fp_(2, 24); return real_->SetOverlayTransformAbsolute(ulOverlayHandle, eTrackingOrigin, pmatTrackingOriginToOverlayTransform); }
+    EVROverlayError GetOverlayTransformAbsolute(VROverlayHandle_t ulOverlayHandle, ETrackingUniverseOrigin * peTrackingOrigin, HmdMatrix34_t * pmatTrackingOriginToOverlayTransform) override { qvfr::TraceCall(2, 25); qvfr::frameprof::VrScope fp_(2, 25); return real_->GetOverlayTransformAbsolute(ulOverlayHandle, peTrackingOrigin, pmatTrackingOriginToOverlayTransform); }
+    EVROverlayError SetOverlayTransformTrackedDeviceRelative(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unTrackedDevice, const HmdMatrix34_t * pmatTrackedDeviceToOverlayTransform) override { qvfr::TraceCall(2, 26); qvfr::frameprof::VrScope fp_(2, 26); return real_->SetOverlayTransformTrackedDeviceRelative(ulOverlayHandle, unTrackedDevice, pmatTrackedDeviceToOverlayTransform); }
+    EVROverlayError GetOverlayTransformTrackedDeviceRelative(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t * punTrackedDevice, HmdMatrix34_t * pmatTrackedDeviceToOverlayTransform) override { qvfr::TraceCall(2, 27); qvfr::frameprof::VrScope fp_(2, 27); return real_->GetOverlayTransformTrackedDeviceRelative(ulOverlayHandle, punTrackedDevice, pmatTrackedDeviceToOverlayTransform); }
+    EVROverlayError ShowOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 28); qvfr::frameprof::VrScope fp_(2, 28); return real_->ShowOverlay(ulOverlayHandle); }
+    EVROverlayError HideOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 29); qvfr::frameprof::VrScope fp_(2, 29); return real_->HideOverlay(ulOverlayHandle); }
+    bool IsOverlayVisible(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 30); qvfr::frameprof::VrScope fp_(2, 30); return real_->IsOverlayVisible(ulOverlayHandle); }
+    bool PollNextOverlayEvent(VROverlayHandle_t ulOverlayHandle, VREvent_t * pEvent) override { qvfr::TraceCall(2, 31); qvfr::frameprof::VrScope fp_(2, 31); return real_->PollNextOverlayEvent(ulOverlayHandle, pEvent); }
+    EVROverlayError GetOverlayInputMethod(VROverlayHandle_t ulOverlayHandle, VROverlayInputMethod * peInputMethod) override { qvfr::TraceCall(2, 32); qvfr::frameprof::VrScope fp_(2, 32); return real_->GetOverlayInputMethod(ulOverlayHandle, peInputMethod); }
+    EVROverlayError SetOverlayInputMethod(VROverlayHandle_t ulOverlayHandle, VROverlayInputMethod eInputMethod) override { qvfr::TraceCall(2, 33); qvfr::frameprof::VrScope fp_(2, 33); return real_->SetOverlayInputMethod(ulOverlayHandle, eInputMethod); }
+    EVROverlayError GetOverlayMouseScale(VROverlayHandle_t ulOverlayHandle, HmdVector2_t * pvecMouseScale) override { qvfr::TraceCall(2, 34); qvfr::frameprof::VrScope fp_(2, 34); return real_->GetOverlayMouseScale(ulOverlayHandle, pvecMouseScale); }
+    EVROverlayError SetOverlayMouseScale(VROverlayHandle_t ulOverlayHandle, const HmdVector2_t * pvecMouseScale) override { qvfr::TraceCall(2, 35); qvfr::frameprof::VrScope fp_(2, 35); return real_->SetOverlayMouseScale(ulOverlayHandle, pvecMouseScale); }
+    bool ComputeOverlayIntersection(VROverlayHandle_t ulOverlayHandle, const VROverlayIntersectionParams_t * pParams, VROverlayIntersectionResults_t * pResults) override { qvfr::TraceCall(2, 36); qvfr::frameprof::VrScope fp_(2, 36); return real_->ComputeOverlayIntersection(ulOverlayHandle, pParams, pResults); }
+    bool HandleControllerOverlayInteractionAsMouse(VROverlayHandle_t ulOverlayHandle, TrackedDeviceIndex_t unControllerDeviceIndex) override { qvfr::TraceCall(2, 37); qvfr::frameprof::VrScope fp_(2, 37); return real_->HandleControllerOverlayInteractionAsMouse(ulOverlayHandle, unControllerDeviceIndex); }
+    bool IsHoverTargetOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 38); qvfr::frameprof::VrScope fp_(2, 38); return real_->IsHoverTargetOverlay(ulOverlayHandle); }
+    vr::VROverlayHandle_t GetGamepadFocusOverlay() override { qvfr::TraceCall(2, 39); qvfr::frameprof::VrScope fp_(2, 39); return real_->GetGamepadFocusOverlay(); }
+    EVROverlayError SetGamepadFocusOverlay(VROverlayHandle_t ulNewFocusOverlay) override { qvfr::TraceCall(2, 40); qvfr::frameprof::VrScope fp_(2, 40); return real_->SetGamepadFocusOverlay(ulNewFocusOverlay); }
+    EVROverlayError SetOverlayNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom, VROverlayHandle_t ulTo) override { qvfr::TraceCall(2, 41); qvfr::frameprof::VrScope fp_(2, 41); return real_->SetOverlayNeighbor(eDirection, ulFrom, ulTo); }
+    EVROverlayError MoveGamepadFocusToNeighbor(EOverlayDirection eDirection, VROverlayHandle_t ulFrom) override { qvfr::TraceCall(2, 42); qvfr::frameprof::VrScope fp_(2, 42); return real_->MoveGamepadFocusToNeighbor(eDirection, ulFrom); }
+    EVROverlayError SetOverlayTexture(VROverlayHandle_t ulOverlayHandle, const Texture_t * pTexture) override { qvfr::TraceCall(2, 43); qvfr::frameprof::VrScope fp_(2, 43); return real_->SetOverlayTexture(ulOverlayHandle, pTexture); }
+    EVROverlayError ClearOverlayTexture(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 44); qvfr::frameprof::VrScope fp_(2, 44); return real_->ClearOverlayTexture(ulOverlayHandle); }
+    EVROverlayError SetOverlayRaw(VROverlayHandle_t ulOverlayHandle, void * pvBuffer, uint32_t unWidth, uint32_t unHeight, uint32_t unDepth) override { qvfr::TraceCall(2, 45); qvfr::frameprof::VrScope fp_(2, 45); return real_->SetOverlayRaw(ulOverlayHandle, pvBuffer, unWidth, unHeight, unDepth); }
+    EVROverlayError SetOverlayFromFile(VROverlayHandle_t ulOverlayHandle, const char * pchFilePath) override { qvfr::TraceCall(2, 46); qvfr::frameprof::VrScope fp_(2, 46); return real_->SetOverlayFromFile(ulOverlayHandle, pchFilePath); }
+    EVROverlayError CreateDashboardOverlay(const char * pchOverlayKey, const char * pchOverlayFriendlyName, VROverlayHandle_t * pMainHandle, VROverlayHandle_t * pThumbnailHandle) override { qvfr::TraceCall(2, 47); qvfr::frameprof::VrScope fp_(2, 47); return real_->CreateDashboardOverlay(pchOverlayKey, pchOverlayFriendlyName, pMainHandle, pThumbnailHandle); }
+    bool IsDashboardVisible() override { qvfr::TraceCall(2, 48); qvfr::frameprof::VrScope fp_(2, 48); return real_->IsDashboardVisible(); }
+    bool IsActiveDashboardOverlay(VROverlayHandle_t ulOverlayHandle) override { qvfr::TraceCall(2, 49); qvfr::frameprof::VrScope fp_(2, 49); return real_->IsActiveDashboardOverlay(ulOverlayHandle); }
+    EVROverlayError SetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t unProcessId) override { qvfr::TraceCall(2, 50); qvfr::frameprof::VrScope fp_(2, 50); return real_->SetDashboardOverlaySceneProcess(ulOverlayHandle, unProcessId); }
+    EVROverlayError GetDashboardOverlaySceneProcess(VROverlayHandle_t ulOverlayHandle, uint32_t * punProcessId) override { qvfr::TraceCall(2, 51); qvfr::frameprof::VrScope fp_(2, 51); return real_->GetDashboardOverlaySceneProcess(ulOverlayHandle, punProcessId); }
+    void ShowDashboard(const char * pchOverlayToShow) override { qvfr::TraceCall(2, 52); qvfr::frameprof::VrScope fp_(2, 52); real_->ShowDashboard(pchOverlayToShow); }
+    EVROverlayError ShowKeyboard(EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode, const char * pchDescription, uint32_t unCharMax, const char * pchExistingText, bool bUseMinimalMode, uint64_t uUserValue) override { qvfr::TraceCall(2, 53); qvfr::frameprof::VrScope fp_(2, 53); return real_->ShowKeyboard(eInputMode, eLineInputMode, pchDescription, unCharMax, pchExistingText, bUseMinimalMode, uUserValue); }
+    EVROverlayError ShowKeyboardForOverlay(VROverlayHandle_t ulOverlayHandle, EGamepadTextInputMode eInputMode, EGamepadTextInputLineMode eLineInputMode, const char * pchDescription, uint32_t unCharMax, const char * pchExistingText, bool bUseMinimalMode, uint64_t uUserValue) override { qvfr::TraceCall(2, 54); qvfr::frameprof::VrScope fp_(2, 54); return real_->ShowKeyboardForOverlay(ulOverlayHandle, eInputMode, eLineInputMode, pchDescription, unCharMax, pchExistingText, bUseMinimalMode, uUserValue); }
+    uint32_t GetKeyboardText(char * pchText, uint32_t cchText) override { qvfr::TraceCall(2, 55); qvfr::frameprof::VrScope fp_(2, 55); return real_->GetKeyboardText(pchText, cchText); }
+    void HideKeyboard() override { qvfr::TraceCall(2, 56); qvfr::frameprof::VrScope fp_(2, 56); real_->HideKeyboard(); }
 
 protected:
     IVROverlay* real_;
