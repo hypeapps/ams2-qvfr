@@ -101,20 +101,6 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
 
-## AMD FSR
-
-On graphics cards without NVIDIA DLSS, the mod can replace the game's TAA with AMD FSR. It uses the same switch and the
-same modes as DLSS, and the same image data from the game. AMD's files come with the mod in `x64\qvfr\`.
-
-- **Experimental.** Tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. If you try it, please [send us your log](#issue-reporting).
-- **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
-  settings app, turn on **DLSS or FSR**, set **Upscaler** to **AMD FSR** and restart the game. The modes work as
-  described above.
-- **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
-  `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
-- **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
-  on the **Rendering** tab in the headset.
-
 ## NVIDIA DLSS5
 
 DLSS5 is NVIDIA's neural rendering model. It reworks the light and materials of the finished image, in the focus and
@@ -134,6 +120,20 @@ it pauses, and it comes back with DLSS.
   the frame rate, the CPU and GPU frame time, and the cost of DLSS5.
 - **Cost.** DLSS5 takes about 4 ms of GPU time per frame on an RTX 5090, with the outer view at half resolution, which
   is the default.
+
+## AMD FSR
+
+On graphics cards without NVIDIA DLSS, the mod can replace the game's TAA with AMD FSR. It uses the same switch and the
+same modes as DLSS, and the same image data from the game.
+
+- **Experimental.** Tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. If you try it, please [send us your log](#issue-reporting).
+- **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
+  settings app, turn on **DLSS or FSR**, set **Upscaler** to **AMD FSR** and restart the game. The modes work as
+  described above.
+- **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
+  `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
+- **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
+  on the **Rendering** tab in the headset.  
 
 ## Settings in the headset overlay
 
