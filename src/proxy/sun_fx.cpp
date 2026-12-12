@@ -16,6 +16,7 @@
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass.h"
+#include "sky_dither.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "sun_fx_ps.h"  // kSunFxPS (fxc from shaders/sun_fx.hlsl)
@@ -680,6 +681,13 @@ std::atomic<CreatePsFilterFn> g_createPsFilter{nullptr};
 HRESULT STDMETHODCALLTYPE D_CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len,
                                               ID3D11ClassLinkage* link, ID3D11PixelShader** out) {
     const CreatePsFilterFn filter = g_createPsFilter.load(std::memory_order_relaxed);
+    std::vector<uint8_t> sky;
+    Protect("Sky dither", [&] {
+        if (!link && skydither::Soften(code, len, sky)) {
+            code = sky.data();
+            len = sky.size();
+        }
+    });
     HRESULT hr = filter ? filter(dev, code, len, link, out, o_createPs, (uintptr_t)_ReturnAddress())
                         : o_createPs(dev, code, len, link, out);
     if (SUCCEEDED(hr) && out && *out) {

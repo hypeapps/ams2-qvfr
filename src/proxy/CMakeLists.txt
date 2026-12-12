@@ -204,6 +204,7 @@ add_library(qvfr_proxy SHARED
   fps_hud_vr.cpp
   perf.cpp
   sysinfo.cpp
+  sky_dither.cpp
   sun_fx.cpp
   samplers.cpp
   mvr_ps.cpp

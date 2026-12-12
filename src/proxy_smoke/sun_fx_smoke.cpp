@@ -14,6 +14,7 @@
 #include <cstring>
 #include <vector>
 
+#include "sky_dither.h"
 #include "sun_fx.h"
 
 namespace {
@@ -42,6 +43,70 @@ Texture2D<float4> motionBlurMap_tex : register(t1);
 float4 Paint(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * bonnetReflectionAndClamp.x; }
 float4 Decoy(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * pad0[0].x; }
 )";
+
+// The sky dome's dither as the game's shader writes it (Sky), and a shader with its strength but another pattern (Other).
+const char kSkyHlsl[] = R"(
+float4 VS(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }
+float4 Dithered(float4 pos, float2 pattern) {
+    float2 p = pos.xy - 0.5;
+    float3 c = float3(0.3, 0.45, 0.8) * pos.w;  // w = 1: a colour the compiler does not know, as the game's
+    float3 n = frac(dot(p, pattern)) * float3(-1.00391, 1.00391, -1.00391) + float3(0.503916, -0.499994, 0.503916);
+    return float4(n * dot(c, float3(0.212671, 0.71516, 0.072169)) * float3(0.4, 0.4, 0.4) + c, 1);
+}
+float4 Sky(float4 p : SV_Position) : SV_Target { return Dithered(p, float2(0.3125, 0.527778)); }
+float4 Other(float4 p : SV_Position) : SV_Target { return Dithered(p, float2(0.375, 0.527778)); }
+)";
+
+// The dither's range in green over the luminance (the game's: 0.4) and green's mean, drawn by `entry`; false: D3D failed.
+bool SkyRange(ID3D11Device* dev, ID3D11DeviceContext* ctx, const char* entry, float& range, float& mean) {
+    constexpr UINT n = 144;
+    ID3DBlob *vc = nullptr, *pc = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11Texture2D *t = nullptr, *s = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    D3D11_TEXTURE2D_DESC d{n, n, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET};
+    bool ok = SUCCEEDED(D3DCompile(kSkyHlsl, sizeof(kSkyHlsl) - 1, "sky", nullptr, nullptr, "VS", "vs_5_0",
+                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vc, nullptr)) &&
+              SUCCEEDED(D3DCompile(kSkyHlsl, sizeof(kSkyHlsl) - 1, "sky", nullptr, nullptr, entry, "ps_5_0",
+                                   D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pc, nullptr)) &&
+              SUCCEEDED(dev->CreateVertexShader(vc->GetBufferPointer(), vc->GetBufferSize(), nullptr, &vs)) &&
+              SUCCEEDED(dev->CreatePixelShader(pc->GetBufferPointer(), pc->GetBufferSize(), nullptr, &ps)) &&
+              SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &t)) && SUCCEEDED(dev->CreateRenderTargetView(t, nullptr, &rtv));
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ok = ok && SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &s));
+    if (ok) {
+        ctx->ClearState();
+        ctx->OMSetRenderTargets(1, &rtv, nullptr);
+        const D3D11_VIEWPORT vp{0, 0, (float)n, (float)n, 0, 1};
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vs, nullptr, 0);
+        ctx->PSSetShader(ps, nullptr, 0);
+        ctx->Draw(3, 0);
+        ctx->ClearState();
+        ctx->CopyResource(s, t);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        ok = SUCCEEDED(ctx->Map(s, 0, D3D11_MAP_READ, 0, &m));
+        float lo = 1e9f, hi = -1e9f;
+        double sum = 0;
+        for (UINT y = 0; ok && y < n; ++y)
+            for (UINT x = 0; x < n; ++x) {
+                const float g = ((const float*)((const char*)m.pData + y * m.RowPitch))[x * 4 + 1];
+                lo = std::min(lo, g);
+                hi = std::max(hi, g);
+                sum += g;
+            }
+        if (ok) ctx->Unmap(s, 0);
+        range = (hi - lo) / (0.212671f * 0.3f + 0.71516f * 0.45f + 0.072169f * 0.8f);
+        mean = (float)(sum / (n * n));
+    }
+    for (IUnknown* u : {(IUnknown*)vc, (IUnknown*)pc, (IUnknown*)vs, (IUnknown*)ps, (IUnknown*)t, (IUnknown*)s, (IUnknown*)rtv})
+        if (u) u->Release();
+    return ok;
+}
 
 constexpr UINT kW = 64, kH = 48;
 constexpr float kBase = 0.2f;
@@ -406,6 +471,13 @@ int RunSunFx() {
             if (img[i]) img[i]->Release();
         }
     }
+    float skyRange = 0, skyMean = 0, otherRange = 0, otherMean = 0;
+    const bool skyOk = SkyRange(dev, ctx, "Sky", skyRange, skyMean) && SkyRange(dev, ctx, "Other", otherRange, otherMean) &&
+                       std::fabs(skyRange - 0.06f) < 0.003f && std::fabs(otherRange - 0.4f) < 0.02f &&
+                       std::fabs(skyMean - 0.45f) < 0.002f && qvfr::skydither::Softened() == 1;
+    printf("Sky dither %s: range %.4f of the luminance (the game's 0.4), mean %.4f (0.45 without it); another pattern "
+           "%.4f, shaders softened %u\n",
+           skyOk ? "OK" : "FAILED", skyRange, skyMean, otherRange, qvfr::skydither::Softened());
     qvfr::sunfx::Shutdown();
 
     int warnings = 0;
@@ -431,7 +503,7 @@ int RunSunFx() {
     ctx->Release();
     dev->Release();
     const bool ok = outerOk && focusDrawOk && focusAnchorOk && countsOk && offOk && offCountsOk && replaceOk &&
-                    bonnetOk && !warnings;
+                    bonnetOk && skyOk && !warnings;
     printf("Bonnet reflection check %s: %s\n", bonnetOk ? "OK" : "FAILED", bonnetText);
     printf("Sun effects check %s: outer max error %.4f, focus with effect draws %.4f, focus at the anchor %.4f, module "
            "off %.4f; outer draws repeated %llu, focus draws skipped %llu, passes at an effect draw %llu, at the anchor "
