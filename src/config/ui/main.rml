@@ -482,7 +482,7 @@
                     <div class="row">
                         <div class="label">
                             <div class="name">NVIDIA DLSS <span class="tag" data-if="rs_dlss">Game restart needed</span></div>
-                            <div class="desc">Replaces the game's TAA. NVIDIA RTX graphics cards only. Needs TAA on in the game.</div>
+                            <div class="desc">Replaces the game's TAA. Needs TAA on in the game. Graphics cards other than NVIDIA RTX run AMD FSR instead, without the presets.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="dlss"/><div class="knob"/></div>

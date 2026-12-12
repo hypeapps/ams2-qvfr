@@ -168,7 +168,8 @@ std::vector<Item> MakeItems() {
         v.push_back(it);
     }
     v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS",
-                       "Replaces the game's TAA. Turns back on only in a game started with it", Src::DlssOn},
+                       "Replaces the game's TAA (AMD FSR on other graphics cards). Turns back on only in a game started with it",
+                       Src::DlssOn},
                       NeedDlss));
     v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS5",
                        "NVIDIA's model reworks the light and materials of the image. Turns DLSS on", Src::NrOn},

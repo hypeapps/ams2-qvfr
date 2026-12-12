@@ -439,6 +439,11 @@ int RunSelfTest(const fs::path& dir) {
             if (c.item == item) return (int)c.status;
         return -1;
     };
+    const char* const kFsrRow = "x64\\qvfr\\amd_fidelityfx_*_dx12.dll";
+    Write(mod / L"amd_fidelityfx_loader_dx12.dll", "MZ amd");
+    Expect(rowOf(CheckFiles(mod, false, true), kFsrRow) == (int)Status::Info, "files: one of AMD FSR's two DLLs is a note");
+    Write(mod / L"amd_fidelityfx_upscaler_dx12.dll", "MZ amd");
+    Expect(rowOf(CheckFiles(mod, false, true), kFsrRow) == (int)Status::Ok, "files: AMD FSR's DLLs present");
     Expect(rowOf(f, "x64\\qvfr\\nvngx_dlssnr.dll") == -1 &&
                rowOf(CheckFiles(mod, false, true, true), "x64\\qvfr\\nvngx_dlssnr.dll") == (int)Status::Error,
            "files: the DLSS5 model is no row without DLSS5, an error with it");

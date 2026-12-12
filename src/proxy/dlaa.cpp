@@ -1379,9 +1379,9 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
             ++it;
             continue;
         }
-        Log("DLAA: DLSS feature for %s, motion vectors %p (%ux%u -> %ux%u) released: not run for %llu frames, the view "
+        Log("DLAA: %s for %s, motion vectors %p (%ux%u -> %ux%u) released: not run for %llu frames, the view "
             "now runs %ux%u -> %ux%u",
-            kViewName[view], (void*)it->key, it->w, it->h, it->ow, it->oh,
+            it->fsrBackend ? "FSR view" : "DLSS feature", kViewName[view], (void*)it->key, it->w, it->h, it->ow, it->oh,
             (unsigned long long)(frame - it->lastFrame), w, h, ow, oh);
         ReleaseFeature(*it);
         it = g_feat.erase(it);
@@ -1396,8 +1396,8 @@ Feature* FeatureFor(ID3D11DeviceContext* c, int view, uintptr_t key, UINT w, UIN
         if (g_feat.size() >= 8) {  // the one that ran longest ago goes, not one another view still runs
             auto lru = std::min_element(g_feat.begin(), g_feat.end(),
                                         [](const Feature& a, const Feature& b) { return a.lastFrame < b.lastFrame; });
-            Log("DLAA: DLSS feature for %s, motion vectors %p (%ux%u -> %ux%u) released: %zu features in use",
-                kViewName[lru->view], (void*)lru->key, lru->w, lru->h, lru->ow, lru->oh, g_feat.size());
+            Log("DLAA: %s for %s, motion vectors %p (%ux%u -> %ux%u) released: %zu features in use",
+                lru->fsrBackend ? "FSR view" : "DLSS feature", kViewName[lru->view], (void*)lru->key, lru->w, lru->h, lru->ow, lru->oh, g_feat.size());
             ReleaseFeature(*lru);
             g_feat.erase(lru);
         }
