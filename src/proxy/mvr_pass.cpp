@@ -870,7 +870,25 @@ struct VelDepth {
     ComPtr<ID3D11Texture2D> tex;
     uint64_t frame = 0;
 };
-VelDepth g_vel[2];
+// A forward pass can bind more than one depth target (a write-only one next to the scene's depth): each gets its own
+// copy, and the velocity pass's bind picks the one of the depth it binds.
+constexpr int kVelDepths = 4;
+using VelDepths = VelDepth[kVelDepths];
+VelDepths g_vel[2];
+// The entry for `orig` in this frame: the one that held it, else one not written in this frame. Null when all are taken.
+VelDepth* VelSlot(VelDepths& set, ID3D11Resource* orig) {
+    VelDepth* spare = nullptr;
+    for (VelDepth& v : set) {
+        if (v.orig == orig) return &v;
+        if (!spare && v.frame != g_frame) spare = &v;
+    }
+    return spare;
+}
+bool AnyThisFrame(const VelDepths& set) {
+    for (const VelDepth& v : set)
+        if (v.frame == g_frame) return true;
+    return false;
+}
 // A focus image takes outer's G-buffer only in frames whose forward pass also comes from outer: focus's own forward
 // geometry differs from outer's by float rounding far from the origin (up to about a millimetre), so its own forward pass
 // over outer's G-buffer shows the cockpit twice under DLAA or the game's TAA. When outer's live forward pass of the eye
@@ -884,8 +902,8 @@ bool g_gbufEarlyLogged[2] = {};  // a focus G-buffer task ran before that (logge
 // nearer, as focus's did in mode 0: those pixels keep the camera motion of their linear depth (hundreds of pixels on the
 // cockpit while driving), which DLSS and B10 take (the night artefacts of 2026-11-17, docs/dlaa-plan.md). Outer's
 // velocity pass gets this conservative copy instead (OuterVelocityDsv), as focus's gets g_vel. The outer groups run one
-// after the other, so one copy serves both eyes.
-VelDepth g_velOut;
+// after the other, so one set of copies serves both eyes.
+VelDepths g_velOut;
 bool g_velOutLogged = false;
 int g_curFocus = -1;  // the focus group whose clones are in (FocusGroupIn)
 uintptr_t g_phase3BuildVt = 0;  // focus's CPhase3BuildCommandThread (quad, by class name)
@@ -1139,8 +1157,9 @@ void ReleaseAll() {
     g_twinOrigs.clear();
     g_otherClears.clear();
     g_cloneViews.clear();
-    for (VelDepth& v : g_vel) v = VelDepth{};
-    g_velOut = VelDepth{};
+    for (VelDepths& set : g_vel)
+        for (VelDepth& v : set) v = VelDepth{};
+    for (VelDepth& v : g_velOut) v = VelDepth{};
     ResetLiveTrack();
     g_g = Gpu{};
 }
@@ -2740,7 +2759,9 @@ void RestorePsSlots(ID3D11DeviceContext* c) {
 // Mode 3 in the corner layout: the conservative copy of slice 0's corner (outer's forward depth) for outer's velocity
 // pass (g_velOut, OuterVelocityDsv). On failure that pass tests against the exact depth (no copy this frame).
 void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp) {
-    VelDepth& v = g_velOut;
+    VelDepth* slot = VelSlot(g_velOut, cp.orig);
+    if (!slot) return;
+    VelDepth& v = *slot;
     v.frame = 0;
     D3D11_TEXTURE2D_DESC d = cp.desc, have{};
     d.ArraySize = 1;
@@ -3433,8 +3454,9 @@ void PassEnd(ID3D11DeviceContext* c) {
 // Mode 3: the conservative copy of the eye's forward depth for the focus group's velocity pass (VelocityDsv). On failure
 // the velocity pass tests against the exact depth (no copy this frame).
 void VelocityDepth(ID3D11DeviceContext* c, Copy* cp, ID3D11Texture2D* clone) {
-    const int e = g_p.eye;
-    VelDepth& v = g_vel[e];
+    VelDepth* slot = VelSlot(g_vel[g_p.eye], cp->orig);
+    if (!slot) return;
+    VelDepth& v = *slot;
     v.frame = 0;
     D3D11_TEXTURE2D_DESC d{}, have{};
     clone->GetDesc(&d);
@@ -3466,13 +3488,19 @@ bool IsRg16(DXGI_FORMAT f) {
 // Mode 3, a bind in a focus group: the velocity pass (an R16G16 target of the depth's size with focus's depth clone)
 // gets the conservative copy of this frame in place of the depth clone, with the game view's description. Null: as is.
 ID3D11DepthStencilView* VelocityDsv(ID3D11RenderTargetView* rt, ID3D11DepthStencilView* ds) {
-    if (g_curFocus < 0 || g_curFocus > 1) return nullptr;
-    VelDepth& v = g_vel[g_curFocus];
-    if (v.frame != g_frame || !v.tex || (!FocusSwapped() && !FocusAtGame())) return nullptr;
+    if (g_curFocus < 0 || g_curFocus > 1 || (!FocusSwapped() && !FocusAtGame())) return nullptr;
     ComPtr<ID3D11Resource> dr, rr;
     ds->GetResource(&dr);
+    if (!dr) return nullptr;
     // B20 K4: focus's depth target (at the game's size the engine's texture or its twin)
-    if (!dr || dr.Get() != (ID3D11Resource*)FocusTarget(v.orig)) return nullptr;
+    const VelDepth* found = nullptr;
+    for (const VelDepth& c : g_vel[g_curFocus])
+        if (c.frame == g_frame && c.tex && dr.Get() == (ID3D11Resource*)FocusTarget(c.orig)) {
+            found = &c;
+            break;
+        }
+    if (!found) return nullptr;
+    const VelDepth& v = *found;
     rt->GetResource(&rr);
     bool ok = false;
     const D3D11_TEXTURE2D_DESC rd = DescOf(rr.Get(), &ok);
@@ -3487,11 +3515,17 @@ ID3D11DepthStencilView* VelocityDsv(ID3D11RenderTargetView* rt, ID3D11DepthStenc
 // Mode 3 in the corner layout, a bind outside the focus groups: outer's velocity pass (an R16G16 target of the copy's
 // size with outer's forward depth from this frame's pass) gets the conservative copy g_velOut. Null: as is.
 ID3D11DepthStencilView* OuterVelocityDsv(ID3D11RenderTargetView* rt, ID3D11DepthStencilView* ds) {
-    const VelDepth& v = g_velOut;
-    if (!v.tex || !v.orig || v.frame != g_frame) return nullptr;
     ComPtr<ID3D11Resource> dr, rr;
     ds->GetResource(&dr);
-    if (!dr || dr.Get() != v.orig) return nullptr;
+    if (!dr) return nullptr;
+    const VelDepth* found = nullptr;
+    for (const VelDepth& c : g_velOut)
+        if (c.tex && c.orig == dr.Get() && c.frame == g_frame) {
+            found = &c;
+            break;
+        }
+    if (!found) return nullptr;
+    const VelDepth& v = *found;
     rt->GetResource(&rr);
     bool ok = false;
     const D3D11_TEXTURE2D_DESC rd = DescOf(rr.Get(), &ok);
@@ -5925,7 +5959,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             return true;
         }
         // In the corner layout outer's velocity pass draws on outer's conservative copy (its draws as they are).
-        if (g_curFocus < 0 && g_velOut.frame == g_frame && Cfg().mvrOuterVelCons) {
+        if (g_curFocus < 0 && AnyThisFrame(g_velOut) && Cfg().mvrOuterVelCons) {
             Protect("MapTargets (outer velocity)", [&] { vel = OuterVelocityDsv(rtv[0], dsv); });
             if (vel) {
                 for (UINT i = 0; i < n && i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) rtvOut[i] = rtv[i];
