@@ -1,6 +1,4 @@
 // AMD FSR on our own D3D12 device (fsr.h), on the bridge of d3d12_bridge.h.
-// Ported from Sim-QVFR (src/engine/fsr_upscale.cpp), PolyForm Noncommercial License 1.0.0.
-// Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 #include "fsr.h"
 
 #include <windows.h>

@@ -9,7 +9,7 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 
 | File in the game folder | Third-party parts | License |
 |---|---|---|
-| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; the DLSS5 bridge of nr-bridge; the AMD FSR backend and its D3D12 bridge of Sim-QVFR; for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; PolyForm Noncommercial 1.0.0; MIT, FreeType License, SIL Open Font License 1.1 |
+| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; the DLSS5 bridge of nr-bridge; parts of the AMD FSR backend and its D3D12 bridge (notice below); for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; PolyForm Noncommercial 1.0.0; MIT, FreeType License, SIL Open Font License 1.1 |
 | `x64\qvfr\nvngx.dll_qvfr_nr.dll` | The loader of the mod for NVIDIA's DLSS5 model, ported from nr-bridge | MIT (notice below) |
 | `x64\qvfr\nvngx_dlss.dll` | NVIDIA DLSS 310.9.16 runtime, unmodified | NVIDIA RTX SDKs License (see below) |
 | `x64\qvfr\amd_fidelityfx_loader_dx12.dll`, `x64\qvfr\amd_fidelityfx_upscaler_dx12.dll` | The runtime of the AMD FSR SDK 2.4.0, unmodified and signed by AMD | AMD's license (see below) |
@@ -45,9 +45,8 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 - **nr-bridge** by LowPopLabs, https://github.com/lowpoplabs/nr-bridge. The DLSS5 bridge in `openvr_api.dll` (device,
   shared textures and the model's parameters) follows its direct engine, and `nvngx.dll_qvfr_nr.dll` is a port of its
   forwarder. MIT License, notice below. NVIDIA's DLSS5 model (`nvngx_dlssnr.dll`) is not part of the package.
-- **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend of the mod's DLAA
-  (`src/proxy/fsr.*`) and its D3D12 bridge (`src/proxy/d3d12_bridge.*`) are ported from its `src/engine/fsr_upscale.*`
-  and `src/engine/d3d12_bridge.*`. PolyForm Noncommercial License 1.0.0, the same license as the mod's.
+- **AMD FSR backend and D3D12 bridge** (`src/proxy/fsr.*`, `src/proxy/d3d12_bridge.*`), in part under the PolyForm
+  Noncommercial License 1.0.0 (`LICENSE.md`).
   Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 - **AMD FSR SDK** 2.4.0 by Advanced Micro Devices, https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK (tag
   `v2.4.0`). The optional AMD FSR upscaler of the mod's DLAA (`[dlaa] upscaler`) is built with the SDK's API headers

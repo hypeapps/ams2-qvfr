@@ -6,9 +6,6 @@
 // queued work: letting go of a shared texture under queued work hangs NVIDIA's driver.
 // The backend keeps its own runtime's calls (start, a view's context, its evaluation, destroy); the bridge calls the
 // backend's destroy hook for its views.
-//
-// Ported from Sim-QVFR (src/engine/d3d12_bridge.h and .cpp), PolyForm Noncommercial License 1.0.0.
-// Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 #pragma once
 
 #include <windows.h>

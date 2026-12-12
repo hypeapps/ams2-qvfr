@@ -6,9 +6,6 @@
 // (nothing of them linked) and checked to be signed by AMD; the provider is the one AMD's version query offers on this
 // GPU. Built only with the FSR SDK headers in third_party (QVFR_HAVE_FSR); elsewhere every call answers that it is
 // unavailable.
-//
-// Ported from Sim-QVFR (src/engine/fsr_upscale.h and .cpp), PolyForm Noncommercial License 1.0.0.
-// Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 #pragma once
 
 #include <dxgiformat.h>
