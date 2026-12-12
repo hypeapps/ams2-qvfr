@@ -166,6 +166,7 @@ int RunPanel() {
             return v;
         };
         std::vector<V> views;
+        V fsr;
         {
             V v = base(0);
             auto preset = [&](const char* label, const char* desc, int option) {
@@ -185,11 +186,13 @@ int RunPanel() {
             v.rows.push_back(row(R::Toggle, "NVIDIA Multi-View Rendering", "ON", -1, true,
                                  "The outer view draws the scene of its sharp area in the same pass. Saves CPU time "
                                  "every frame. Turns back on only in a game started with it"));
-            v.rows.push_back(row(R::Toggle, "NVIDIA DLSS", "ON", -1, true,
+            v.rows.push_back(row(R::Toggle, "DLSS or FSR", "ON", -1, true,
                                  "Replaces the game's TAA. Turns back on only in a game started with it"));
+            v.rows.push_back(choice("Upscaler", {"NVIDIA DLSS", "AMD FSR"}, 0,
+                                    "FSR has the same modes as DLSS, without the presets"));
             v.rows.push_back(row(R::Toggle, "NVIDIA DLSS5", "ON", -1, true,
                                  "NVIDIA's model reworks the light and materials of the image. Turns DLSS on"));
-            v.rows.push_back(row(R::Head, "DLSS presets and modes", "", -1, false, ""));
+            v.rows.push_back(row(R::Head, "Presets and modes", "", -1, false, ""));
             v.rows.push_back(preset("Focus", "The sharp area you look at", 2));
             v.rows.push_back(modes(0, "1810 x 1518, no upscaling"));
             v.rows.push_back(preset("Periphery", "The whole field of view", 0));
@@ -215,6 +218,18 @@ int RunPanel() {
             p.outerSize = "1207 x 1012 to 2413 x 2024 px";
             p.focusSize = "1810 x 1518 px";
             views.push_back(v);
+            // The same tab with FSR, drawn after the others (index 4).
+            fsr = v;
+            fsr.tabs = {"Rendering", "Eye tracking", "Performance overlay"};
+            fsr.selected = 2;
+            fsr.rows = {v.rows[0], v.rows[1], v.rows[2],
+                        row(R::Value, "FSR sharpening", "20%", 0.2f, false, "On top of the game's own sharpening. 0 is off"),
+                        row(R::Head, "Focus", "", -1, false, ""), modes(0, "1810 x 1518, no upscaling"),
+                        row(R::Head, "Periphery", "", -1, false, ""), modes(3, "1207 x 1012, upscaled to 2413 x 2024")};
+            fsr.rows[2].option = 1;
+            fsr.rows[2].changed = true;
+            fsr.rows[5].options[0] = fsr.rows[7].options[0] = "Native AA";
+            fsr.stats[1].label = "FSR";
         }
         {
             V v = base(1);
@@ -288,6 +303,7 @@ int RunPanel() {
             v.cursorY = 440;
             views.push_back(v);
         }
+        views.push_back(fsr);
         std::vector<std::vector<uint32_t>> pictures;
         std::vector<unsigned> heights;  // each picture's height (the overlay shows the texture down to it)
         const char* bmp = getenv("QVFR_PANEL_BMP");

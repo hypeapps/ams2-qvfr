@@ -118,7 +118,8 @@ same modes as DLSS, and the same image data from the game. AMD's files come with
 - **On NVIDIA RTX.** To compare the two, change **Upscaler** on the **Rendering** tab of the settings in the headset
   (right Ctrl + F2). FSR cost more than DLSS in our test on an RTX 5090: 0.9 ms more GPU time and 0.75 ms more CPU time
   per frame.
-- **Sharpening.** With FSR, the **DLSS and FSR** page has a slider for FSR's own sharpening. It is off by default.
+- **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
+  on the **Rendering** tab in the headset.
 
 ## NVIDIA DLSS5
 

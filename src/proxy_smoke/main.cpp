@@ -2852,6 +2852,14 @@ int RunDlssModes(const fs::path& home) {
     write("quad", "mode=dlss\nouter_render_scale=1.00\nfocus_render_scale=0.67\n");
     qvfr::ReloadConfig(true);
     expect(scales(1, 0.67f) && !lc::AnySet(), "saved: the ini has the panel's mode");
+    lc::Set(LK::FsrSharpness, 35);
+    expect(fabsf(qvfr::Cfg().dlaaFsrSharpness - 0.35f) < 0.001f && lc::IsSet(LK::FsrSharpness) &&
+               lc::IniText(LK::FsrSharpness, 35) == "0.35" && !strcmp(lc::IniKey(LK::FsrSharpness), "fsr_sharpness"),
+           "FSR's sharpening picked in the panel");
+    write("quad", "mode=dlss\nupscaler=fsr\nfsr_sharpness=0.35\nouter_render_scale=1.00\nfocus_render_scale=0.67\n");
+    qvfr::ReloadConfig(true);
+    expect(qvfr::Cfg().dlaaUpscaler == 1 && qvfr::IniCfg().dlaaUpscaler == 1 && !lc::AnySet(),
+           "saved: the upscaler and the sharpening in the ini, live");
     lc::Set(LK::FocusRenderScale, 100);
     expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
     lc::ClearAll();

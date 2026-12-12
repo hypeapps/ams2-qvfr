@@ -2019,9 +2019,12 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
 
 // NGX was tried on this device and gives no DLSS.
 bool NgxRefused() { return g_ngxTried && !g_params; }
+// DLSS or FSR is started: one of them computes the views (or the hotkey has the game's TAA).
+bool BackendRuns() { return g_params || g_fsr; }
 
 #else
 bool NgxRefused() { return false; }
+bool BackendRuns() { return false; }
 #endif  // QVFR_HAVE_DLSS
 
 bool Wanted() { return g_on.load() && g_active.load() && !g_failed; }
@@ -2507,7 +2510,8 @@ void SetGameTaaSwitch(int on) { g_gameTaaReq = on ? 1 : 0; }
 
 int GetUpscalerSwitch() {
     const int req = g_upscalerReq.load();
-    return req >= 0 ? req : (g_fsr ? 1 : 0);
+    if (req >= 0) return req;
+    return BackendRuns() ? (g_fsr ? 1 : 0) : Cfg().dlaaUpscaler;
 }
 
 void SetUpscalerSwitch(int fsrOn) { g_upscalerReq = fsrOn ? 1 : 0; }

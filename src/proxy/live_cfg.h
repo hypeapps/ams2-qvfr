@@ -1,7 +1,7 @@
 // The settings panel's values over qvfr.ini for live settings outside DLSS5 (those are nr.h's knobs): set from the
 // panel, they change the live settings at once (EditCfg, common.h) and stay over a reloaded ini until the panel saves
 // them to the ini or puts them back. Values are integers as the panel steps them: gaze_hold_s in tenths of a second,
-// the focus offsets and the DLSS render scales and the overlay's size in percent, the DLSS presets as Config keeps them
+// the focus offsets and the DLSS render scales, FSR's sharpening and the overlay's size in percent, the DLSS presets as Config keeps them
 // (0 = default, 6 = F, 10 = J ...), the overlay's position as hud::Position. Render thread.
 #pragma once
 
@@ -15,7 +15,7 @@ namespace qvfr::livecfg {
 
 enum class Key {
     GazeHold, FocusOffsetX, FocusOffsetY, FixedOffsetX, FixedOffsetY,
-    Preset, OuterPreset, FocusPreset, RenderScale, OuterRenderScale, FocusRenderScale,
+    Preset, OuterPreset, FocusPreset, RenderScale, OuterRenderScale, FocusRenderScale, FsrSharpness,
     HudDetails, HudPosition, HudGazeFade, HudScale,
     Count
 };

@@ -49,7 +49,7 @@ void SetPresetSwitch(int which, int preset);
 int GetGameTaaSwitch();
 void SetGameTaaSwitch(int on);
 // Benchmark sequence switch dlss_upscaler: 0 = DLSS, 1 = AMD FSR ([dlaa] upscaler, fsr.h); applied at the next TAA
-// resolve, an upscaler not available here leaves the current one.
+// resolve, an upscaler not available here leaves the current one. Before one runs: the ini's.
 int GetUpscalerSwitch();
 void SetUpscalerSwitch(int fsrOn);
 // A choice between the upscalers makes sense: both can run here, or the one of the start did not.
