@@ -649,6 +649,8 @@ struct Pass {
     bool fwdT = false;
     bool halfBound = false;
     unsigned halfDraws = 0;
+    bool lateColorBound = false;  // after the MVR part: the forward color is bound again; its draws
+    unsigned lateColorDraws = 0;
     // O3 with mvr_forward_transparent 2: the pair's copies whose slices still held the game's texture (keep0) and
     // focus's clone (keep1) at the start (no copy in; FwdKeep), the copy-ins so skipped. dsWritable: the bound depth is
     // not read-only; depthWritten: a draw of the MVR part wrote depth or stencil (or a clear), else the depth needs no
@@ -889,10 +891,27 @@ struct FwdTStats {
     unsigned long long passes[2] = {}, ok[2] = {}, draws = 0, lowRes = 0, focusEmptied[2] = {}, cullSkipped[2] = {};
     unsigned long long native = 0, slices = 0, copyIns = 0, clearFills = 0, copiedBack = 0;  // the passes that ran
     unsigned long long kept = 0, backSkips = 0, outSkips = 0, depthWritten = 0, dsChecks = 0;  // mode 2
+    // Late objects: the queue's kept for focus, and draws per CForwardRender of the O3 frames, by [low-resolution
+    // objects in outer's]: outer's and focus's into the forward color after the first segment and into the
+    // low-resolution target, focus's in the first segment.
+    unsigned long long lateKept = 0, lateLow = 0;
+    struct Late {
+        unsigned long long outer = 0, focus = 0, outerColor = 0, outerHalf = 0, first = 0, color = 0, half = 0;
+    } late[2];
     double ms[2] = {};
     std::vector<Reason> reasons;
 };
 FwdTStats g_ts, g_ttot;
+bool g_fwdTLate = true;         // [debug] mvr_forward_transparent_late (live)
+bool g_fwdTLow[2] = {};         // the eye's CForwardRender with O3 had low-resolution objects (latest)
+// Focus's CForwardRender of an O3 frame: its draws by target (FwdTStats::Late).
+struct FocusForward {
+    uint8_t* task = nullptr;  // null: none runs
+    int eye = 0;
+    int seg = 0;                      // 0 before the forward color's first bind, 1 on it, 2 after it
+    bool onColor = false, onHalf = false;
+    unsigned first = 0, late = 0, half = 0;
+} g_ff;
 
 // O3 with mvr_forward_transparent 2: the copies of the eye's forward color and depth as CPhase3Render's live pass left
 // them (slice 0 = the game's texture, slice 1 = focus's clone), from that pass's end while nothing writes them, their
@@ -1012,6 +1031,7 @@ struct TestLive {
     unsigned transparentPasses = 0, transparentOk = 0;  // O3
     unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;  // O3, the last pass
     bool transparentDepthWritten = false;
+    unsigned focusFirst = 0, focusLate = 0, focusHalf = 0;  // focus's CForwardRender after O3: draws by target
 };
 TestLive g_testLive;
 // Outer's live track passes with MVR (smoke): passes, those that wrote focus's clones, the last one's counters.
@@ -3338,6 +3358,11 @@ bool FwdPairBound(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11Depth
     return col.Get() == g_fwdPair[e][0] && dep.Get() == g_fwdPair[e][1];
 }
 
+bool HalfOf(const D3D11_TEXTURE2D_DESC& d, UINT w, UINT h) {
+    const auto halfOf = [](UINT half, UINT whole) { return 2 * half + 1 >= whole && 2 * half <= whole + 1; };
+    return w && h && halfOf(d.Width, w) && halfOf(d.Height, h);
+}
+
 // O3: a color at half the size of the eye's forward color, with a depth (CForwardRender's low-resolution transparent
 // objects, from the draw queue). The game draws them after its TAA resolve: with DLSS SR the scene phase is over there
 // and the target is half of outer's view size, or of the game's when it has no clone.
@@ -3348,9 +3373,69 @@ bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSt
     bool ok = false, okFull = false;
     const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok), full = DescOf(g_fwdPair[e][0], &okFull);
     if (!ok || !okFull) return false;
-    const auto halfOf = [](UINT half, UINT whole) { return 2 * half + 1 >= whole && 2 * half <= whole + 1; };
-    const auto half = [&](UINT w, UINT h) { return w && h && halfOf(d.Width, w) && halfOf(d.Height, h); };
-    return half(full.Width, full.Height) || (SrScene() && (half(g_sz.ow, g_sz.oh) || half(g_sz.gw, g_sz.gh)));
+    return HalfOf(d, full.Width, full.Height) ||
+           (SrScene() && (HalfOf(d, g_sz.ow, g_sz.oh) || HalfOf(d, g_sz.gw, g_sz.gh)));
+}
+
+// O3: the eye's forward color, the engine's texture and its clones (compared only), noted at the start of a
+// CForwardRender: the clones module binds targets with its lock held (SceneEnd, inside this task with DLSS SR), so a
+// bind must not ask it which texture a clone stands for.
+ID3D11Resource* g_fwdColors[6] = {};
+void NoteForwardColors(int e) {
+    for (ID3D11Resource*& r : g_fwdColors) r = nullptr;
+    ID3D11Resource* color = g_fwdPair[e & 1][0];
+    if (!color) return;
+    ID3D11Resource* engine = EngineOf(color);
+    g_fwdColors[0] = color;
+    g_fwdColors[1] = engine;
+    if (g_cloneFn) {
+        g_fwdColors[2] = g_cloneFn(engine);
+        return;
+    }
+    const clones::Set sets[] = {clones::Outer, clones::Focus, clones::OuterScene, clones::FocusScene};
+    for (int i = 0; i < 4; ++i) g_fwdColors[2 + i] = clones::CloneOf(engine, sets[i]);
+}
+bool OnForwardColor(UINT n, ID3D11RenderTargetView* const* rtv) {
+    if (!rtv || !n || !rtv[0]) return false;
+    ComPtr<ID3D11Resource> r;
+    rtv[0]->GetResource(&r);
+    for (ID3D11Resource* x : g_fwdColors)
+        if (x && x == r.Get()) return true;
+    return false;
+}
+
+void FocusForwardBegin(uint8_t* task, int eye) {
+    g_ff = FocusForward{};
+    if (!g_fwdT || eye < 0 || eye > 1 || g_fwdTOk[eye] != g_frame) return;
+    NoteForwardColors(eye);
+    g_ff.task = task;
+    g_ff.eye = eye;
+}
+void FocusForwardBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    FocusForward& f = g_ff;
+    f.onColor = OnForwardColor(n, rtv);
+    f.onHalf = false;
+    if (f.onColor && f.seg == 0) f.seg = 1;
+    if (!f.onColor && f.seg == 1 && n && rtv && rtv[0]) f.seg = 2;
+    if (f.onColor || !dsv || !n || !rtv || !rtv[0]) return;
+    ComPtr<ID3D11Resource> r;
+    rtv[0]->GetResource(&r);
+    bool ok = false;
+    const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
+    f.onHalf = ok && (HalfOf(d, g_sz.fw, g_sz.fh) || HalfOf(d, Cur().fw, Cur().fh));
+}
+void FocusForwardEnd() {
+    for (FwdTStats* st : {&g_ts, &g_ttot}) {
+        FwdTStats::Late& l = st->late[g_fwdTLow[g_ff.eye]];
+        ++l.focus;
+        l.first += g_ff.first;
+        l.color += g_ff.late;
+        l.half += g_ff.half;
+    }
+    g_testLive.focusFirst = g_ff.first;
+    g_testLive.focusLate = g_ff.late;
+    g_testLive.focusHalf = g_ff.half;
+    g_ff = FocusForward{};
 }
 
 // O3 keep (FwdKeep): the slices of an array a view reaches (bit 0: slice 0, bit 1: slice 1).
@@ -4136,7 +4221,8 @@ void TransparentEnd(ID3D11DeviceContext* c) {
         return;
     }
     if (p.part == PartMvr) EndMvr(c, true);
-    if (p.halfDraws > 1) {
+    const bool low = p.halfDraws > 1;
+    if (low && !g_fwdTLate) {
         PassFailed(p, "low-resolution transparent objects (focus would miss them)");
         for (FwdTStats* st : {&g_ts, &g_ttot}) ++st->lowRes;
     }
@@ -4165,6 +4251,13 @@ void TransparentEnd(ID3D11DeviceContext* c) {
     g_testLive.transparentDepthWritten = p.depthWritten;
     if (!p.failed) {
         g_fwdTOk[e] = g_frame;
+        g_fwdTLow[e] = low;
+        for (FwdTStats* st : {&g_ts, &g_ttot}) {
+            FwdTStats::Late& l = st->late[low];
+            ++l.outer;
+            l.outerColor += p.lateColorDraws;
+            l.outerHalf += p.halfDraws;
+        }
         ++g_testLive.transparentOk;
     } else {
         TransparentReason(e, p.why.c_str());
@@ -5620,6 +5713,7 @@ bool Install() {
         g_ltEarlyOn = Cfg().mvrLiveTrackEarly;
         SetLiveTrackMvr(Cfg().mvrLiveTrackMvr);
         SetForwardTransparent(Cfg().mvrForwardTransparent);
+        SetForwardTransparentLate(Cfg().mvrForwardTransparentLate);
         g_installed = true;
         Log("MVR G-buffer: on; outer L's and outer R's G-buffer pass draw the eye's focus too (MVR, view 1 in the "
             "corner of slice 1 of two-slice copies), the focus groups skip CPhase1BuildCommandThread and CPhase1Render "
@@ -6273,6 +6367,7 @@ void TransparentBegin(uint8_t* task, int e) {
         }
         return;
     }
+    NoteForwardColors(e);
     Pass& p = g_p;
     ResetLastTex();
     p = Pass{};
@@ -6414,6 +6509,8 @@ void NoteCopy(ID3D11DeviceContext* c, ID3D11Resource* dst, UINT subresource) {
     });
 }
 int GetForwardTransparent() { return g_fwdT; }
+void SetForwardTransparentLate(bool on) { g_fwdTLate = on; }
+bool GetForwardTransparentLate() { return g_fwdTLate; }
 void SetTransparentDlssWhy(const char* why) { g_fwdTDlssWhy = why; }
 const char* TransparentFromOuterWhy(int eye) {
     if (eye < 0 || eye > 1) return "not a focus group";
@@ -6421,11 +6518,13 @@ const char* TransparentFromOuterWhy(int eye) {
     if (g_fwdTOk[eye] != g_frame) return "outer's CForwardRender did not draw them in this frame";
     return FromOuterWhy(eye);
 }
-void TransparentFocus(int eye, bool emptied, bool cullSkipped) {
+void TransparentFocus(int eye, bool emptied, bool cullSkipped, unsigned kept, unsigned low) {
     if (eye < 0 || eye > 1) return;
     for (FwdTStats* st : {&g_ts, &g_ttot}) {
         st->focusEmptied[eye] += emptied;
         st->cullSkipped[eye] += cullSkipped;
+        st->lateKept += kept;
+        st->lateLow += low;
     }
 }
 
@@ -6559,7 +6658,10 @@ bool BeforeTask(uint8_t* task, int group) {
         return skip3;
     }
     if (g_fwdRenderVt && vt == g_fwdRenderVt) {  // O3: outer's draws focus's transparent objects
-        if (group <= kOuterR) Protect("BeforeTask", [&] { TransparentBegin(task, group); });
+        if (group <= kOuterR)
+            Protect("BeforeTask", [&] { TransparentBegin(task, group); });
+        else
+            Protect("BeforeTask", [&] { FocusForwardBegin(task, group - kFocusL); });
         return false;
     }
     if (g_ltRenderVt && (vt == g_ltRenderVt || (g_ltBuildVt && vt == g_ltBuildVt))) {
@@ -6678,6 +6780,7 @@ void AfterTask(uint8_t* task) {
         Protect("AfterTask", [&] { ShotForwardFocus(Imm()); });
         return;
     }
+    if (g_ff.task && task == g_ff.task) FocusForwardEnd();
     if (g_p.part == PartNone || task != g_p.task) return;
     Protect("AfterTask", [&] { PassEnd(Imm()); });
 }
@@ -6833,7 +6936,12 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
     }
     if (!t_internal && c == Imm()) g_velBound.store(-1, std::memory_order_relaxed);
     if (g_p.fwdT && !t_internal && c == Imm())
-        Protect("MapTargets (O3)", [&] { g_p.halfBound = HalfTarget(g_p.eye, n, rtv, dsv); });
+        Protect("MapTargets (O3)", [&] {
+            g_p.halfBound = HalfTarget(g_p.eye, n, rtv, dsv);
+            g_p.lateColorBound = g_p.part == PartTail && OnForwardColor(n, rtv);
+        });
+    if (g_ff.task && !t_internal && c == Imm())
+        Protect("MapTargets (O3 focus)", [&] { FocusForwardBind(n, rtv, dsv); });
     // B9d mode 3: focus's velocity pass draws on the conservative copy of the forward depth (O3: outer's
     // CForwardRender outside its MVR part as without it).
     if (g_fwdDepth == 3 && g_forwardOn && !t_internal && c == Imm() && dsv && n && rtv && rtv[0] &&
@@ -7191,6 +7299,11 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         }
     }
     if (g_p.fwdT && g_p.halfBound && !t_internal && c == Imm()) ++g_p.halfDraws;
+    if (g_p.fwdT && g_p.lateColorBound && !t_internal && c == Imm()) ++g_p.lateColorDraws;
+    if (g_ff.task && !t_internal && c == Imm()) {
+        g_ff.half += g_ff.onHalf;
+        if (g_ff.onColor) ++(g_ff.seg == 1 ? g_ff.first : g_ff.late);
+    }
     if (g_keep.armed && (g_keep.colorMask | g_keep.depthMask) && c == Imm())
         Protect("Draw (O3 keep)", [&] { KeepDraw(c); });
     if (g_p.fwdT && g_p.part == PartMvr && g_p.dsWritable && !g_p.depthWritten && t_pass && !t_internal && c == Imm())
@@ -7576,6 +7689,18 @@ void LogStats(bool totals) {
                 (unsigned long long)ft.focusEmptied[0], (unsigned long long)ft.focusEmptied[1],
                 (unsigned long long)ft.cullSkipped[0], (unsigned long long)ft.cullSkipped[1],
                 r.empty() ? "" : "; not from outer: ", r.c_str());
+        if (g_fwdT || ft.late[0].outer || ft.late[1].outer) {
+            auto per = [](unsigned long long v, unsigned long long n) { return n ? (double)v / (double)n : 0.0; };
+            const FwdTStats::Late &a = ft.late[0], &b = ft.late[1];
+            Log("MVR forward transparent late objects%s (O3, mvr_forward_transparent_late %d): kept in focus's queue %llu "
+                "(low-resolution %llu); draws per CForwardRender, outer / focus: without low-resolution objects (%llu / "
+                "%llu) forward color after the first segment %.2f / %.2f, low-resolution target %.2f / %.2f, focus's first "
+                "segment %.2f; with them (%llu / %llu) %.2f / %.2f, %.2f / %.2f, %.2f",
+                totals ? " (session)" : "", (int)g_fwdTLate, ft.lateKept, ft.lateLow, a.outer, a.focus,
+                per(a.outerColor, a.outer), per(a.color, a.focus), per(a.outerHalf, a.outer), per(a.half, a.focus),
+                per(a.first, a.focus), b.outer, b.focus, per(b.outerColor, b.outer), per(b.color, b.focus),
+                per(b.outerHalf, b.outer), per(b.half, b.focus), per(b.first, b.focus));
+        }
         const KeepStats& ks = totals ? g_kstot : g_ks;
         if (g_fwdT == 2 || ks.armed)
             Log("MVR forward transparent copies%s (O3, mode 2 keeps them): CPhase3Render's copies kept %llu, used by "
@@ -7823,6 +7948,9 @@ TestLiveState TestLiveGet() {
     t.transparentBackSkips = s.transparentBackSkips;
     t.transparentOutSkips = s.transparentOutSkips;
     t.transparentDepthWritten = s.transparentDepthWritten;
+    t.focusFirst = s.focusFirst;
+    t.focusLate = s.focusLate;
+    t.focusHalf = s.focusHalf;
     return t;
 }
 
