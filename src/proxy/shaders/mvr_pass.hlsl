@@ -128,3 +128,30 @@ float PSDepthMs(float4 pos : SV_Position, uint s : SV_SampleIndex) : SV_Depth {
     }
     return min(asfloat(asuint(moved) + biasUlps), 1.0);
 }
+
+// In place of the game's PS that lays a texture over the pass's targets (its clouds, drawn at a lower resolution, over
+// the sky): as the game's while slot 3 holds no kCompositeMagic. With it the texture is a target of this very pass and
+// each view reads its own slice of the copy, whose corner holds the view's image.
+cbuffer Composite : register(b3) {
+    float4 viewUv[2];      // per view: the image's size in the copy's UV, the largest UV
+    uint compositeMagic;
+    uint viewSlice;        // view 1's slice
+    uint2 pad2;
+    float4 invTarget;      // 1 / the bound target's image size: view 0, view 1
+};
+cbuffer Common2 : register(b12) {
+    float4 screenSpaceDimensions : packoffset(c24);
+    float4 viewportPixelDimensions : packoffset(c29);
+};
+Texture2D overlay : register(t0);
+Texture2DArray overlayCopy : register(t21);
+SamplerState overlaySampler : register(s0);
+
+float4 PSComposite(float4 pos : SV_Position, float2 uv : TEXCOORD0, uint view : SV_RenderTargetArrayIndex) : SV_Target {
+    [branch] if (compositeMagic == 0x434D5651) {  // "QVMC"
+        const uint v = view ? 1 : 0;
+        const float2 at = pos.xy * (v ? invTarget.zw : invTarget.xy);
+        return overlayCopy.SampleLevel(overlaySampler, float3(min(at * viewUv[v].xy, viewUv[v].zw), v ? viewSlice : 0), 0);
+    }
+    return overlay.Sample(overlaySampler, min(uv, screenSpaceDimensions.xy - 1.0 / viewportPixelDimensions.xy));
+}

@@ -26,7 +26,7 @@
 //           S = s, O.x = 0.5 * ssd.x * (1 + o.x - s.x), O.y = 0.5 * ssd.y * (1 - o.y - s.y);
 //   row 1 = (W / fw, H / fh, 1, 1), so a UV of the corner of the outer-size slice addresses the focus-size texture;
 //   row 2 = (kMvrPsMagic as uint bits, 0, 0, 0): the view number counts;
-//   rows 3, 4 = (-, -, z, w) of the extra view's screen constants (B20 K4, MvrPsPatchOptions::screenConstants).
+//   rows 3, 4 = the extra view's screen constants (B20 K4, MvrPsPatchOptions::screenConstants).
 #pragma once
 
 #include <cstddef>
@@ -38,6 +38,12 @@
 
 namespace qvfr::dxbc {
 
+// A screen size constant of the shader: the components in `mask` (bit 0 = x) come from the extra view's row.
+struct MvrScreenConstant {
+    std::string name;
+    uint32_t mask = 0xF;
+};
+
 struct MvrPsPatchOptions {
     uint32_t cbSlot = 3;    // constant buffer slot of the two rows; must be unused by the shader
     uint32_t texBase = 21;  // the extra view's screen texture i goes to slot texBase + i; must be unused
@@ -45,9 +51,11 @@ struct MvrPsPatchOptions {
                                                "globalTexture4"};
     uint32_t viewReg = 0;  // input register of SV_RenderTargetArrayIndex; 0 = the one after the last input
     // B20 K4: screen size constants (cbuffer variables by name from the reflection chunk, each a float4 at a register
-    // start): in the extra view their .zw come from row 3 + i (the extra view's own screen size, so a clamp of a texel
-    // to the size - 1 does not cut the focus image in the corner layout); .xy stay the shader's.
-    std::vector<std::string> screenConstants = {"viewportPixelDimensions", "screenSpaceDimensions"};
+    // start): in the extra view constant i comes from row 3 + i (the extra view's own screen size, so a clamp of a
+    // texel to the size - 1 does not cut the focus image in the corner layout). viewportPixelDimensions is the size
+    // twice: the shaders take texels from .zw and the pixel of a dither (sky dome, fading objects) from .xy.
+    // screenSpaceDimensions.xy is the scale of the screen UV (1), not a size: it stays the shader's.
+    std::vector<MvrScreenConstant> screenConstants = {{"viewportPixelDimensions", 0xF}, {"screenSpaceDimensions", 0xC}};
 };
 
 struct MvrPsPatchInfo {

@@ -180,7 +180,7 @@ bool GetMsColorSkip();
 // group draws its whole image itself: its own forward geometry over outer's G-buffer shows the cockpit twice under
 // DLAA or the game's TAA far from the track's origin (float rounding moves the two up to about a millimetre apart).
 // [debug] mvr_forward_other (restart only, default on): the live forward pass draws into targets of another size than
-// outer's (AMS2: the 1/2 size lit particles, drawn in multiplayer) with two views when they are single-sample 2D
+// outer's (AMS2: the 1/2 size clouds) with two views when they are single-sample 2D
 // textures whose focus clones are the same fraction of focus's size and the PS reads no screen inputs: two-slice
 // copies like the pass's own targets, view 1's rows scaled to the clones' corner of slice 1, which goes into the clones
 // at the pass's end. Off (or a target that does not qualify): MVR pauses there and the focus group draws its own pass.
@@ -398,6 +398,7 @@ struct TestLiveState {
     unsigned sliceTargets = 0, sliceClears = 0;  // B12 step 5, the last live pass: targets read in their slice, clears
     // The last live pass: draws into targets of another size with two views, those targets put into focus's clones.
     unsigned otherDraws = 0, otherTargets = 0;
+    unsigned composites = 0;  // the last live pass: draws that lay a target of the pass over another (CompositeDraw)
     std::string why;  // the latest live pass's failure
     unsigned faults = 0;    // the session's faults at the end of the live pass (MVR stays on)
     bool faultOff = false;  // the live pass off after them
