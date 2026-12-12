@@ -3,7 +3,9 @@
 // otherwise) and is blended into outer at the window edge, inside the hidden margin. Views are _SRGB where the format
 // allows, so filtering and blending run on linear values and untouched focus pixels come out bit for bit.
 // Soft edge: the curve of the Quad-Views-Foveated layer by Matthieu Bucchianeri (ProjectionPS.hlsl, MIT License,
-// https://github.com/mbucchia/Quad-Views-Foveated), or the pre-M7 one (legacyEdge).
+// https://github.com/mbucchia/Quad-Views-Foveated) without its 0.5 floor, or the pre-M7 one (legacyEdge). The game
+// renders bloom, haze and the upscaler per view, so the focus edge differs a little from outer; a weight that jumps to
+// 0.5 there shows that difference as a line.
 // Debug overlay (M4.5): the edges of the blend band (red as the focus frame in the settings GUI's preview: where the
 // focus starts to show; green: from where it is fully sharp) and the gaze point (white ring, blue when frozen).
 
@@ -50,7 +52,7 @@ float FocusWeight(float2 q) {
     if (any(uv <= 0) || any(uv >= 1)) return 0;
     if (smoothen <= 0) return 1;
     float2 s = smoothstep(0, smoothen, uv) - smoothstep(1 - smoothen, 1, uv);
-    return max(0.5, s.x * s.y);
+    return s.x * s.y;  // from 0 on the shown edge: mbucchia's max(0.5, ...) leaves a visible line there
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target {

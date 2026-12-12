@@ -73,7 +73,7 @@
     "horizontal_fixed_offset=0\n"
     "vertical_fixed_offset=0\n"
     "; Soft edge between focus and outer: blend band on each side as a fraction of the focus area (0..0.5, 0 = hard\n"
-    "; edge). As in mbucchia, the focus keeps at least half weight up to its edge.\n"
+    "; edge). The focus fades in from its edge (mbucchia starts it at half weight there).\n"
     "smoothen_focus_view_edges=0.2\n"
     "; 1 = the focus area follows your gaze every frame (dynamic foveated rendering, DFR; needs eye tracking);\n"
     "; 0 = it stays straight ahead plus the fixed offsets (fixed foveated rendering, FFR). It also goes there when the\n"
