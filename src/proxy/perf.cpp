@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common.h"
+#include "dlaa.h"
 #include "fps_hud.h"
 #include "frame.h"
 #include "gpu.h"
@@ -105,7 +106,8 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
         v.dropped = (int64_t)(b.cum.droppedFrames - open.cum.droppedFrames);
     if (const uint64_t n = b.dlssFrames - a.dlssFrames) v.dlssMs = (b.dlssMs - a.dlssMs) / (double)n;
     const NrCost nc = MeasureNr(a.nr, b.nr);
-    v.dlss5 = nc.valid || (Cfg().dlaa && nr::FinalOn());
+    v.fsr = dlaa::GetUpscalerSwitch() == 1;
+    v.dlss5 = nc.valid || (Cfg().dlaa && nr::FinalOn() && !v.fsr);
     if (nc.valid) v.dlss5Ms = nc.totalMs;
     return v;
 }
@@ -457,8 +459,9 @@ NrCost MeasureNr(const nr::Totals& prev, const nr::Totals& cur) {
 }
 
 const char* NrIdleNote() {
-    return !Cfg().dlaa      ? "NVIDIA DLSS is off: turn it on in the settings and restart the game"
+    return !Cfg().dlaa      ? "DLSS is off: turn it on in the settings and restart the game"
            : !nr::FinalOn() ? "DLSS5 is switched off"
+           : dlaa::GetUpscalerSwitch() == 1 ? "DLSS5 runs with NVIDIA DLSS only, not with AMD FSR"
                             : "No images went through DLSS5 in the last second";
 }
 

@@ -122,6 +122,8 @@ Settings Read(const IniFile& ini) {
     const std::string dlss = ini.GetOr("dlaa", "mode", "off");
     s.dlss = dlss == "dlaa" || dlss == "dlss";
     s.dlssUpscale = dlss == "dlss";
+    s.upscaler = ini.GetOr("dlaa", "upscaler", "dlss") == "fsr" ? "fsr" : "dlss";
+    s.fsrSharpness = Clamp(ParseFloat(ini.GetOr("dlaa", "fsr_sharpness", ""), 0), 0, 1);
     if (s.dlssUpscale) {
         s.dlssScale = StoredScale(ini, "render_scale", true);
         s.dlssOuterScale = StoredScale(ini, "outer_render_scale", true);
@@ -248,10 +250,10 @@ const std::vector<KeyRef>& RestartKeys() {
         {"quad", "horizontal_fixed_section", "focus width without eye tracking"},
         {"quad", "vertical_fixed_section", "focus height without eye tracking"},
         {"mvr", "mode", "NVIDIA Multi-View Rendering on/off"},
-        {"dlaa", "mode", "NVIDIA DLSS"},
-        {"dlaa", "render_scale", "DLSS mode"},
-        {"dlaa", "outer_render_scale", "DLSS mode of the periphery"},
-        {"dlaa", "focus_render_scale", "DLSS mode of the focus"},
+        {"dlaa", "mode", "DLSS or FSR"},
+        {"dlaa", "render_scale", "DLSS or FSR mode"},
+        {"dlaa", "outer_render_scale", "DLSS or FSR mode of the periphery"},
+        {"dlaa", "focus_render_scale", "DLSS or FSR mode of the focus"},
         {"timing", "csv_always", "CSV for the whole session"},
         {"timing", "gpu", "GPU timestamps"},
         {"benchmark", "auto_start_s", "benchmark auto start"},

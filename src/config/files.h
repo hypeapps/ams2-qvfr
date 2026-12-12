@@ -25,6 +25,7 @@ struct FileState {
     GameDll gameDll = GameDll::Missing; // x64\openvr_api.dll
     bool spare = false;                 // x64\qvfr\proxy\openvr_api.dll
     bool dlss = false;                  // x64\qvfr\nvngx_dlss.dll (NVIDIA DLSS for [dlaa] mode=dlaa)
+    bool fsr = false;                   // x64\qvfr\amd_fidelityfx_*_dx12.dll, both (AMD FSR)
     // DLSS5 ([nr]): x64\qvfr\nvngx_dlssnr.dll (NVIDIA's model; the mod does not include it) and the mod's forwarder
     // x64\qvfr\nvngx.dll_qvfr_nr.dll. Rows only with nr on (the files are not part of the mod's zip).
     bool nrModel = false, nrForwarder = false;

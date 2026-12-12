@@ -35,8 +35,10 @@ struct Settings {
     bool overlay = false;  // [debug] overlay: the gaze and the blend edges drawn in the game
     // [mvr] (docs/mvr.md): NVIDIA Multi-View Rendering of the focus views in outer's passes
     bool mvr = true;                 // mode=mvr, anything but off (restart)
-    // [dlaa] (docs/dlaa.md): NVIDIA DLSS instead of the game's TAA
+    // [dlaa] (docs/dlaa.md): NVIDIA DLSS or AMD FSR instead of the game's TAA
     bool dlss = false;               // mode=dlaa or dlss (restart)
+    std::string upscaler = "dlss";   // dlss (NVIDIA RTX only) or fsr; live
+    float fsrSharpness = 0;          // fsr_sharpness 0..1, live
     bool dlssUpscale = false;        // mode=dlss
     // The share of each axis the game renders, as the proxy uses it: 1 unless mode=dlss (restart).
     float dlssScale = 1.0f, dlssOuterScale = 1.0f, dlssFocusScale = 1.0f;

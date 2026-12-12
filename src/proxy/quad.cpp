@@ -282,6 +282,8 @@ struct Focus {
 // About one second of frames with both focus groups failing the check; one-off misses (a camera rebuilding its
 // projection right after the builder) only cost that frame's composition.
 constexpr int kProjMissLimit = 144;
+// Each eye group's vertical field of view in radians in the latest frame (0: not known), for any thread (ViewFovY).
+std::atomic<float> g_fovY[kGroups] = {};
 // Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
 constexpr uint64_t kConfirmFrames = 900;
 
@@ -3455,6 +3457,8 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             float cx = 0, cy = 0;
             WindowCenter(e, i, ndc ? ndc[i] : nullptr, cx, cy);
             focus::Place(g_focus.geo, e, cx, cy);
+            g_fovY[i] = std::fabs(std::atan(e.b) - std::atan(e.t));
+            g_fovY[2 + i] = std::fabs(std::atan(e.fb) - std::atan(e.ft));
         }
         g_window.frame = g_frameNo;
         g_window.src = src;
@@ -3717,6 +3721,7 @@ const Switch kSwitches[] = {
     // DLSS, over the ini (-1 = the ini's): presets as NVIDIA numbers them (10 J, 11 K, 12 L, 13 M), scales in percent.
     {"dlss_preset", false, -1, 15, [] { return dlaa::GetPresetSwitch(0); }, [](int v) { dlaa::SetPresetSwitch(0, v); }},
     {"dlss_game_taa", false, 0, 1, [] { return dlaa::GetGameTaaSwitch(); }, [](int v) { dlaa::SetGameTaaSwitch(v); }},
+    {"dlss_upscaler", false, 0, 1, [] { return dlaa::GetUpscalerSwitch(); }, [](int v) { dlaa::SetUpscalerSwitch(v); }},
     {"dlss_jitter", false, -1, 2, [] { return dlaa::GetJitterSwitch(); }, [](int v) { dlaa::SetJitterSwitch(v); }},
     {"dlss_preset_outer", false, -1, 15, [] { return dlaa::GetPresetSwitch(1); },
      [](int v) { dlaa::SetPresetSwitch(1, v); }},
@@ -3820,6 +3825,12 @@ bool SetSwitch(const std::string& name, int value, std::string* why) {
         ok = true;
     });
     return ok;
+}
+
+bool ViewFovY(int group, float& radians) {
+    if (group < 0 || group >= kGroups) return false;
+    radians = g_fovY[group].load(std::memory_order_relaxed);
+    return radians > 0;
 }
 
 Info GetInfo() {

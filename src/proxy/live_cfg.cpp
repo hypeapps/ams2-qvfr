@@ -31,6 +31,7 @@ int From(const Config& c, Key k) {
         case Key::RenderScale: return Round(c.dlaaRenderScale * 100.0f);
         case Key::OuterRenderScale: return Round(c.dlaaOuterRenderScale * 100.0f);
         case Key::FocusRenderScale: return Round(c.dlaaFocusRenderScale * 100.0f);
+        case Key::FsrSharpness: return Round(c.dlaaFsrSharpness * 100.0f);
         case Key::HudDetails: return c.fpsHud.details ? 1 : 0;
         case Key::HudPosition: return c.fpsHud.position;
         case Key::HudGazeFade: return c.fpsHud.gazeFade ? 1 : 0;
@@ -56,6 +57,7 @@ void To(Config& c, Key k, int v) {
         case Key::FocusRenderScale:
             if (RenderScalesLive(c)) c.dlaaFocusRenderScale = std::clamp(v, 33, 100) / 100.0f;
             break;
+        case Key::FsrSharpness: c.dlaaFsrSharpness = std::clamp(v, 0, 100) / 100.0f; break;
         case Key::HudDetails: c.fpsHud.details = v != 0; break;
         case Key::HudPosition: c.fpsHud.position = std::clamp(v, 0, (int)hud::kPositions - 1); break;
         case Key::HudGazeFade: c.fpsHud.gazeFade = v != 0; break;
@@ -127,6 +129,7 @@ const char* IniKey(Key k) {
         case Key::RenderScale: return "render_scale";
         case Key::OuterRenderScale: return "outer_render_scale";
         case Key::FocusRenderScale: return "focus_render_scale";
+        case Key::FsrSharpness: return "fsr_sharpness";
         case Key::HudDetails: return "details";
         case Key::HudPosition: return "position";
         case Key::HudGazeFade: return "gaze_fade";

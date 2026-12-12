@@ -49,13 +49,15 @@ enum class Tab { Rendering, EyeTracking, Dlss5, Hud, Count };
 const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Performance overlay"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
-// DLSS5 on the final images, the performance overlay shown now, or DLSS instead of the game's TAA (dlaa.h).
-enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn };
+// DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
+// two runs (dlaa.h).
+enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn, Upscaler };
 
-// When a row shows (quad views or stereo) and when it is in effect (else dimmed).
+// When a row shows (quad views or stereo, DLSS or FSR) and when it is in effect (else dimmed).
 enum Need : unsigned {
-    QuadOnly = 1, StereoOnly = 2,            // shown
-    NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128  // in effect
+    QuadOnly = 1, StereoOnly = 2, DlssOnly = 512, FsrOnly = 1024,  // shown
+    NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128,  // in effect
+    NeedBoth = 256  // both upscalers can run
 };
 
 const char* const kDlssPresets[] = {"F", "J", "K", "L", "M"};
@@ -63,6 +65,7 @@ const int kDlssPresetValues[] = {6, 10, 11, 12, 13};
 // DLSS's modes as the settings app's tiles: name and render scale; the tile's bar is the share of pixels (scale squared).
 const char* const kScales[] = {"DLAA", "Quality", "Balanced", "Performance", "Ultra performance"};
 const int kScaleValues[] = {100, 67, 58, 50, 33};
+const char* const kUpscalers[] = {"NVIDIA DLSS", "AMD FSR"};
 const char* const kLayouts[] = {"Full", "Minimal"};
 const int kLayoutValues[] = {1, 0};
 const char* const kPositions[] = {"Bottom", "Top", "Left", "Right"};
@@ -140,7 +143,8 @@ Item Logged(Item it, const char* name) {
 }
 // A DLSS view as the settings app shows it: the name, what it is and the preset, then the mode tiles.
 Item PresetItem(Tab t, const char* label, const char* desc, L k, unsigned need) {
-    Item it = WithOptions(LiveItem(t, R::Choice, label, nullptr, k, need | NeedDlss), kDlssPresets, kDlssPresetValues);
+    Item it = WithOptions(LiveItem(t, R::Choice, label, nullptr, k, need | NeedDlss | DlssOnly), kDlssPresets,
+                          kDlssPresetValues);
     it.desc = desc;
     it.optLabel = "Preset";
     return it;
@@ -167,18 +171,29 @@ std::vector<Item> MakeItems() {
         it.need = QuadOnly | NeedMvr;
         v.push_back(it);
     }
-    v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS",
+    v.push_back(Needs({rn, R::Toggle, "DLSS or FSR",
                        "Replaces the game's TAA. Turns back on only in a game started with it", Src::DlssOn},
                       NeedDlss));
+    v.push_back(Needs(WithOptions({rn, R::Choice, "Upscaler", "FSR has the same modes as DLSS, without the presets",
+                                   Src::Upscaler},
+                                  kUpscalers),
+                      NeedDlss | NeedBoth));
+    v.push_back(Needs(WithRange(LiveItem(rn, R::Value, "FSR sharpening", "On top of the game's own sharpening. 0 is off",
+                                         L::FsrSharpness),
+                                0, 100, 5, "%.0f%%", 1),
+                      NeedDlss | FsrOnly));
     v.push_back(Needs({rn, R::Toggle, "NVIDIA DLSS5",
                        "NVIDIA's model reworks the light and materials of the image. Turns DLSS on", Src::NrOn},
-                      NeedDlss | NeedNrFiles));
-    v.push_back(Head(rn, "DLSS presets and modes"));
+                      NeedDlss | NeedNrFiles | DlssOnly));
+    v.push_back(Needs(Head(rn, "Presets and modes"), DlssOnly));
     v.push_back(PresetItem(rn, "Focus", "The sharp area you look at", L::FocusPreset, QuadOnly));
+    v.push_back(Needs(Head(rn, "Focus"), QuadOnly | FsrOnly));  // the preset rows name the views with DLSS
     v.push_back(ModeItem(rn, "Focus mode", L::FocusRenderScale, QuadOnly));
     v.push_back(PresetItem(rn, "Periphery", "The whole field of view", L::OuterPreset, QuadOnly));
+    v.push_back(Needs(Head(rn, "Periphery"), QuadOnly | FsrOnly));
     v.push_back(ModeItem(rn, "Periphery mode", L::OuterRenderScale, QuadOnly));
     v.push_back(PresetItem(rn, "Image", "The image of each eye", L::Preset, StereoOnly));
+    v.push_back(Needs(Head(rn, "Image"), StereoOnly | FsrOnly));
     v.push_back(ModeItem(rn, "Mode", L::RenderScale, StereoOnly));
 
     // Eye tracking and the focus area.
@@ -357,9 +372,12 @@ bool Passive(const Item& it) { return it.kind == R::Head; }
 
 bool QuadSession() { return Cfg().quadMode == QuadMode::Quad; }
 
+// FSR is the upscaler: its rows show in place of the DLSS presets and DLSS5, which run with NVIDIA DLSS only.
+bool Fsr() { return dlaa::GetUpscalerSwitch() == 1; }
+
 std::vector<Tab> Tabs() {
     std::vector<Tab> t = {Tab::Rendering, Tab::EyeTracking};
-    if (Cfg().nrMode || nr::FinalOn()) t.push_back(Tab::Dlss5);
+    if ((Cfg().nrMode || nr::FinalOn()) && !Fsr()) t.push_back(Tab::Dlss5);
     t.push_back(Tab::Hud);
     return t;
 }
@@ -368,6 +386,7 @@ bool Shown(const Item& it) {
     if (it.tab != g.tab) return false;
     if ((it.need & QuadOnly) && !QuadSession()) return false;
     if ((it.need & StereoOnly) && QuadSession()) return false;
+    if ((it.need & (Fsr() ? DlssOnly : FsrOnly)) != 0) return false;
     return true;
 }
 
@@ -394,7 +413,7 @@ bool Unavailable(const Item& it) {
     const Config& c = Cfg();
     return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
-           ((it.need & NeedNrFiles) && !NrFiles());
+           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice());
 }
 
 // Some view renders below its size at the scales chosen now.
@@ -454,6 +473,7 @@ int ValueOf(const Item& it) {
         case Src::NrOn: return nr::FinalOn() ? 1 : 0;
         case Src::HudShow: return hud::Current().enabled ? 1 : 0;
         case Src::DlssOn: return DlssRuns() ? 1 : 0;
+        case Src::Upscaler: return dlaa::GetUpscalerSwitch();
     }
     return 0;
 }
@@ -467,6 +487,7 @@ bool Changed(const Item& it) {
         case Src::HudShow: return hud::Current().enabled != IniCfg().fpsHud.enabled;
         case Src::NrOn: return nr::FinalOn() != NrIni();
         case Src::DlssOn: return DlssRuns() != IniCfg().dlaa;
+        case Src::Upscaler: return Cfg().dlaa && dlaa::GetUpscalerSwitch() != IniCfg().dlaaUpscaler;
     }
     return false;
 }
@@ -482,6 +503,7 @@ void SetValue(const Item& it, int v) {
         case Src::HudShow: hud::SetEnabled(v != 0); break;
         case Src::NrOn: nr::SetFinal(v != 0); break;
         case Src::DlssOn: dlaa::SetGameTaaSwitch(v ? 0 : 1); break;
+        case Src::Upscaler: dlaa::SetUpscalerSwitch(v); break;
     }
 }
 
@@ -497,6 +519,9 @@ void ClearValue(const Item& it) {
             break;
         case Src::DlssOn:
             if (Cfg().dlaa) dlaa::SetGameTaaSwitch(IniCfg().dlaa ? 0 : 1);
+            break;
+        case Src::Upscaler:
+            if (Changed(it)) dlaa::SetUpscalerSwitch(IniCfg().dlaaUpscaler);
             break;
     }
 }
@@ -545,6 +570,7 @@ IniEntry IniOf(const Item& it) {
         case Src::HudShow: return {"fps_hud", "enabled", v ? "1" : "0"};
         case Src::NrOn: return {"nr", "mode", v ? "final" : "off"};
         case Src::DlssOn: return {"dlaa", "mode", v ? (Upscales() ? "dlss" : "dlaa") : "off"};
+        case Src::Upscaler: return {"dlaa", "upscaler", v ? "fsr" : "dlss"};
     }
     return {};
 }
@@ -962,8 +988,9 @@ void Side(V& v) {
             v.stats.push_back({!c.dlaa       ? "Off"
                                : !DlssRuns() ? "Game's TAA"
                                : Upscales()  ? "Upscaling"
+                               : Fsr()       ? "Native AA"
                                              : "DLAA",
-                               "DLSS"});
+                               Fsr() ? "FSR" : "DLSS"});
             v.preview = Preview();
             break;
         }
@@ -996,7 +1023,7 @@ void Side(V& v) {
             v.stats = g.stats;
             v.detailsHead = "DLSS5 cost";
             v.details = g.details;
-            v.sideNote = c.dlaa ? g.statsNote : "NVIDIA DLSS is off in this game session";
+            v.sideNote = c.dlaa ? g.statsNote : "DLSS is off in this game session";
             break;
         case Tab::Hud:
             v.sideHead = "Hotkey";
@@ -1094,7 +1121,8 @@ V Picture() {
             r.dim = !InEffect(*it);
             if (it->kind == R::Value) r.fill = (float)(val - it->min) / (float)(std::max)(it->max - it->min, 1);
             if (it->kind == R::Choice) {
-                for (int k = 0; k < it->count; ++k) r.options.push_back(it->names[k]);
+                for (int k = 0; k < it->count; ++k)
+                    r.options.push_back(it->tiles && k == 0 && Fsr() ? "Native AA" : it->names[k]);
                 r.option = OptionOf(*it, val);
             }
             if (it->tiles) {
@@ -1112,7 +1140,7 @@ V Picture() {
         if (const Config& c = Cfg();
             it->gazeKey && c.gazeKeyMod == VK_RCONTROL && c.gazeKey >= VK_F1 && c.gazeKey <= VK_F24)
             r.keys = {"Right Ctrl", "F" + std::to_string(c.gazeKey - VK_F1 + 1)};
-        if (it->tiles && Unavailable(*it) && Cfg().dlaa) r.hint = "Changes only in a game started with DLSS upscaling";
+        if (it->tiles && Unavailable(*it) && Cfg().dlaa) r.hint = "Changes only in a game started with upscaling";
         if ((it->need & NeedNrFiles) && !NrFiles())
             r.hint = "Needs NVIDIA's model nvngx_dlssnr.dll in x64\\qvfr: see NVIDIA DLSS5 in the settings app";
         v.rows.push_back(std::move(r));

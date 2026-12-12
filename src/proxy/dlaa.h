@@ -48,6 +48,12 @@ void SetPresetSwitch(int which, int preset);
 // frame start.
 int GetGameTaaSwitch();
 void SetGameTaaSwitch(int on);
+// Benchmark sequence switch dlss_upscaler: 0 = DLSS, 1 = AMD FSR ([dlaa] upscaler, fsr.h); applied at the next TAA
+// resolve, an upscaler not available here leaves the current one. Before one runs: the ini's.
+int GetUpscalerSwitch();
+void SetUpscalerSwitch(int fsrOn);
+// A choice between the upscalers makes sense: both can run here, or the one of the start did not.
+bool UpscalerChoice();
 // Benchmark sequence switch dlss_jitter: the jitter sequence while DLSS runs (jitter_seq.h: 0 the game's, 1 full range
 // with the game's 8 phases, 2 full range with NVIDIA's phase count); -1 = [dlaa] jitter. Latched per engine frame.
 int GetJitterSwitch();

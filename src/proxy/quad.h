@@ -48,6 +48,9 @@ void LastWindowCpu(double groupMs[4]);
 // mvr_gbuffer_ps, mvr_direct_extract, mvr_native_targets, follow_gaze, gaze_overlay). False: no such switch, or it is unavailable (`why`).
 bool GetSwitch(const std::string& name, int& value, std::string* why = nullptr);
 bool SetSwitch(const std::string& name, int value, std::string* why = nullptr);
+// Any thread: the vertical field of view in radians of eye group `group` (0 outer L, 1 outer R, 2 focus L, 3 focus R) in
+// the latest frame. False outside quad views.
+bool ViewFovY(int group, float& radians);
 // What the settings panel shows of this session: the focus groups run (on), MVR draws (mvr) and is installed, the
 // outer and focus texture sizes per eye, the scene sizes under DLSS upscaling (0: none), where the latest focus window
 // came from, the 1:1 grid and the focus window's size in it (grid pixels).

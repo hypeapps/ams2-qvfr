@@ -13,10 +13,13 @@
     x64\qvfr\proxy\openvr_api.dll               spare copy of the proxy (the GUI's Repair)
     x64\qvfr\nvngx_dlss.dll                     NVIDIA DLSS runtime for [dlaa] mode=dlaa (NVIDIA RTX SDKs license in
                                                 licenses\nvidia-rtx-sdks-LICENSE.txt)
+    x64\qvfr\amd_fidelityfx_*_dx12.dll          AMD's signed FSR runtime for graphics cards without DLSS (AMD's license
+                                                in licenses\amd-fsr-sdk-LICENSE.md)
     x64\qvfr\README.md, x64\qvfr\licenses\      README, the mod's license and the third-party licenses
   No qvfr.ini: the proxy and the GUI create the default one, so an update keeps the player's settings.
-  Every binary is checked (the Valve and OpenComposite DLLs by MD5, the DLSS DLL by SHA256, the spare proxy against the
-  proxy). The build must have the DLSS SDK (tools\fetch_dlss_sdk.ps1 before .\build.ps1), so that the proxy has DLAA.
+  Every binary is checked (the Valve and OpenComposite DLLs by MD5, the DLSS and FSR DLLs by SHA256, the spare proxy
+  against the proxy). The build must have the DLSS and FSR SDKs (tools\fetch_dlss_sdk.ps1 and tools\fetch_fsr_sdk.ps1
+  before .\build.ps1), so that the proxy has both.
   Entries use forward slashes (Compress-Archive in Windows PowerShell 5.1 writes backslashes).
 
 .EXAMPLE
@@ -40,6 +43,11 @@ $OpenCompositeDir = Join-Path $root "third_party\opencomposite-1.0.1539"
 $OpenCompositeCommit = "a27e7e6a64bdcd1eff6b7fba1ea2ea34bcf1273d"
 $DlssSdk = Join-Path $root "third_party\dlss-310.9.16"
 $DlssSha256 = "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"  # nvngx_dlss.dll 310.9.16 (fetch_dlss_sdk.ps1)
+$FsrSdk = Join-Path $root "third_party\fsr-2.4.0"
+$FsrSha256 = [ordered]@{  # AMD FSR SDK 2.4.0 (fetch_fsr_sdk.ps1)
+    "amd_fidelityfx_loader_dx12.dll"   = "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+    "amd_fidelityfx_upscaler_dx12.dll" = "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+}
 
 function Md5($p) { (Get-FileHash $p -Algorithm MD5).Hash.ToLower() }
 function Need($p) { if (-not (Test-Path $p)) { throw "$p not found. Run .\build.ps1 first." }; $p }
@@ -64,6 +72,13 @@ if (-not (Test-Path $dlss)) {
     throw "$dlss not found: the build has no DLSS SDK, so the proxy has no DLAA. Run .\tools\fetch_dlss_sdk.ps1, then .\build.ps1."
 }
 if ((Get-FileHash $dlss -Algorithm SHA256).Hash.ToLower() -ne $DlssSha256) { throw "$dlss is not the pinned NVIDIA DLSS 310.9.16 DLL." }
+foreach ($f in $FsrSha256.GetEnumerator()) {
+    $p = Join-Path $build "qvfr\$($f.Key)"
+    if (-not (Test-Path $p)) {
+        throw "$p not found: the build has no AMD FSR SDK. Run .\tools\fetch_fsr_sdk.ps1, then .\build.ps1."
+    }
+    if ((Get-FileHash $p -Algorithm SHA256).Hash.ToLower() -ne $f.Value) { throw "$p is not the pinned AMD FSR SDK 2.4.0 DLL." }
+}
 if ((Md5 $valve) -ne $ValveMd5) { throw "$valve is not the official Valve 0.9.12 DLL." }
 if ((Md5 $oc) -ne $OpenCompositeMd5) { throw "$oc is not the pinned OpenComposite build (MD5 $OpenCompositeMd5)." }
 if ((Md5 $spare) -ne (Md5 $proxy)) { throw "$spare is not the same build as $proxy. Run .\build.ps1 first." }
@@ -85,6 +100,8 @@ $files = [ordered]@{
     "x64/qvfr/proxy/openvr_api.dll"                = $spare
     "x64/qvfr/nvngx_dlss.dll"                      = $dlss
     "x64/qvfr/nvngx.dll_qvfr_nr.dll"               = $nrLoader
+    "x64/qvfr/amd_fidelityfx_loader_dx12.dll"      = Join-Path $build "qvfr\amd_fidelityfx_loader_dx12.dll"
+    "x64/qvfr/amd_fidelityfx_upscaler_dx12.dll"    = Join-Path $build "qvfr\amd_fidelityfx_upscaler_dx12.dll"
     "x64/qvfr/README.md"                           = Need (Join-Path $root "README.md")
     "x64/qvfr/licenses/LICENSE.md"                 = Need (Join-Path $root "LICENSE.md")
     "x64/qvfr/licenses/THIRD_PARTY.md"             = Need (Join-Path $root "THIRD_PARTY.md")
@@ -97,6 +114,7 @@ $files = [ordered]@{
     "x64/qvfr/licenses/barlowcondensed-OFL.txt"    = Need (Join-Path $root "third_party\fonts\barlowcondensed\OFL.txt")
     "x64/qvfr/licenses/tabler-icons-LICENSE.txt"   = Need (Join-Path $root "third_party\fonts\tabler-icons\LICENSE")
     "x64/qvfr/licenses/nvidia-rtx-sdks-LICENSE.txt" = Need (Join-Path $DlssSdk "LICENSE.txt")
+    "x64/qvfr/licenses/amd-fsr-sdk-LICENSE.md"     = Need (Join-Path $FsrSdk "LICENSE.md")
     "x64/qvfr/licenses/nvapi-LICENSE.txt"          = Need (Join-Path $root "third_party\nvapi-r615\License.txt")
 }
 foreach ($f in Get-ChildItem $OpenCompositeDir -File) { $files["x64/qvfr/opencomposite/$($f.Name)"] = $f.FullName }

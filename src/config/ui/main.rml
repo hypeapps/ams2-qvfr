@@ -18,7 +18,7 @@
         </div>
         <div class="nav" data-class-active="page == 0" data-event-click="page = 0"><span class="icon"></span><span class="ntext">Settings</span></div>
         <div class="nav" data-class-active="page == 1" data-event-click="page = 1"><span class="icon"></span><span class="ntext">Resolution</span></div>
-        <div class="nav" data-class-active="page == 6" data-event-click="page = 6"><span class="icon"></span><span class="ntext">DLSS</span></div>
+        <div class="nav" data-class-active="page == 6" data-event-click="page = 6"><span class="icon"></span><span class="ntext">DLSS and FSR</span></div>
         <div class="nav" data-class-active="page == 5" data-event-click="page = 5"><span class="icon"></span><span class="ntext">Performance overlay</span></div>
         <div class="nav" data-class-active="page == 2" data-event-click="page = 2"><span class="icon"></span><span class="ntext">Status</span></div>
         <div class="nav" data-class-active="page == 3" data-event-click="page = 3"><span class="icon"></span><span class="ntext">Files</span></div>
@@ -465,55 +465,86 @@
 
         <!-- ============================================================ DLSS -->
         <div data-if="page == 6">
-            <h1>DLSS</h1>
+            <h1>DLSS and FSR</h1>
             <p class="lead">Changes save automatically and most take effect within a second, even while you drive.</p>
 
             <div class="card">
-                <div class="chead"><span class="ctitle">DLSS</span><span class="icon"></span></div>
+                <div class="chead"><span class="ctitle">DLSS and FSR</span><span class="icon"></span></div>
                 <div class="cbody">
-                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; !dlss_dll">
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; !dlss_dll &amp;&amp; !fsr_on">
                         <span class="banner-title">nvngx_dlss.dll is missing in x64\qvfr.</span>
                         NVIDIA DLSS cannot start without it, so the game's own TAA stays. Unpack the mod's zip again.
                     </div>
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; dlss_refused">
+                        <span class="banner-title">NVIDIA DLSS could not start ({{ log_when }}).</span>
+                        It needs an NVIDIA RTX graphics card and a current driver, so the game's own TAA stayed. On other graphics cards choose AMD FSR.
+                    </div>
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; fsr_on &amp;&amp; !fsr_dll">
+                        <span class="banner-title">AMD's FSR files are missing in x64\qvfr.</span>
+                        FSR needs amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll there. Unpack the mod's zip again.
+                    </div>
                     <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off">
                         <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
-                        NVIDIA DLSS replaces the game's TAA: choose TAA in the game's graphics options.
+                        DLSS and FSR replace the game's TAA: choose TAA in the game's graphics options.
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">NVIDIA DLSS <span class="tag" data-if="rs_dlss">Game restart needed</span></div>
-                            <div class="desc">Replaces the game's TAA. NVIDIA RTX graphics cards only. Needs TAA on in the game.</div>
+                            <div class="name">DLSS or FSR <span class="tag" data-if="rs_dlss">Game restart needed</span></div>
+                            <div class="desc">Replaces the game's TAA. Needs TAA on in the game.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="dlss"/><div class="knob"/></div>
                         </div>
                     </div>
-                    <div class="row">
+                    <div class="row" data-if="dlss">
+                        <div class="label">
+                            <div class="name">Upscaler</div>
+                            <div class="desc">DLSS needs an NVIDIA RTX graphics card. FSR also runs on others and is experimental</div>
+                        </div>
+                        <div class="control">
+                            <div class="seg">
+                                <button data-class-on="upscaler == 'dlss'" data-event-click="upscaler = 'dlss'">NVIDIA DLSS</button>
+                                <button data-class-on="upscaler == 'fsr'" data-event-click="upscaler = 'fsr'">AMD FSR</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="dlss &amp;&amp; fsr_on">
+                        <div class="label">
+                            <div class="name">FSR sharpening</div>
+                            <div class="desc">On top of the game's own sharpening. 0 is off</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="fsr_sharpness + '%'"/></div><input type="range" min="0" max="100" step="5" data-value="fsr_sharpness"/></div>
+                            <div class="value"><span class="num">{{ fsr_sharpness }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="!fsr_on">
                         <div class="label">
                             <div class="name">NVIDIA DLSS5 <span class="tag" data-if="rs_nr">Game restart needed</span></div>
-                            <div class="desc">NVIDIA's model reworks the light and materials of the finished image. Turns NVIDIA DLSS on. NVIDIA RTX only. Tune it below, or in the headset with right Ctrl + F2</div>
+                            <div class="desc">NVIDIA's model reworks the light and materials of the finished image. Turns DLSS on. NVIDIA RTX only. Tune it below, or in the headset with right Ctrl + F2</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="nr"/><div class="knob"/></div>
                         </div>
                     </div>
-                    <div class="banner gaze-warn withbtn" data-if="nr &amp;&amp; !nr_files">
+                    <div class="banner gaze-warn withbtn" data-if="nr &amp;&amp; !nr_files &amp;&amp; !fsr_on">
                         <span class="btext"><span class="banner-title">{{ nr_missing }} missing in x64\qvfr.</span>DLSS5 cannot start. <span data-if="!nr_model">The mod does not include NVIDIA's DLSS5 model: download nvngx_dlssnr.dll and put it in x64\qvfr.</span><span data-if="nr_model">Install the mod again.</span></span>
                         <button class="primary" data-if="!nr_model" data-event-click="open_url('dlssnr')">Download</button>
                     </div>
-                    <div class="banner gaze-warn" data-if="nr &amp;&amp; nr_driver_old">
+                    <div class="banner gaze-warn" data-if="nr &amp;&amp; nr_driver_old &amp;&amp; !fsr_on">
                         <span class="banner-title">DLSS5 needs a newer NVIDIA driver ({{ log_when }}).</span>
-                        The installed driver could not start NVIDIA's DLSS5 model, so the game ran with NVIDIA DLSS only. Update the NVIDIA driver.
+                        The installed driver could not start NVIDIA's DLSS5 model, so the game ran with DLSS only. Update the NVIDIA driver.
                     </div>
                     <div class="dlss" data-if="dlss">
-                        <div class="dintro">Preset is the DLSS model. F (periphery default) costs about half of K. K (focus default) is light on the GPU. M shows less ghosting behind mirrors and cars, but costs much more.</div>
+                        <div class="dintro" data-if="fsr_on">FSR 4 on graphics cards that support it, FSR 3.1 on all others. The DLSS presets have no effect on FSR.</div>
+                        <div class="dintro" data-if="!fsr_on">Preset is the DLSS model. F (periphery default) costs about half of K. K (focus default) is light on the GPU. M shows less ghosting behind mirrors and cars, but costs much more.</div>
                         <div class="dview" data-for="v : dlss_views">
                             <div class="dhead">
                                 <div class="dtitle">
                                     <span class="dname">{{ v.name }}</span><span class="ddesc">{{ v.desc }}</span><span class="tag" data-if="v.restart">Game restart needed</span>
                                 </div>
-                                <span class="dlabel">Preset</span>
-                                <div class="seg small">
+                                <span class="dlabel" data-if="!fsr_on">Preset</span>
+                                <div class="seg small" data-if="!fsr_on">
                                     <button data-class-on="v.preset == 'f'" data-event-click="dlss_preset(v.id, 'f')">F</button>
                                     <button data-class-on="v.preset == 'j'" data-event-click="dlss_preset(v.id, 'j')">J</button>
                                     <button data-class-on="v.preset == 'k'" data-event-click="dlss_preset(v.id, 'k')">K</button>
@@ -523,7 +554,7 @@
                             </div>
                             <div class="tiles">
                                 <div class="tile" data-for="m, i : dlss_modes" data-class-on="v.mode == i" data-event-click="dlss_mode(v.id, i)">
-                                    <div class="tname">{{ m.name }}</div>
+                                    <div class="tname">{{ fsr_on &amp;&amp; i == 0 ? 'Native AA' : m.name }}</div>
                                     <div class="tvalue"><span class="num">{{ m.pct }}</span><span class="unit">%</span></div>
                                     <div class="tbar"><div class="tfill" data-style-width="m.bar"/></div>
                                 </div>
@@ -535,7 +566,7 @@
                 </div>
             </div>
 
-            <div class="card" data-if="nr">
+            <div class="card" data-if="nr &amp;&amp; !fsr_on">
                 <div class="chead"><span class="ctitle">DLSS5</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="row">

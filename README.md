@@ -8,7 +8,7 @@ The mod puts both together for each eye before the image goes to the headset.
 
 You get a sharp image where you look and render far fewer pixels, so you have headroom for higher settings or a steadier frame rate.
 
-On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution).
+On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it can use AMD FSR.
 
 ## Install
 
@@ -50,8 +50,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
   the debug options. Eye tracking includes the time the focus waits when the tracker loses your eyes, and a switch that
   shows your gaze and the focus edges in the game.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
-- **DLSS** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) and [NVIDIA DLSS5](#nvidia-dlss5) on or off and
-  their options.
+- **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
+  [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
 - **Performance overlay** sets up the performance overlay in the headset (right Ctrl + F3, see
   [below](#performance-overlay)).
 - **Status** lists the problems found at the last game start and what the mod detected, such as the headset, the
@@ -78,9 +78,9 @@ NVIDIA DLSS replaces the game's temporal anti-aliasing, TAA. The mod gives DLSS 
 include the cars and wheels, and the game's depth and camera jitter. It runs DLSS for each of the four views. The DLSS
 file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 
-- **Requirements.** You need an NVIDIA RTX graphics card. In the game's graphics options, turn **TAA on and MSAA off**.
+- **Requirements.** You need an NVIDIA RTX graphics card. For other cards, see [AMD FSR](#amd-fsr). In the game's graphics options, turn **TAA on and MSAA off**.
   Without them, the game keeps its own anti-aliasing.
-- **Turn it on.** Open the **DLSS** page of the settings app and turn on **NVIDIA DLSS**. Then restart the game.
+- **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **DLSS or FSR**. Then restart the game.
   DLSS is off by default and starts in the DLAA mode.
 - **Mode.** DLAA renders at 100% and does not upscale. It gives calmer edges and a sharper image than the game's TAA.
   With Super Resolution, the game renders fewer pixels and DLSS upscales them to the size of each view. The Super
@@ -101,16 +101,37 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
 
+## AMD FSR
+
+On graphics cards without NVIDIA DLSS, the mod can replace the game's TAA with AMD FSR. It uses the same switch and the
+same modes as DLSS, and the same image data from the game. AMD's files come with the mod in `x64\qvfr\`.
+
+- **Experimental.** We tested FSR 3.1 in the game, on an NVIDIA RTX 5090 only. We have no AMD or Intel graphics card, so
+  FSR there, and FSR 4 in general, is untested. If you try it, please [send us your log](#issue-reporting).
+- **Turn it on.** In the game's graphics options, turn **TAA on and MSAA off**. Open the **DLSS and FSR** page of the
+  settings app, turn on **DLSS or FSR**, set **Upscaler** to **AMD FSR** and restart the game. The modes work as
+  described above. The presets belong to DLSS and have no effect on FSR.
+- **Upscaler.** **NVIDIA DLSS** is the default and needs an RTX graphics card. You can change the upscaler while you
+  drive, with a short hitch.
+- **Version.** AMD's runtime chooses FSR 4 on the graphics cards it supports and FSR 3.1 on all others.
+  `[dlaa] fsr_version=3` in `qvfr.ini` always takes FSR 3.1.
+- **On NVIDIA RTX.** To compare the two, change **Upscaler** on the **Rendering** tab of the settings in the headset
+  (right Ctrl + F2). FSR cost more than DLSS in our test on an RTX 5090: 0.9 ms more GPU time and 0.75 ms more CPU time
+  per frame.
+- **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
+  on the **Rendering** tab in the headset.
+
 ## NVIDIA DLSS5
 
 DLSS5 is NVIDIA's neural rendering model. It reworks the light and materials of the finished image, in the focus and
 in the outer view. It works on the DLSS image and uses its motion vectors and depth. Turning DLSS5 on also turns DLSS
-on, and turning DLSS off also turns DLSS5 off.
+on, and turning DLSS off also turns DLSS5 off. DLSS5 runs with NVIDIA DLSS only: with AMD FSR its options are hidden and
+it pauses, and it comes back with DLSS.
 
 - **Requirements.** DLSS5 needs everything DLSS needs, and NVIDIA's model `nvngx_dlssnr.dll` in `x64\qvfr\`. The mod
   does not include the model. When the model is missing, the settings app shows a **Download** button under the DLSS5
   switch. You can also download it here: https://github.com/RankFTW/rhi-repo/releases/tag/dlssnr-310.9.16
-- **Turn it on.** Open the **DLSS** page of the settings app and turn on **NVIDIA DLSS5**. DLSS5 is off by default.
+- **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **NVIDIA DLSS5**. DLSS5 is off by default.
   Its options are in the **DLSS5** card: intensity, style, preset, strength, local tone and structure, auto mask, and how
   the outer view goes through the model. For the outer view, you choose on or off, the resolution, the area, and
   evaluation together with the focus or separately.
@@ -141,6 +162,7 @@ The minimal one shows the frame rate and the GPU and CPU frame times, each with 
 - Eye tracking is optional. Without it, you get fixed foveated rendering and the focus stays in the middle.
 - MSAA or TAA in the game. MSAA has had the most testing. With TAA, the focus views keep their own TAA history.
 - For DLSS: an NVIDIA RTX graphics card, and TAA on and MSAA off in the game.
+- For AMD FSR: a DirectX 12 graphics card, and TAA on and MSAA off in the game.
 - For DLSS5: the same, and NVIDIA's model `nvngx_dlssnr.dll`, which the mod does not include.
 
 ## Compatibility notes
@@ -190,4 +212,6 @@ any noncommercial purpose. [THIRD_PARTY.md](THIRD_PARTY.md) lists the third-part
 includes OpenComposite unmodified, under the GPLv3. THIRD_PARTY.md and `x64\qvfr\opencomposite\SOURCE.txt` link to its
 source code. The mod includes NVIDIA DLSS unmodified, under the NVIDIA RTX SDKs License. The license text is in
 `x64\qvfr\licenses\nvidia-rtx-sdks-LICENSE.txt`. The mod does not include NVIDIA's DLSS5 model, `nvngx_dlssnr.dll`.
-NVIDIA and DLSS are trademarks of NVIDIA Corporation. NVIDIA does not sponsor or endorse this mod.
+NVIDIA and DLSS are trademarks of NVIDIA Corporation. NVIDIA does not sponsor or endorse this mod. The mod includes AMD's
+FSR runtime unmodified, under AMD's license in `x64\qvfr\licenses\amd-fsr-sdk-LICENSE.md`. AMD and FSR are trademarks of
+Advanced Micro Devices, Inc. AMD does not sponsor or endorse this mod.

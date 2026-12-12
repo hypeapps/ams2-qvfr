@@ -329,6 +329,14 @@ struct Config {
     float dlaaRenderScale = 0.67f;
     float dlaaOuterRenderScale = 0.67f;
     float dlaaFocusRenderScale = 0.67f;
+    // [dlaa] upscaler (live): 0 dlss, 1 fsr (AMD FSR 4 where the GPU has it, else 3.1, fsr.h).
+    int dlaaUpscaler = 0;
+    int dlaaFsrVersion = 0;           // [dlaa] fsr_version (a change needs a restart): 0 the newest the runtime offers, 3 the newest FSR 3.x
+    float dlaaFsrSharpness = 0.0f;    // [dlaa] fsr_sharpness (live): FSR's own sharpening, 0 = off .. 1
+    // FSR's depth: the game's linear depth (view z / far) as reversed depth with an infinite far plane,
+    // near / (linear * far); FSR then reads view z in metres. fsr_near and fsr_far in metres (live).
+    float dlaaFsrNear = 0.015f;
+    float dlaaFsrFar = 50000.0f;
     int dlaaPreset = 0;               // DLSS render preset hint for DLAA: 0 = DLSS default, 10 = J, 11 = K, ...
     int dlaaOuterPreset = 6;          // quad views: outer_preset (F when absent) and focus_preset (preset when absent), live
     int dlaaFocusPreset = 0;

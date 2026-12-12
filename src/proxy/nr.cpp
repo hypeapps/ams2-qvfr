@@ -12,6 +12,7 @@
 
 #include "common.h"
 #include "diag.h"
+#include "dlaa.h"
 #include "gpu.h"
 #include "nr_bridge.h"
 
@@ -822,13 +823,18 @@ void FinalEyeImpl(ID3D11DeviceContext* c, int eye, ID3D11Texture2D*& focus, ID3D
 
 }  // namespace
 
+// DLSS5 runs with NVIDIA DLSS only: it pauses while AMD FSR is the upscaler and goes on with DLSS.
+static bool WithFsr() { return dlaa::GetUpscalerSwitch() == 1; }
+
 bool Wanted(int view) {
     const int i = ImageOf(view);
     return ModeNow() != 0 && (i == 0 || i == 1 || (i >= 2 && OuterNow())) && !g_failed &&
-           g_active.load(std::memory_order_relaxed);
+           g_active.load(std::memory_order_relaxed) && !WithFsr();
 }
 
-bool WantedFinal() { return ModeNow() == 2 && !g_failed && g_active.load(std::memory_order_relaxed); }
+bool WantedFinal() {
+    return ModeNow() == 2 && !g_failed && g_active.load(std::memory_order_relaxed) && !WithFsr();
+}
 
 float Smoothen(float ini) {
     const float step = kSteps[g_step.load()].smoothen;

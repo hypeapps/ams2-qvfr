@@ -9,9 +9,10 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 
 | File in the game folder | Third-party parts | License |
 |---|---|---|
-| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; the DLSS5 bridge of nr-bridge; for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; MIT, FreeType License, SIL Open Font License 1.1 |
+| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; the DLSS5 bridge of nr-bridge; the AMD FSR backend and its D3D12 bridge of Sim-QVFR; for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; PolyForm Noncommercial 1.0.0; MIT, FreeType License, SIL Open Font License 1.1 |
 | `x64\qvfr\nvngx.dll_qvfr_nr.dll` | The loader of the mod for NVIDIA's DLSS5 model, ported from nr-bridge | MIT (notice below) |
 | `x64\qvfr\nvngx_dlss.dll` | NVIDIA DLSS 310.9.16 runtime, unmodified | NVIDIA RTX SDKs License (see below) |
+| `x64\qvfr\amd_fidelityfx_loader_dx12.dll`, `x64\qvfr\amd_fidelityfx_upscaler_dx12.dll` | The runtime of the AMD FSR SDK 2.4.0, unmodified and signed by AMD | AMD's license (see below) |
 | `x64\qvfr\openvr\openvr_api.dll` | Valve OpenVR 0.9.12, unmodified (the same file AMS2 ships) | BSD-3-Clause |
 | `x64\qvfr\opencomposite\openvr_api.dll` | OpenComposite 1.0.1539, unmodified official build | GPLv3 (see below) |
 | `x64\qvfr\qvfr_config.exe` | RmlUi 6.3; FreeType 2.15.0; fonts Inter 4.1, Barlow Condensed and Tabler Icons 3.49.0 (cut to the used glyphs) | MIT; FreeType License; SIL Open Font License 1.1 (Inter, Barlow Condensed); MIT (Tabler Icons) |
@@ -44,6 +45,16 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 - **nr-bridge** by LowPopLabs, https://github.com/lowpoplabs/nr-bridge. The DLSS5 bridge in `openvr_api.dll` (device,
   shared textures and the model's parameters) follows its direct engine, and `nvngx.dll_qvfr_nr.dll` is a port of its
   forwarder. MIT License, notice below. NVIDIA's DLSS5 model (`nvngx_dlssnr.dll`) is not part of the package.
+- **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend (`src/proxy/fsr.*`) and its D3D12
+  bridge (`src/proxy/d3d12_bridge.*`) are ported from it. PolyForm Noncommercial License 1.0.0, the same license as the
+  mod's (`LICENSE.md`).
+  Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
+- **AMD FSR SDK** 2.4.0 by Advanced Micro Devices, https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK (tag
+  `v2.4.0`). The optional AMD FSR upscaler of the mod's DLAA (`[dlaa] upscaler`) is built with the SDK's API headers
+  and loads AMD's signed runtime (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) from
+  `x64\qvfr\` at run time, unmodified. AMD's license (`amd-fsr-sdk-LICENSE.md`) allows
+  redistribution in binary form only, without reverse engineering, with its copyright notice and disclaimers.
+  AMD FidelityFX and FSR are trademarks of Advanced Micro Devices, Inc.; the mod is not sponsored or endorsed by AMD.
 - **Tabler Icons** by Paweł Kuna, https://github.com/tabler/tabler-icons. MIT, `tabler-icons-LICENSE.txt`.
 - **NVIDIA DLSS SDK** 310.9.16 by NVIDIA Corporation, https://github.com/NVIDIA/DLSS (tag `v310.9.16`). The mod's optional
   DLAA (`[dlaa] mode=dlaa`) uses NVIDIA DLSS: the NGX static library is linked into `openvr_api.dll` and the DLSS runtime
