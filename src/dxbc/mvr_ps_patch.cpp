@@ -279,7 +279,7 @@ bool ScreenConstantRegs(std::vector<Chunk>& chunks, const MvrPsPatchOptions& opt
             if (!(flags & 2) /* D3D_SVF_USED */ || start % 16 || size != 16) continue;
             const std::string varName = name(Get32(var));
             for (uint32_t k = 0; k < opt.screenConstants.size() && kMvrPsConstRow + k < kMvrPsRows; ++k)
-                if (varName == opt.screenConstants[k]) out.push_back({point, start / 16, k});
+                if (varName == opt.screenConstants[k].name) out.push_back({point, start / 16, k});
         }
     }
     return true;
@@ -536,14 +536,15 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
                                       Src(kOperandTemp, Swz(0, 0, 0, 0)), tView,
                                       kSrcCbXyzw, opt.cbSlot, 0,
                                       kSrcImm4, kFloatOne, kFloatOne, 0, 0};
-    // B20 K4: each screen constant read into its temp, its .zw from row kMvrPsConstRow + k in the extra view:
-    // mov t, cbP[reg]; movc t.zw, view.xxxx, cb[slot][row], t
+    // B20 K4: each screen constant read into its temp, its masked components from row kMvrPsConstRow + k in the extra
+    // view: mov t, cbP[reg]; movc t.<mask>, view.xxxx, cb[slot][row], t
     for (size_t e = 0; e < consts.size(); ++e) {
         if (!(constMask & (1u << e))) continue;
         const uint32_t t = constTemp[e];
         prologue.insert(prologue.end(), {kOpMov | (6u << 24), Dst(kOperandTemp, 0xF), t, kSrcCbXyzw, consts[e].point,
                                          consts[e].reg});
-        prologue.insert(prologue.end(), {kOpMovc | (10u << 24), Dst(kOperandTemp, 0xC), t,
+        prologue.insert(prologue.end(), {kOpMovc | (10u << 24),
+                                         Dst(kOperandTemp, opt.screenConstants[consts[e].k].mask & 0xF), t,
                                          Src(kOperandTemp, Swz(0, 0, 0, 0)), tView, kSrcCbXyzw, opt.cbSlot,
                                          kMvrPsConstRow + consts[e].k, Src(kOperandTemp, kXyzw), t});
     }

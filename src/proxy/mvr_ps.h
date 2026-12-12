@@ -59,7 +59,14 @@ struct Info {
     bool liveTrack = false;  // reads the live track map (its name in the bytecode; any kind, refused ones too)
     bool slotClash = false;  // refused: it declares kCbSlot or one of kTexBase.. itself (Original)
     bool msDims = false;     // has the multisampled texture size clamp (kMsDimsSlot), any kind
+    // Lays the texture in slot kCompositeSlot over the bound targets (the game's inputSrcTextureMap_tex: its clouds over
+    // the sky). The MVR forward pass may have drawn that texture itself (mvr_pass CompositeDraw).
+    bool composite = false;
+    bool compositePs = false;  // of them the game's known shader, replaced by PSComposite (mvr_pass.hlsl)
 };
+constexpr unsigned kCompositeSlot = 0;
+constexpr uint32_t kCompositeMagic = 0x434D5651;  // "QVMC" in row 2.x of PSComposite's buffer (kCbSlot)
+constexpr unsigned kCompositeRows = 4;
 Info InfoOf(ID3D11PixelShader* ps);
 // O1: the same from the immediate context's thread only (its draws), without the lock on a hit.
 Info InfoOfRt(ID3D11PixelShader* ps);
@@ -71,6 +78,7 @@ void LogStats(bool totals);  // a stats line when something changed, and at the 
 // qvfr_proxy_smoke --mvr-ps: after sunfx::TestInstall and mvrvs::TestInstall; the test exe's own shaders get patched.
 bool TestInstall();
 void TestSetEnabled(bool on);
+void TestComposite(const void* code, size_t len);  // this shader counts as the game's known composite shader
 struct TestState {
     unsigned long long made = 0, patched = 0, notNeeded = 0, refused = 0, failed = 0, gsMade = 0, gsLayered = 0,
                        faults = 0, slotCb = 0, slotTex = 0;

@@ -1,12 +1,13 @@
 // B9b: the DXBC pixel shader patch for Multi-View Rendering (src/dxbc/mvr_ps_patch.h), without the game.
 //
 // --ps-patch draws a scene with a pixel shader shaped like the game's forward shaders (a screen input divided by its
-// own w and turned into texel coordinates, a Gather on SV_Position times 1 / size, a UV sample of a screen texture and
-// a material texture) and checks:
+// own w and turned into texel coordinates, a Gather on SV_Position times 1 / size, a UV sample of a screen texture,
+// a material texture and a dither by the pixel position) and checks:
 // - the patched shader without MVR draws exactly what the original draws (the game today, gate B9b);
 // - with MVR (2 views, the patched vertex shader of B4 with clip distances): view 0 is exactly the original image and
 //   the top left corner of slice 1 is the focus image, compared with the original shader drawn as the focus pass of
-//   the game draws it today (focus projection, focus-size target, textures and constants);
+//   the game draws it today (focus projection, focus-size target, textures and constants), with the screen constants
+//   of outer's size (the classic layout) and of focus's (the corner layout);
 // - the original pixel shader under MVR gets the corner wrong (the test sees a broken patch).
 // --ps-dir runs the patch over a folder of compiled pixel shaders (ps_*.dxbc from a RenderDoc capture), creates each
 // result and counts what the patch did.
@@ -164,7 +165,9 @@ const char* kPs =
     "  float4 g = globalTexture2.GatherRed(pointSampler, pos.xy * screenSpaceDimensions.zw);\n"
     "  float d = globalTexture2.SampleLevel(linearSampler, uv, 0).y;\n"
     "  float m = materialTex.SampleLevel(linearSampler, col.xy * 0.05 + 0.5, 0).x;\n"
-    "  return float4(a.x + a.y * 1000, g.x + g.y + g.z + g.w, d, a.z + m);\n"
+    // The sky dome and the fading objects take the pixel of their dither from viewportPixelDimensions.xy.
+    "  float dither = frac(dot(floor(uv * viewportPixelDimensions.xy), float2(0.3125, 0.527778)));\n"
+    "  return float4(a.x + a.y * 1000, g.x + g.y + g.z + g.w, d, a.z + m + 4 * dither);\n"
     "}\n";
 const char* kRtPs = "float4 main(float4 pos : SV_Position, uint rt : SV_RenderTargetArrayIndex) : SV_Target"
                     " { return rt; }\n";
@@ -350,10 +353,10 @@ void Times(float sx, float ox, float sy, float oy, const float* p, float* r) {
     }
 }
 
-bool RunCase(bool debug, bool rtRegHigh) {
+bool RunCase(bool debug, bool rtRegHigh, bool corner) {
     Dev g;
     if (!MakeDevice(g, debug)) return false;
-    Out("\n[B9b patched PS%s]\n", rtRegHigh ? ", view number in v31" : "");
+    Out("\n[B9b patched PS%s%s]\n", rtRegHigh ? ", view number in v31" : "", corner ? ", corner layout" : "");
     auto vsCode = Build(kVs, "vs_5_0");
     auto psCode = Build(kPs, "ps_5_0");
     auto rtCode = Build(kRtPs, "ps_5_0");
@@ -419,19 +422,22 @@ bool RunCase(bool debug, bool rtRegHigh) {
         c[4 + k] = vsPatch[4 + k] - (1 - 2 * ry) * vsPatch[12 + k];  // y_1 >= (1 - 2 fh / H) w
         c[8 + k] = c[12 + k] = vsPatch[12 + k];
     }
-    // Rows 3 and 4 (B20 K4): view 1's screen constants, here outer's own size (the classic layout).
+    // Rows 3 and 4 (B20 K4): view 1's screen constants, outer's own size (the classic layout) or focus's (the corner
+    // layout); the screen UV is in units of that size.
     static_assert(qvfr::dxbc::kMvrPsRows == 5, "five rows");
-    float psRows[20] = {sx, sy, 0.5f * (1 + ox - sx), 0.5f * (1 - oy - sy),
-                        static_cast<float>(kW) / kFw, static_cast<float>(kH) / kFh, 1, 1,
+    const float vw = static_cast<float>(corner ? kFw : kW), vh = static_cast<float>(corner ? kFh : kH);
+    const float kx = kW / vw, ky = kH / vh;
+    float psRows[20] = {sx * kx, sy * ky, 0.5f * (1 + ox - sx) * kx, 0.5f * (1 - oy - sy) * ky,
+                        vw / kFw, vh / kFh, 1, 1,
                         0, 0, 0, 0,
-                        0, 0, static_cast<float>(kW), static_cast<float>(kH),
-                        0, 0, 1.0f / kW, 1.0f / kH};
+                        vw, vh, vw, vh,
+                        0, 0, 1 / vw, 1 / vh};
     memcpy(&psRows[8], &qvfr::dxbc::kMvrPsMagic, 4);
     // A buffer of the game's in PS slot 3 (the patch's slot) during a layered pass: anything but the magic value.
     float gameRows[20];
     for (int i = 0; i < 20; ++i) gameRows[i] = 0.37f * (i + 1);
-    const float gOuter[8] = {0, 0, kW, kH, 0, 0, 1.0f / kW, 1.0f / kH};
-    const float gFocus[8] = {0, 0, kFw, kFh, 0, 0, 1.0f / kFw, 1.0f / kFh};
+    const float gOuter[8] = {kW, kH, kW, kH, 1, 1, 1.0f / kW, 1.0f / kH};
+    const float gFocus[8] = {kFw, kFh, kFw, kFh, 1, 1, 1.0f / kFw, 1.0f / kFh};
     auto cbProj = MakeCb(g, proj, sizeof(proj)), cbProjF = MakeCb(g, projF, sizeof(projF));
     auto cbVsPatch = MakeCb(g, vsPatch, sizeof(vsPatch)), cbPs = MakeCb(g, psRows, sizeof(psRows));
     auto cbGame = MakeCb(g, gameRows, sizeof(gameRows));
@@ -767,8 +773,9 @@ int RunMsDimsDir(const std::string& dir, const std::string& outDir) {
 
 int RunPsPatchTests(bool debug) {
     int failed = 0;
-    failed += RunCase(debug, false) ? 0 : 1;
-    failed += RunCase(debug, true) ? 0 : 1;
+    failed += RunCase(debug, false, false) ? 0 : 1;
+    failed += RunCase(debug, true, false) ? 0 : 1;
+    failed += RunCase(debug, false, true) ? 0 : 1;
     Out("\nB9b PS patch checks: %d failed.\n", failed);
     return failed ? 1 : 0;
 }

@@ -262,6 +262,7 @@ struct Gpu {
     ComPtr<ID3D11DepthStencilState> dssWrite, dssOff;
     ComPtr<ID3D11RasterizerState> rs;
     ComPtr<ID3D11Buffer> rowsCb, maskCb, depthCb;
+    ComPtr<ID3D11Buffer> compositeCb;  // PSComposite's rows in PS slot 3
     ComPtr<ID3D11Buffer> psRowsCb;  // B9c: the patched pixel shaders' rows (S and O, UV scale, magic) in PS slot 3
     uint32_t depthCbData[8] = {};  // in depthCb: bias steps, slope scale (float bits), corner width, height, dilate
     bool failed = false;
@@ -315,6 +316,8 @@ bool EnsureGpu(ID3D11DeviceContext* c) {
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, nullptr, &g.maskCb);
     bd.ByteWidth = dxbc::kMvrPsRows * 4 * sizeof(float);
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, nullptr, &g.psRowsCb);
+    bd.ByteWidth = mvrps::kCompositeRows * 4 * sizeof(float);
+    if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, nullptr, &g.compositeCb);
     bd.ByteWidth = 8 * sizeof(uint32_t);
     const uint32_t zero[8] = {};
     const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
@@ -649,11 +652,13 @@ struct Pass {
     UINT otherN = 0;
     ID3D11RenderTargetView* otherRtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* otherDsv = nullptr;
+    UINT otherJit[4] = {};  // the sizes the engine divides the jitter by there: outer's target, focus's clone (0: none)
     double otherA = 0, otherB = 0;
     // In the corner layout (OtherWhy): outer's targets of another size (otherTw x otherTh, 1/2 or 1/4 of outer's size)
     // get copies at the slices' same share (otherAw x otherAh) with outer in the corner of slice 0; view 1's rows stay.
     UINT otherTw = 0, otherTh = 0, otherAw = 0, otherAh = 0;
     unsigned otherDraws = 0, otherMaps = 0, otherTargets = 0;
+    unsigned composites = 0;  // CompositeDraw with a target of this pass
     std::string otherWhy;
     // B9d: the live forward pass (every frame, either eye): its corners go into focus's clones at the end.
     bool live = false;
@@ -984,6 +989,7 @@ struct TestLive {
     unsigned copyIns = 0, clearFills = 0, msTargets = 0, colorSkips = 0;  // B12: the last live pass's
     unsigned sliceTargets = 0, sliceClears = 0;                           // B12 step 5: the last live pass's
     unsigned otherDraws = 0, otherTargets = 0;  // the last live pass's (Pass::other)
+    unsigned composites = 0;
     std::string why;
 };
 TestLive g_testLive;
@@ -1571,8 +1577,12 @@ ID3D11View* CloneViewOf(ID3D11Texture2D* t, int kind, const void* desc, size_t n
 void BuildRows(Pass& p, const Win& win) {
     double ox = win.ox, oy = win.oy;
     if (p.jitterKnown) {
-        ox += -win.sx * p.jit[0] / p.w + p.jit[0] / p.fw;
-        oy += -win.sy * p.jit[1] / p.h + p.jit[1] / p.fh;
+        // The engine sets the camera for the target it binds and divides the jitter by that target's size, so a target
+        // of another size (the clouds' 1/2 size one) has a jitter of its own size.
+        const UINT* o = p.otherJit;
+        const double w = o[0] ? o[0] : p.w, h = o[0] ? o[1] : p.h, fw = o[0] ? o[2] : p.fw, fh = o[0] ? o[3] : p.fh;
+        ox += -win.sx * p.jit[0] / w + p.jit[0] / fw;
+        oy += -win.sy * p.jit[1] / h + p.jit[1] / fh;
     }
     // A target of another size (Pass::other): view 1 fills its focus clone's corner of it.
     const double a = p.otherA ? p.otherA : (double)p.fw / p.sw, b = p.otherB ? p.otherB : (double)p.fh / p.sh;
@@ -1610,10 +1620,11 @@ void BuildRows(Pass& p, const Win& win) {
 // PS slot 3 of the forward pass (mvr_ps_patch.h): row 0 = S and O of the screen inputs from view 1's corner map in M
 // (x_c = S.x x + o.x w, y_c = S.y y + o.y w; the screen UV scale ssd.xy of the game's VS taken as 1, B2), row 1 = the
 // UV scale from the outer-size slice to the focus-size textures, row 2.x = the magic value that turns the view on.
-// B20 K4: view 1's screen size V (rows 3 and 4: viewportPixelDimensions.zw = V, screenSpaceDimensions.zw = 1 / V in
+// B20 K4: view 1's screen size V (rows 3 and 4: viewportPixelDimensions = V twice, screenSpaceDimensions.zw = 1 / V in
 // place of the game's, the patch replaces them in view 1): outer's w x h in the classic layout (the game's own values),
 // focus's fw x fh in the corner layout. The game's PS clamp a texel to vpd - 1 (467 of 599 patched PS in the dump of
 // 2026-11-14), so with outer's size there the strip of focus beyond it repeated outer's last row and column. The
+// sky dome and fading objects take the pixel of their dither from UV * vpd.xy, so .xy has to be V as well. The
 // screen UV is in units of V: S and O scaled by the slices' size over V (kx = sw / Vx), row 1 = V / focus's size.
 void PsRows(const Pass& p, float r[dxbc::kMvrPsRows][4]) {
     const float sx = p.rows[0][0], ox = p.rows[0][3], sy = p.rows[1][1], oy = p.rows[1][3];
@@ -1622,7 +1633,7 @@ void PsRows(const Pass& p, float r[dxbc::kMvrPsRows][4]) {
     const float rows[dxbc::kMvrPsRows][4] = {{sx * kx, sy * ky, 0.5f * (1 + ox - sx) * kx, 0.5f * (1 - oy - sy) * ky},
                                              {vx / p.fw, vy / p.fh, 1, 1},
                                              {},
-                                             {0, 0, vx, vy},
+                                             {vx, vy, vx, vy},
                                              {0, 0, vx ? 1 / vx : 0, vy ? 1 / vy : 0}};
     static_assert(dxbc::kMvrPsRows == 5 && dxbc::kMvrPsConstRow == 3, "rows 3 and 4: the screen constants");
     memcpy(r, rows, sizeof(rows));
@@ -2292,6 +2303,87 @@ ID3D11ShaderResourceView* CloneSrv(ID3D11ShaderResourceView* v, bool& held) {
     return g_srvClones.back().clone.Get();
 }
 
+// A color copy's slice 0 into the game's texture (in the corner layout its corner).
+void BackColor(ID3D11DeviceContext* c, const Copy& cp) {
+    const bool corner = cp.aw != cp.desc.Width || cp.ah != cp.desc.Height;
+    for (UINT m = 0; m < cp.desc.MipLevels; ++m) {
+        const D3D11_BOX box{0, 0, 0, std::max(1u, cp.desc.Width >> m), std::max(1u, cp.desc.Height >> m), 1};
+        c->CopySubresourceRegion(cp.orig, D3D11CalcSubresource(m, 0, cp.desc.MipLevels), 0, 0, 0, cp.arr.Get(),
+                                 D3D11CalcSubresource(m, 0, cp.desc.MipLevels), corner ? &box : nullptr);
+    }
+}
+
+bool g_compositeLogged = false;
+
+// Before a draw that lays a texture over the pass's targets (mvrps::Info::composite; the game draws its clouds into a
+// 1/2 size target and lays them over the sky in the same pass). What the pass drew into that texture is still in its
+// copy, so PSComposite reads the copy, each view its own slice. Another shader (or one view) reads the game's texture:
+// it gets outer's image now, and the pass fails, as view 1 would show outer's image too (focus runs its own pass).
+void CompositeDraw(ID3D11DeviceContext* c, const mvrps::Info& info) {
+    Pass& p = g_p;
+    ComPtr<ID3D11ShaderResourceView> v = DrawSrv(c, mvrps::kCompositeSlot);
+    Copy* src = nullptr;
+    if (v) {
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        for (Copy& cp : g_copies)
+            if (cp.orig == r.Get() && cp.used && cp.filled && !cp.native && !cp.depth && cp.desc.SampleDesc.Count == 1) {
+                src = &cp;
+                break;
+            }
+    }
+    ID3D11Buffer* cb = g_g.psRowsCb.Get();  // PSComposite draws as the game's shader
+    if (src) {
+        ID3D11Texture2D* clone = src->other ? FocusTarget(src->orig) : nullptr;
+        D3D11_TEXTURE2D_DESC cd{};
+        if (clone) clone->GetDesc(&cd);
+        const float w1 = (float)(src->other ? cd.Width : p.fw), h1 = (float)(src->other ? cd.Height : p.fh);
+        const float aw = (float)src->aw, ah = (float)src->ah, w0 = (float)src->tw, h0 = (float)src->th;
+        ID3D11ShaderResourceView* arr = nullptr;
+        if (info.compositePs && p.vsPatched && !p.other && (!p.corner || p.vpScale == 1) && w1 && h1) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+            v->GetDesc(&d);
+            d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            d.Texture2DArray = {0, 1, 0, src->slices};
+            arr = static_cast<ID3D11ShaderResourceView*>(CloneViewOf(src->arr.Get(), 2, &d, sizeof(d)));
+        }
+        if (arr) {
+            // The largest UV as the game's shader has it (1 - 1 / the target's size), at most half a texel inside.
+            auto last = [](float src, float target, float size) {
+                return std::min(src * (1 - 1 / target), src - 0.5f) / size;
+            };
+            float rows[mvrps::kCompositeRows][4] = {{w0 / aw, h0 / ah, last(w0, (float)p.w, aw), last(h0, (float)p.h, ah)},
+                                                    {w1 / aw, h1 / ah, last(w1, (float)p.fw, aw), last(h1, (float)p.fh, ah)},
+                                                    {},
+                                                    {1.0f / p.w, 1.0f / p.h, 1.0f / p.fw, 1.0f / p.fh}};
+            const uint32_t magic[2] = {mvrps::kCompositeMagic, src->other ? 1u : (uint32_t)SliceFor(*src)};
+            memcpy(rows[2], magic, sizeof(magic));
+            cb = g_g.compositeCb.Get();
+            Internal in;
+            c->UpdateSubresource(cb, 0, nullptr, rows, 0, 0);
+            ID3D11ShaderResourceView* tex[mvrps::kTextures] = {arr};
+            BindTex(c, 0, mvrps::kTextures, tex);
+            g_lastTexOk = false;  // the next pass that draws into the copy takes this view off the slot
+            ++p.composites;
+            if (!g_compositeLogged) {
+                g_compositeLogged = true;
+                Log("MVR forward: outer %s's live pass lays its %u x %u target over its own ones (the game's clouds): each "
+                    "view reads its own image of it (outer %.0f x %.0f, focus %.0f x %.0f in a copy of %u x %u)",
+                    kEye[p.eye & 1], src->desc.Width, src->desc.Height, w0, h0, w1, h1, src->aw, src->ah);
+            }
+        } else {
+            Internal in;
+            clones::RawScope raw;
+            BackColor(c, *src);
+            PassFailed(p, "a draw reads a target of this pass by a shader that is not known");
+        }
+    }
+    if (info.compositePs && DrawCb3(c) != cb) {
+        Internal in;
+        c->PSSetConstantBuffers(mvrps::kCbSlot, 1, &cb);
+    }
+}
+
 // Before each draw of the forward pass: two views when the VS and the PS are right for view 1 (VS patched; PS
 // patched or not needing it), else one; a patched PS gets the rows in slot 3 and focus's copies of its screen textures.
 bool SwitchOther(ID3D11DeviceContext* c);  // below
@@ -2317,6 +2409,7 @@ void ForwardDraw(ID3D11DeviceContext* c) {
     // Its multisampled textures' size would be clamped to outer's in view 1 too (mvrps::kMsDimsSlot).
     if (info.msDims) PassFailed(p, "a PS that reads a multisampled texture's size draws in the forward pass");
     const bool psOk = info.kind == mvrps::Kind::Patched || info.kind == mvrps::Kind::NotNeeded;
+    if (info.composite) CompositeDraw(c, info);
     if (p.other) {
         ++p.otherDraws;
         // Its screen inputs would be mapped at outer's size (PsRows): only a PS that reads none draws there.
@@ -2864,12 +2957,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
                     if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other) OuterVelocityDepth(c, cp);
                 } else {
-                    for (UINT m = 0; m < cp.desc.MipLevels; ++m) {
-                        const D3D11_BOX box{0, 0, 0, std::max(1u, cp.desc.Width >> m), std::max(1u, cp.desc.Height >> m),
-                                            1};
-                        c->CopySubresourceRegion(cp.orig, D3D11CalcSubresource(m, 0, cp.desc.MipLevels), 0, 0, 0,
-                                                 cp.arr.Get(), D3D11CalcSubresource(m, 0, cp.desc.MipLevels), &box);
-                    }
+                    BackColor(c, cp);
                 }
                 ++p.copiedBack;
                 continue;
@@ -3786,6 +3874,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     g_testLive.sliceTargets = p.sliceTargets;
     g_testLive.sliceClears = p.sliceClears;
     g_testLive.otherDraws = p.otherDraws;
+    g_testLive.composites = p.composites;
     g_testLive.otherTargets = p.failed ? 0 : p.otherTargets;
     if (!p.failed) {
         g_fwdOk[e] = g_frame;
@@ -5764,11 +5853,13 @@ namespace {
 
 // View 1's rows for a target of another size (a, b: its focus clone's share of it) or, with 0, for the pass's own
 // targets. The PS rows follow them (PsRows reads the VS rows).
-void SetRows(ID3D11DeviceContext* c, double a, double b) {
+void SetRows(ID3D11DeviceContext* c, double a, double b, UINT tw = 0, UINT th = 0, UINT cw = 0, UINT ch = 0) {
     Pass& p = g_p;
-    if (p.otherA == a && p.otherB == b) return;
+    const UINT jit[4] = {tw, th, cw, ch};
+    if (p.otherA == a && p.otherB == b && !memcmp(p.otherJit, jit, sizeof(jit))) return;
     p.otherA = a;
     p.otherB = b;
+    memcpy(p.otherJit, jit, sizeof(jit));
     BuildRows(p, g_win[p.eye]);
     Internal in;
     c->UpdateSubresource(g_g.rowsCb.Get(), 0, nullptr, p.rows, 0, 0);
@@ -5851,9 +5942,9 @@ const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSten
 // (the copies are at the slices' share).
 void OtherRows(ID3D11DeviceContext* c, UINT tw, UINT th, UINT cw, UINT ch) {
     if (g_p.corner)
-        SetRows(c, 0, 0);
+        SetRows(c, 0, 0, tw, th, cw, ch);
     else
-        SetRows(c, (double)cw / tw, (double)ch / th);
+        SetRows(c, (double)cw / tw, (double)ch / th, tw, th, cw, ch);
 }
 
 // The bound views all have copies that view 1 drew into earlier in this pass.
@@ -6864,6 +6955,7 @@ TestLiveState TestLiveGet() {
     t.sliceTargets = s.sliceTargets;
     t.sliceClears = s.sliceClears;
     t.otherDraws = s.otherDraws;
+    t.composites = s.composites;
     t.otherTargets = s.otherTargets;
     t.why = s.why;
     t.faults = g_liveFaults;

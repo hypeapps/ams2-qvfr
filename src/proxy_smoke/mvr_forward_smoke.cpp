@@ -74,15 +74,33 @@ float4 Fwd(VsOut i) : SV_Target {
     int2 p = int2(min(uv * viewportPixelDimensions.zw, viewportPixelDimensions.zw - 1));
     float4 a = globalTexture0.Load(int3(p, 0));
     float4 g = globalTexture2.GatherRed(pointSampler, i.pos.xy * screenSpaceDimensions.zw);
-    return float4(a.x * tint.x, a.y, dot(g, 0.25), frac(i.vp.x));
+    // The pixel of a dither from vpd.xy, as the game's sky dome and fading objects: view 1 needs its own pixels.
+    float dither = frac(dot(floor(uv * viewportPixelDimensions.xy), float2(0.3125, 0.527778)));
+    return float4(a.x * tint.x, a.y, dot(g, 0.25), 0.5 * (frac(i.vp.x) + dither));
 }
 float4 VSOcc(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2(id & 1, id >> 1);
     return float4(lerp(-1.0, 0.0, uv.x), lerp(1.0, 0.0, uv.y), 0.05, 1);
 }
 float4 Zero(float4 p : SV_Position) : SV_Target { return 0; }
-// A PS without screen inputs (the game's lit particles into the 1/2 size target): its colour from the view position.
+// A PS without screen inputs (the game's clouds into the 1/2 size target): its colour from the view position.
 float4 Half(VsOut i) : SV_Target { return float4(frac(i.vp.x), frac(i.vp.y), i.vp.z * 0.1, 1); }
+// The 1/2 size target laid over the pass's own in the same pass, as the game does with its clouds (PS 31d6b49d...).
+Texture2D inputSrcTextureMap_tex : register(t0);
+SamplerState inputSrcTextureMap_state : register(s0);
+cbuffer Common2 : register(b12) { float4 cb12ssd : packoffset(c24); float4 cb12vpd : packoffset(c29); };
+struct OverOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+OverOut VSOver(uint id : SV_VertexID) {
+    OverOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float4 Over(OverOut i) : SV_Target {
+    return inputSrcTextureMap_tex.Sample(inputSrcTextureMap_state, min(i.uv, cb12ssd.xy - 1.0 / cb12vpd.xy));
+}
+// The same read by another shader than the game's known one.
+float4 Over2(OverOut i) : SV_Target { return inputSrcTextureMap_tex.Sample(inputSrcTextureMap_state, i.uv) * 0.5; }
 // B13: a G-buffer PS like the game's (PS 82705): the live track map at SV_Position * ssd.zw, extrapolated by the
 // screen input.
 Texture2D GLOBAL_liveTrackTextureMap_tex : register(t7);
@@ -154,8 +172,11 @@ struct Set {  // one size: the forward target, its depth, the two screen texture
     ComPtr<ID3D11Texture2D> color, depth, gt0, gt2, half, halfDepth;
     ComPtr<ID3D11RenderTargetView> rtv, halfRtv;
     ComPtr<ID3D11DepthStencilView> dsv, halfDsv;
-    ComPtr<ID3D11ShaderResourceView> srv0, srv2;
-    ComPtr<ID3D11Buffer> cam, g;
+    ComPtr<ID3D11ShaderResourceView> srv0, srv2, halfSrv, fullSrv;
+    ComPtr<ID3D11Texture2D> full;  // the same target at the set's size (the game's with MSAA)
+    ComPtr<ID3D11RenderTargetView> fullRtv;
+    ComPtr<ID3D11Buffer> halfCam;  // the engine divides the jitter by the size of the bound target
+    ComPtr<ID3D11Buffer> cam, g, cb12;  // cb12: the PS's COMMON_BUFFER2 (screen sizes at registers 24 and 29)
     UINT w = 0, h = 0;
 };
 
@@ -163,7 +184,10 @@ struct Scene {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     ComPtr<ID3D11VertexShader> vs, vsOcc;
-    ComPtr<ID3D11PixelShader> fwd, zero, gbuf, half;
+    ComPtr<ID3D11PixelShader> fwd, zero, gbuf, half, over, over2;
+    ComPtr<ID3D11VertexShader> vsOver;
+    ComPtr<ID3D11SamplerState> linear;
+    ComPtr<ID3D11BlendState> add;
     ComPtr<ID3D11Texture2D> live;  // B13: outer's live track map, texel (x, y) = its UV
     ComPtr<ID3D11ShaderResourceView> liveSrv;
     ComPtr<ID3D11DepthStencilState> ds;
@@ -257,18 +281,34 @@ bool MakeSet(Set& s, UINT w, UINT h, int k, const float proj[16]) {
     s.depth = Tex(w, h, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
     s.gt0 = Tex(w, h, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, p0.data(), w * 16);
     s.gt2 = Tex(w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, p2.data(), w * 4);
-    s.half = Tex(w / 2, h / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+    s.half = Tex(w / 2, h / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     s.halfDepth = Tex(w / 2, h / 2, DXGI_FORMAT_R32_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
     if (!s.color || !s.depth || !s.gt0 || !s.gt2 || !s.half || !s.halfDepth) return false;
     D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
     dv.Format = DXGI_FORMAT_D32_FLOAT;
     dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-    const float g[8] = {0, 0, (float)w, (float)h, 1, 1, 1.0f / w, 1.0f / h};
+    const float g[8] = {(float)w, (float)h, (float)w, (float)h, 1, 1, 1.0f / w, 1.0f / h};
     D3D11_BUFFER_DESC bd{64, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     D3D11_SUBRESOURCE_DATA cam{proj, 0, 0};
+    float halfProj[16];
+    memcpy(halfProj, proj, sizeof(halfProj));
+    Jitter(halfProj, kJitter[0] / (w / 2) - kJitter[0] / w, kJitter[1] / (h / 2) - kJitter[1] / h);
+    D3D11_SUBRESOURCE_DATA hcam{halfProj, 0, 0};
     D3D11_BUFFER_DESC gd{32, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     D3D11_SUBRESOURCE_DATA gi{g, 0, 0};
-    return SUCCEEDED(dev->CreateRenderTargetView(s.color.Get(), nullptr, &s.rtv)) &&
+    float c12[32 * 4] = {};
+    memcpy(&c12[24 * 4], &g[4], 16);
+    memcpy(&c12[29 * 4], &g[0], 16);
+    D3D11_BUFFER_DESC c12d{sizeof(c12), D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    D3D11_SUBRESOURCE_DATA c12i{c12, 0, 0};
+    s.full = Tex(w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    if (!s.full || FAILED(dev->CreateShaderResourceView(s.full.Get(), nullptr, &s.fullSrv)) ||
+        FAILED(dev->CreateRenderTargetView(s.full.Get(), nullptr, &s.fullRtv)) ||
+        FAILED(dev->CreateShaderResourceView(s.half.Get(), nullptr, &s.halfSrv)) ||
+        FAILED(dev->CreateBuffer(&c12d, &c12i, &s.cb12)))
+        return false;
+    return SUCCEEDED(dev->CreateBuffer(&bd, &hcam, &s.halfCam)) &&
+           SUCCEEDED(dev->CreateRenderTargetView(s.color.Get(), nullptr, &s.rtv)) &&
            SUCCEEDED(dev->CreateDepthStencilView(s.depth.Get(), &dv, &s.dsv)) &&
            SUCCEEDED(dev->CreateRenderTargetView(s.half.Get(), nullptr, &s.halfRtv)) &&
            SUCCEEDED(dev->CreateDepthStencilView(s.halfDepth.Get(), &dv, &s.halfDsv)) &&
@@ -281,6 +321,8 @@ bool g_halfDraw = true;  // the live mode's pass draws nothing into the 1/2 size
 // A draw at half the set's size into the corner of the same targets (with DLSS SR the game's 298 x 250 of 597 x 501).
 bool g_quarterDraw = false;
 ID3D11PixelShader* g_halfPs = nullptr;  // the 1/2 size target's PS (null: the forward PS)
+bool g_overFull = false;  // from a target of the set's size in place of the 1/2 size one
+ID3D11PixelShader* g_overPs = nullptr;  // lays the 1/2 size target over the pass's own at its end (null: none)
 
 // B11: the velocity fill source stands in for mvr_motion: it notes what it got and clears the target to a marker.
 const float kVelMark[4] = {0.25f, -0.5f, 0, 0};
@@ -318,7 +360,7 @@ void DrawForward(const Set& s) {
     c->OMSetDepthStencilState(g_s.ds.Get(), 0);
     c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     c->RSSetState(g_s.rs.Get());
-    ID3D11Buffer* vcb[4] = {s.cam.Get(), nullptr, nullptr, nullptr};
+    ID3D11Buffer* vcb[4] = {s.halfCam.Get(), nullptr, nullptr, nullptr};
     c->VSSetConstantBuffers(0, 4, vcb);
     ComPtr<ID3D11DeviceContext1> c1;
     if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&c1)))) {
@@ -335,6 +377,7 @@ void DrawForward(const Set& s) {
     c->VSSetShader(g_s.vs.Get(), nullptr, 0);
     c->PSSetShader(g_halfPs ? g_halfPs : g_s.fwd.Get(), nullptr, 0);
     if (g_halfDraw) c->Draw(kQuads * 6, 0);  // the 1/2 size target
+    c->VSSetConstantBuffers(0, 1, s.cam.GetAddressOf());
     c->PSSetShader(g_s.fwd.Get(), nullptr, 0);
     c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
     D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
@@ -359,6 +402,31 @@ void DrawForward(const Set& s) {
         c->Draw(kQuads * 6, 0);
         c->PSSetShader(g_s.fwd.Get(), nullptr, 0);
         c->OMSetDepthStencilState(g_s.ds.Get(), 0);
+    }
+    if (g_overPs && g_overFull) {
+        ID3D11RenderTargetView* frtv = s.fullRtv.Get();
+        c->ClearRenderTargetView(frtv, black);
+        c->OMSetRenderTargets(1, &frtv, nullptr);
+        c->PSSetShader(g_s.half.Get(), nullptr, 0);
+        c->Draw(kQuads * 6, 0);
+        c->OMSetRenderTargets(1, &rtv, s.dsv.Get());
+    }
+    if (g_overPs) {
+        static ComPtr<ID3D11DepthStencilState> off;
+        if (!off) {
+            D3D11_DEPTH_STENCIL_DESC dd{};
+            g_s.dev->CreateDepthStencilState(&dd, &off);
+        }
+        c->OMSetDepthStencilState(off.Get(), 0);
+        c->OMSetBlendState(g_s.add.Get(), nullptr, 0xFFFFFFFF);
+        c->PSSetShaderResources(0, 1, (g_overFull ? s.fullSrv : s.halfSrv).GetAddressOf());
+        c->PSSetSamplers(0, 1, g_s.linear.GetAddressOf());
+        c->PSSetConstantBuffers(12, 1, s.cb12.GetAddressOf());
+        c->VSSetShader(g_s.vsOver.Get(), nullptr, 0);
+        c->PSSetShader(g_overPs, nullptr, 0);
+        c->Draw(3, 0);
+        c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        c->PSSetSamplers(0, 1, g_s.point.GetAddressOf());
     }
     ID3D11ShaderResourceView* none[8] = {};
     c->PSSetShaderResources(0, 8, none);
@@ -418,6 +486,7 @@ ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
     if (r == g_s.game.gt0.Get()) return g_s.focus.gt0.Get();
     if (r == g_s.game.gt2.Get()) return g_s.focus.gt2.Get();
     if (r == g_s.game.half.Get()) return g_s.focus.half.Get();
+    if (r == g_s.game.full.Get()) return g_s.focus.full.Get();
     if (r == g_s.game.halfDepth.Get()) return g_s.focus.halfDepth.Get();
     return nullptr;
 }
@@ -1182,9 +1251,20 @@ int RunMvrForward() {
     qvfr::mvrps::TestSetEnabled(true);
     ComPtr<ID3DBlob> vsCode = Compile("VS", "vs_5_0"), occCode = Compile("VSOcc", "vs_5_0"),
                      fwdCode = Compile("Fwd", "ps_5_0"), zeroCode = Compile("Zero", "ps_5_0"),
-                     gbufCode = Compile("Gbuf", "ps_5_0"), halfCode = Compile("Half", "ps_5_0");
-    if (!vsCode || !occCode || !fwdCode || !zeroCode || !gbufCode || !halfCode) return 1;
+                     gbufCode = Compile("Gbuf", "ps_5_0"), halfCode = Compile("Half", "ps_5_0"),
+                     vsOverCode = Compile("VSOver", "vs_5_0"), overCode = Compile("Over", "ps_5_0"),
+                     over2Code = Compile("Over2", "ps_5_0");
+    if (!vsCode || !occCode || !fwdCode || !zeroCode || !gbufCode || !halfCode || !vsOverCode || !overCode || !over2Code)
+        return 1;
+    qvfr::mvrps::TestComposite(overCode->GetBufferPointer(), overCode->GetBufferSize());
+    D3D11_BLEND_DESC addDesc{};
+    addDesc.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE,
+                               D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
     bool made =
+        SUCCEEDED(dev->CreateBlendState(&addDesc, &g_s.add)) &&
+        SUCCEEDED(dev->CreateVertexShader(vsOverCode->GetBufferPointer(), vsOverCode->GetBufferSize(), nullptr, &g_s.vsOver)) &&
+        SUCCEEDED(dev->CreatePixelShader(overCode->GetBufferPointer(), overCode->GetBufferSize(), nullptr, &g_s.over)) &&
+        SUCCEEDED(dev->CreatePixelShader(over2Code->GetBufferPointer(), over2Code->GetBufferSize(), nullptr, &g_s.over2)) &&
         SUCCEEDED(dev->CreatePixelShader(zeroCode->GetBufferPointer(), zeroCode->GetBufferSize(), nullptr, &g_s.zero)) &&
         SUCCEEDED(dev->CreatePixelShader(halfCode->GetBufferPointer(), halfCode->GetBufferSize(), nullptr, &g_s.half)) &&
         SUCCEEDED(dev->CreatePixelShader(gbufCode->GetBufferPointer(), gbufCode->GetBufferSize(), nullptr, &g_s.gbuf)) &&
@@ -1221,6 +1301,8 @@ int RunMvrForward() {
     made = made && MakeSet(g_s.game, kW, kH, 0, po) && MakeSet(g_s.focus, kFW, kFH, 1, pf) &&
            SUCCEEDED(dev->CreateDepthStencilState(&dsd, &g_s.ds)) && SUCCEEDED(dev->CreateRasterizerState(&rd, &g_s.rs)) &&
            SUCCEEDED(dev->CreateSamplerState(&smp, &g_s.point));
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    made = made && SUCCEEDED(dev->CreateSamplerState(&smp, &g_s.linear));
     {  // camera constants at byte 256: projMatrix 1..16 at +128, cameraJitter (0.25, -0.5) at +944
         std::vector<float> cam(1024, 0.0f);
         for (int i = 0; i < 16; ++i) cam[(256 + 128) / 4 + i] = (float)(i + 1);
@@ -1282,6 +1364,25 @@ int RunMvrForward() {
     const std::vector<uint64_t> refHalf = Read(g_s.game.half.Get()), refHalfD = Read(g_s.game.halfDepth.Get());
     DrawForward(g_s.focus);
     const std::vector<uint64_t> refFHalf = Read(g_s.focus.half.Get()), refFHalfD = Read(g_s.focus.halfDepth.Get());
+    // The 1/2 size target laid over the pass's own in the same pass, by the known shader and by another one.
+    std::vector<uint64_t> refOver[2], refFOver[2];
+    for (int k = 0; k < 2; ++k) {
+        g_overPs = k ? g_s.over2.Get() : g_s.over.Get();
+        Restore();
+        DrawForward(g_s.game);
+        refOver[k] = Read(g_s.game.color.Get());
+        DrawForward(g_s.focus);
+        refFOver[k] = Read(g_s.focus.color.Get());
+    }
+    g_overFull = true;
+    g_overPs = g_s.over.Get();
+    Restore();
+    DrawForward(g_s.game);
+    const std::vector<uint64_t> refFull = Read(g_s.game.color.Get());
+    DrawForward(g_s.focus);
+    const std::vector<uint64_t> refFFull = Read(g_s.focus.color.Get());
+    g_overFull = false;
+    g_overPs = nullptr;
     g_halfPs = nullptr;
     Restore();
 
@@ -1560,7 +1661,7 @@ int RunMvrForward() {
         g_s.game.depth = plainDepth;
         g_s.game.dsv = plainDsv;
     }
-    // The live pass with a draw into the 1/2 size target by a PS without screen inputs (the game's lit particles in
+    // The live pass with a draw into the 1/2 size target by a PS without screen inputs (the game's clouds in
     // multiplayer): with mvr_forward_other view 1 draws it into the copy's slice 1 at the clone's share (32 x 24 of
     // 48 x 40), which goes into focus's 1/2 size clones; without it the pass falls back to focus's own.
     const qvfr::mvrps::Info halfInfo = qvfr::mvrps::InfoOf(g_s.half.Get());
@@ -1568,7 +1669,7 @@ int RunMvrForward() {
     // after the fallen-back pass (its forward geometry would not match outer's G-buffer).
     struct HalfRun {
         qvfr::mvrpass::TestLiveState lv;
-        std::vector<uint64_t> gC, gH, gHD, fH, fHD;
+        std::vector<uint64_t> gC, fC, gH, gHD, fH, fHD;
         bool gbufSkipped = false;
     };
     auto runHalf = [&](bool on) {
@@ -1576,6 +1677,8 @@ int RunMvrForward() {
         Restore();
         ctx->ClearRenderTargetView(g_s.focus.halfRtv.Get(), mark);
         ctx->ClearDepthStencilView(g_s.focus.halfDsv.Get(), D3D11_CLEAR_DEPTH, 0.25f, 0);
+        ctx->ClearRenderTargetView(g_s.game.fullRtv.Get(), mark);
+        ctx->ClearRenderTargetView(g_s.focus.fullRtv.Get(), mark);
         qvfr::mvrpass::TestSetForwardOther(on);
         g_halfDraw = true;
         g_halfPs = g_s.half.Get();
@@ -1587,6 +1690,7 @@ int RunMvrForward() {
         qvfr::mvrpass::AfterTask((uint8_t*)&t);
         r.lv = qvfr::mvrpass::TestLiveGet();
         r.gC = Read(g_s.game.color.Get());
+        r.fC = Read(g_s.focus.color.Get());
         r.gH = Read(g_s.game.half.Get());
         r.gHD = Read(g_s.game.halfDepth.Get());
         r.fH = Read(g_s.focus.half.Get());
@@ -1601,6 +1705,17 @@ int RunMvrForward() {
         return r;
     };
     const HalfRun hOn = runHalf(true), hOff = runHalf(false);
+    // Both views read the 1/2 size target they drew; an unknown shader gets outer's and fails the pass (focus draws its
+    // own).
+    g_overPs = g_s.over.Get();
+    const HalfRun oOn = runHalf(true);
+    g_overPs = g_s.over2.Get();
+    const HalfRun oOther = runHalf(true);
+    g_overFull = true;
+    g_overPs = g_s.over.Get();
+    const HalfRun oFull = runHalf(true);
+    g_overFull = false;
+    g_overPs = nullptr;
     auto differ = [](const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
         if (a.empty() || a.size() != b.size()) return 1 << 30;
         int d = 0;
@@ -1624,6 +1739,30 @@ int RunMvrForward() {
                         hDOff * 100 <= hpx && hOff.lv.ok == 0 && hOff.lv.otherDraws == 0 &&
                         hOff.lv.why.find("mvr_forward_other off") != std::string::npos;
     const bool gbufFwdOk = hOn.gbufSkipped && !hOff.gbufSkipped;
+    auto over = [](const std::vector<uint64_t>& a, const std::vector<uint64_t>& b, float tol) {
+        if (a.empty() || a.size() != b.size()) return 1 << 30;
+        int d = 0;
+        for (size_t i = 0; i < a.size(); ++i) d += MaxHalfDiff(a[i], b[i]) > tol;
+        return d;
+    };
+    const int oOuter = over(oOn.gC, refOver[0], 2.0f / 255), oFocus = over(oOn.fC, refFOver[0], 0.02f),
+              oSeen = over(refOver[0], lgC, 0.02f), oFSeen = over(refFOver[0], refFC, 0.02f),
+              oOuter2 = over(oOther.gC, refOver[1], 2.0f / 255);
+    const int oFullO = over(oFull.gC, refFull, 2.0f / 255), oFullF = over(oFull.fC, refFFull, 0.02f);
+    const bool fullOk = oFull.lv.ok == 1 && oFull.lv.composites == 1 && oFullO == 0 && oFullF * 100 <= (int)(kFW * kFH) &&
+                        over(refFull, lgC, 0.02f) > (int)(kW * kH) / 4;
+    printf("  the same from a target of the pass's size: ok %u (%s), such draws %u; outer %d px off, focus %d px off (%s)\n",
+           oFull.lv.ok, oFull.lv.why.empty() ? "-" : oFull.lv.why.c_str(), oFull.lv.composites, oFullO, oFullF,
+           fullOk ? "OK" : "WRONG");
+    const bool overOk = fullOk && oOn.lv.passes == 1 && oOn.lv.ok == 1 && oOn.lv.composites == 1 && oOuter == 0 &&
+                        oFocus * 100 <= (int)(kFW * kFH) && oSeen > (int)(kW * kH) / 4 &&
+                        oFSeen > (int)(kFW * kFH) / 4 && oOther.lv.ok == 0 && oOuter2 == 0 &&
+                        oOther.lv.why.find("reads a target of this pass") != std::string::npos;
+    printf("  the 1/2 size target laid over the pass's own in the same pass (the game's clouds): passes %u, ok %u (%s), "
+           "such draws %u; outer vs its own pass %d px by > 2/255 (%d px covered); focus vs its own pass %d px by > 0.02 "
+           "(%d px covered); by another shader: ok %u (%s), outer %d px off (%s)\n",
+           oOn.lv.passes, oOn.lv.ok, oOn.lv.why.empty() ? "-" : oOn.lv.why.c_str(), oOn.lv.composites, oOuter, oSeen,
+           oFocus, oFSeen, oOther.lv.ok, oOther.lv.why.c_str(), oOuter2, overOk ? "OK" : "WRONG");
     // A fault in the end of the live pass, before the game's state is back: MVR stays on, focus L's CPhase3Render runs
     // in its own group in that frame, the next pass gives what the live run above gave (the game's state came back);
     // after three faults the live pass stays off (focus's own pass) until the count is reset.
@@ -1815,14 +1954,16 @@ int RunMvrForward() {
     // The corner pass with a draw into the 1/2 size targets by a PS without screen inputs (mvr_forward_other in the
     // corner layout, the game's particles with DLSS SR): their copies at half of the slices with outer's in the corner;
     // outer's 1/2 size target and depth as its own pass, focus's 1/2 size clones as focus's own pass.
-    std::vector<uint64_t> hcRef, hcRefD, hcO, hcOD, hcF, hcFD;
+    std::vector<uint64_t> hcRef, hcRefD, hcO, hcOD, hcF, hcFD, hcRefC, hcC, hcFocusC;  // C: with the overlay
     qvfr::mvrpass::TestLiveState hclv{};
     if (cornerMade) {
         g_halfDraw = true;
         g_halfPs = g_s.half.Get();
         ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
         ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+        g_overPs = g_s.over.Get();
         DrawForward(s_oc);
+        hcRefC = Read(s_oc.color.Get());
         hcRef = Read(s_oc.half.Get());
         hcRefD = Read(s_oc.halfDepth.Get());
         ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
@@ -1851,6 +1992,9 @@ int RunMvrForward() {
         qvfr::mvrpass::AfterTask((uint8_t*)&outerHc);
         g_outerSet = nullptr;
         hclv = qvfr::mvrpass::TestLiveGet();
+        hcC = Read(s_oc.color.Get());
+        hcFocusC = Read(g_s.focus.color.Get());
+        g_overPs = nullptr;
         hcO = Read(s_oc.half.Get());
         hcOD = Read(s_oc.halfDepth.Get());
         hcF = Read(g_s.focus.half.Get());
@@ -2008,7 +2152,13 @@ int RunMvrForward() {
         hcFD1 += std::fabs(AsFloat(hcFD[i]) - AsFloat(refFHalfD[i])) > 1e-5f;
     }
     const int hcOpx = (int)((kOW / 2) * (kOH / 2)), hcFpx = (int)((kFW / 2) * (kFH / 2));
-    const bool cornerHalfOk = cornerMade && hclv.passes == 1 && hclv.ok == 1 && hclv.otherDraws == 1 &&
+    const int hcOverO = over(hcC, hcRefC, 2.0f / 255), hcOverF = over(hcFocusC, refFOver[0], 0.02f);
+    printf("  corner layout, the 1/2 size target laid over the pass's own: such draws %u; outer vs its own pass %d px by > "
+           "2/255, focus vs its own pass %d px by > 0.02 (%s)\n",
+           hclv.composites, hcOverO, hcOverF,
+           hcOverO * 100 <= (int)(kOW * kOH) && hcOverF * 100 <= (int)(kFW * kFH) ? "OK" : "WRONG");
+    const bool cornerHalfOk = cornerMade && hclv.composites == 1 && hcOverO * 100 <= (int)(kOW * kOH) &&
+                              hcOverF * 100 <= (int)(kFW * kFH) && hclv.passes == 1 && hclv.ok == 1 && hclv.otherDraws == 1 &&
                               hclv.otherTargets == 2 && hcO.size() == (size_t)hcOpx && hcF.size() == (size_t)hcFpx &&
                               hcOuter * 100 <= hcOpx && hcOuterD * 100 <= hcOpx && hcCovered > hcFpx / 3 &&
                               hcFC * 100 <= hcFpx && hcFD1 * 100 <= hcFpx;
@@ -2140,7 +2290,7 @@ int RunMvrForward() {
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
-                    trackOk && cornerOk && k5bOk && halfOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && !warnings;
+                    trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",

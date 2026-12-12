@@ -17,6 +17,7 @@
 #include "common.h"
 #include "dxbc.h"
 #include "hooks.h"
+#include "mvr_pass_composite_ps.h"  // kMvrPassCompositePS (fxc from shaders/mvr_pass.hlsl)
 #include "mvr_ps_patch.h"
 #include "mvr_vs.h"
 #include "sun_fx.h"
@@ -149,6 +150,10 @@ void DumpOriginal(const void* code, size_t len) {
         Log("MVR PS patch: [debug] mvr_ps_dump: the originals of the pixel shaders go to %ls", dir.c_str());
 }
 
+// The game's shader PSComposite stands in for, by its DXBC checksum: another one is not known to do the same.
+constexpr const char* kCompositeName = "inputSrcTextureMap_tex";
+char g_compositeSum[40] = "31d6b49d-eef517c3-7b8b0fab-cb6d340b";
+
 // The patched shader (kind Patched), or null and the kind of the original the caller makes.
 ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, ID3D11ClassLinkage* link,
                                ID3D11PixelShader** out, sunfx::CreatePsFn create, uintptr_t caller, Info& made) {
@@ -170,6 +175,21 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
     if (!mvrvs::DeviceHasMvr(dev)) {
         g_noMvr.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
+    }
+    {
+        const char* b = (const char*)code;
+        made.composite = std::search(b, b + len, kCompositeName, kCompositeName + strlen(kCompositeName)) != b + len;
+        char sum[40];
+        SumText(code, len, sum);
+        if (made.composite && !strcmp(sum, g_compositeSum)) {
+            ID3D11PixelShader* ps = nullptr;
+            if (SUCCEEDED(create(dev, kMvrPassCompositePS, sizeof(kMvrPassCompositePS), nullptr, &ps)) && ps) {
+                g_notNeeded.fetch_add(1, std::memory_order_relaxed);
+                kind = Kind::NotNeeded;
+                made.compositePs = true;
+                return ps;
+            }
+        }
     }
     LARGE_INTEGER t0, t1;
     QueryPerformanceCounter(&t0);
@@ -441,6 +461,8 @@ bool TestInstall() {
 }
 
 void TestSetEnabled(bool on) { g_on = on && g_installed && !g_dead; }
+
+void TestComposite(const void* code, size_t len) { SumText(code, len, g_compositeSum); }
 
 TestState TestGet() {
     TestState t;
