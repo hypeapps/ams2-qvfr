@@ -194,6 +194,42 @@
                             <div class="switch"><input type="checkbox" data-checked="gaze_overlay"/><div class="knob"/></div>
                         </div>
                     </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Focus position</div>
+                            <div class="desc">Horizontal: + moves the focus of both eyes away from the nose. Vertical: + moves it up</div>
+                        </div>
+                    </div>
+                    <div class="panels">
+                        <div class="panel">
+                            <div class="name">With eye tracking</div>
+                            <div class="desc">Shift from your gaze</div>
+                            <div class="prrow">
+                                <div class="prname">Horizontal</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((offset_x + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="offset_x"/></div>
+                                <div class="value"><span class="num">{{ offset_x }}</span><span class="unit">%</span></div>
+                            </div>
+                            <div class="prrow">
+                                <div class="prname">Vertical</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((offset_y + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="offset_y"/></div>
+                                <div class="value"><span class="num">{{ offset_y }}</span><span class="unit">%</span></div>
+                            </div>
+                        </div>
+                        <div class="panel">
+                            <div class="name">Without eye tracking</div>
+                            <div class="desc">Shift from straight ahead, also while the gaze is lost</div>
+                            <div class="prrow">
+                                <div class="prname">Horizontal</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((fixed_offset_x + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="fixed_offset_x"/></div>
+                                <div class="value"><span class="num">{{ fixed_offset_x }}</span><span class="unit">%</span></div>
+                            </div>
+                            <div class="prrow">
+                                <div class="prname">Vertical</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((fixed_offset_y + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="fixed_offset_y"/></div>
+                                <div class="value"><span class="num">{{ fixed_offset_y }}</span><span class="unit">%</span></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -257,43 +293,6 @@
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="framegen_flow"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="chead"><span class="ctitle">Focus position</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="cintro">Horizontal: + moves the focus of both eyes away from the nose. Vertical: + moves it up.</div>
-                    <div class="panels">
-                        <div class="panel">
-                            <div class="name">With eye tracking</div>
-                            <div class="desc">Shift from your gaze</div>
-                            <div class="prrow">
-                                <div class="prname">Horizontal</div>
-                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((offset_x + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="offset_x"/></div>
-                                <div class="value"><span class="num">{{ offset_x }}</span><span class="unit">%</span></div>
-                            </div>
-                            <div class="prrow">
-                                <div class="prname">Vertical</div>
-                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((offset_y + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="offset_y"/></div>
-                                <div class="value"><span class="num">{{ offset_y }}</span><span class="unit">%</span></div>
-                            </div>
-                        </div>
-                        <div class="panel">
-                            <div class="name">Without eye tracking</div>
-                            <div class="desc">Shift from straight ahead, also while the gaze is lost</div>
-                            <div class="prrow">
-                                <div class="prname">Horizontal</div>
-                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((fixed_offset_x + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="fixed_offset_x"/></div>
-                                <div class="value"><span class="num">{{ fixed_offset_x }}</span><span class="unit">%</span></div>
-                            </div>
-                            <div class="prrow">
-                                <div class="prname">Vertical</div>
-                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((fixed_offset_y + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="fixed_offset_y"/></div>
-                                <div class="value"><span class="num">{{ fixed_offset_y }}</span><span class="unit">%</span></div>
-                            </div>
                         </div>
                     </div>
                 </div>

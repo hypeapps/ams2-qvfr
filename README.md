@@ -47,8 +47,8 @@ to change them.
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
 - **Settings** has quad views on or off, the VR API, eye tracking, NVIDIA Multi-View Rendering,
-  [frame generation](#frame-generation), the focus position and the debug options. Eye tracking includes the time the focus waits when the tracker loses your eyes, and a switch that
-  shows your gaze and the focus edges in the game.
+  [frame generation](#frame-generation) and the debug options. Eye tracking includes the time the focus waits when the
+  tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
