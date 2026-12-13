@@ -131,6 +131,37 @@ add_custom_command(
   DEPENDS ${QVFR_FRAMEGEN_INPUTS_HLSL}
   COMMENT "fxc framegen_inputs.hlsl"
   VERBATIM)
+set(QVFR_FRAMEGEN_WARP_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/framegen_warp.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/framegen_warp_vs.h ${QVFR_SHADER_OUT}/framegen_warp_push_ps.h
+         ${QVFR_SHADER_OUT}/framegen_warp_ps.h ${QVFR_SHADER_OUT}/framegen_warp_tone_ps.h
+         ${QVFR_SHADER_OUT}/framegen_warp_land_cs.h
+         ${QVFR_SHADER_OUT}/framegen_warp_turned_ps.h
+         ${QVFR_SHADER_OUT}/framegen_warp_flow_cs.h
+         ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h
+         ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSFull /Vn kFramegenWarpVS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_vs.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSPush /Vn kFramegenWarpPushPS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_push_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSWarp /Vn kFramegenWarpPS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSTone /Vn kFramegenWarpTonePS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_tone_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSLand /Vn kFramegenWarpLandCS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_land_cs.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSTurned /Vn kFramegenWarpTurnedPS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_turned_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFlow /Vn kFramegenWarpFlowCS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_flow_cs.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSWant /Vn kFramegenWarpWantPS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSChoose /Vn kFramegenWarpChoosePS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  DEPENDS ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMENT "fxc framegen_warp.hlsl"
+  VERBATIM)
 set(QVFR_WINDSCREEN_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/windscreen.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h
@@ -159,6 +190,13 @@ add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER
             ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
+            ${QVFR_SHADER_OUT}/framegen_warp_vs.h ${QVFR_SHADER_OUT}/framegen_warp_push_ps.h
+            ${QVFR_SHADER_OUT}/framegen_warp_ps.h ${QVFR_SHADER_OUT}/framegen_warp_tone_ps.h
+            ${QVFR_SHADER_OUT}/framegen_warp_land_cs.h
+            ${QVFR_SHADER_OUT}/framegen_warp_turned_ps.h
+            ${QVFR_SHADER_OUT}/framegen_warp_flow_cs.h
+            ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h
+            ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h
             ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h ${QVFR_SHADER_OUT}/sr_depth_ps.h
             ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h
             ${QVFR_SHADER_OUT}/nr_depth_cs.h ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h
@@ -222,6 +260,9 @@ add_library(qvfr_proxy SHARED
   mvr_pass.cpp
   mvr_motion.cpp
   framegen_inputs.cpp
+  framegen_warp.cpp
+  framegen_capture.cpp
+  framegen_flow.cpp
   framegen_source.cpp
   far_plane.cpp
   framegen_check.cpp
@@ -236,7 +277,7 @@ add_library(qvfr_proxy SHARED
   ${QVFR_RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   panel.rc
 )
-target_link_libraries(qvfr_proxy PRIVATE qvfr_shaders qvfr_dxbc nvapi openvr_0912 openxr_headers minhook bcrypt version psapi shell32 ole32 windowscodecs gdi32 pdh
+target_link_libraries(qvfr_proxy PRIVATE qvfr_shaders qvfr_dxbc nvapi nvof openvr_0912 openxr_headers minhook bcrypt version psapi shell32 ole32 windowscodecs gdi32 pdh
                       RmlUi::Core d3dcompiler delayimp dxguid)
 # The tuning panel's renderer compiles its shaders at run time; the system compiler loads only when the panel opens.
 target_link_options(qvfr_proxy PRIVATE /DELAYLOAD:d3dcompiler_47.dll)

@@ -639,8 +639,15 @@ XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info
 }
 
 XrResult XRAPI_CALL HookBeginFrame(XrSession session, const XrFrameBeginInfo* info) {
+    const double from = NowMs();
     const XrResult r = g_next.beginFrame(session, info);
-    framegen::Began(session, r);
+    framegen::Began(session, r, NowMs() - from);
+    return r;
+}
+
+XrResult XRAPI_CALL HookCreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
+    const XrResult r = g_hudApi.create(session, info, chain);
+    if (XR_SUCCEEDED(r) && info && chain) framegen::SwapchainCreated(*chain, *info);
     return r;
 }
 
@@ -731,6 +738,7 @@ HookEntry* Hooks(size_t& n) {
         {"xrWaitFrame", (PFN_xrVoidFunction)HookWaitFrame, &g_next.waitFrame},
         {"xrBeginFrame", (PFN_xrVoidFunction)HookBeginFrame, &g_next.beginFrame},
         {"xrEndFrame", (PFN_xrVoidFunction)HookEndFrame, &g_next.endFrame},
+        {"xrCreateSwapchain", (PFN_xrVoidFunction)HookCreateSwapchain, &g_hudApi.create},
         {"xrDestroySwapchain", (PFN_xrVoidFunction)HookDestroySwapchain, &g_hudApi.destroy},
         {"xrDestroySpace", (PFN_xrVoidFunction)HookDestroySpace, &g_next.destroySpace},
         {"xrPollEvent", (PFN_xrVoidFunction)HookPollEvent, &g_next.pollEvent},
@@ -786,7 +794,8 @@ void ResolveNext(XrInstance inst) {
     Get(inst, "xrLocateSpace", g_next.locateSpace);
     Get(inst, "xrGetActionStatePose", g_next.getActionStatePose);
     Get(inst, "xrPollEvent", g_next.pollEvent);
-    framegen::SetApi({g_next.waitFrame, g_next.beginFrame, g_next.endFrame});
+    framegen::SetApi({g_next.waitFrame, g_next.beginFrame, g_next.endFrame, g_hudApi.images, g_hudApi.acquire,
+                      g_hudApi.wait, g_hudApi.release});
 }
 
 XrResult XRAPI_CALL CreateApiLayerInstance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layerInfo,

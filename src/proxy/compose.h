@@ -36,6 +36,13 @@ struct Layout {
 // the reason is logged once per kind of failure.
 ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer, ID3D11Texture2D* focus,
                       const Layout& l);
+// The eye's composed image and its layout, once per Draw: false when nothing was drawn for the eye since the last call.
+// The image stays as it is until the eye's next Draw (the game's next Submit).
+struct Composed {
+    ID3D11Texture2D* image = nullptr;  // not referenced for the caller
+    Layout layout;
+};
+bool TakeLast(int eye, Composed& out);
 void Release();  // all D3D11 objects (VR_Shutdown, device change)
 
 }  // namespace qvfr::compose

@@ -26,6 +26,7 @@ inline void Work(int ms) { HoldUntil(std::chrono::steady_clock::now() + std::chr
 class FakeFrames {
 public:
     static constexpr int64_t kPeriod = 10'000'000;  // 100 Hz
+    explicit FakeFrames(int64_t period = kPeriod) : period_(period) {}
     struct Shown {
         XrTime time = 0;
         uint32_t layers = 0;
@@ -53,16 +54,16 @@ public:
             return XR_ERROR_RUNTIME_FAILURE;
         }
         int64_t j = lastSlot_ + 1;
-        while (Now() > j * kPeriod + kPeriod / 2) ++j;
+        while (Now() > j * period_ + period_ / 2) ++j;
         lastSlot_ = j;
         lock.unlock();
-        HoldUntil(start_ + std::chrono::nanoseconds(j * kPeriod));
+        HoldUntil(start_ + std::chrono::nanoseconds(j * period_));
         lock.lock();
         waited_ = true;
         --inFlight_;
         order += 'W';
-        st->predictedDisplayTime = (j + 2) * kPeriod;
-        st->predictedDisplayPeriod = kPeriod;
+        st->predictedDisplayTime = (j + 2) * period_;
+        st->predictedDisplayPeriod = period_;
         st->shouldRender = shouldRender ? XR_TRUE : XR_FALSE;
         return XR_SUCCESS;
     }
@@ -123,6 +124,10 @@ public:
         hang = false;
         cv_.notify_all();
     }
+    void Note(char c) {  // a call of another kind, in its place among the frame's
+        std::lock_guard lock(m_);
+        order += c;
+    }
     int Count(char c) const { return (int)std::count(order.begin(), order.end(), c); }
     // The frames that show the pose of the frame before them, and whether they are that frame in full, later.
     int Repeats(bool& same) const {
@@ -143,6 +148,7 @@ private:
     int64_t Now() const {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count();
     }
+    const int64_t period_;
     const DWORD maker_ = GetCurrentThreadId();
     const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     std::mutex m_;

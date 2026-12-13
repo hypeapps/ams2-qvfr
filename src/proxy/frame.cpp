@@ -373,6 +373,7 @@ void ProcessFrames(uint64_t current) {
                 g_gpuSums.frame += g.frameMs;
                 ++g_live.gpuFrames;
                 g_live.gpuMs += g.frameMs;
+                framegen::NoteGpuMs(g.frameMs);
             }
             for (int k = 0; k < gpu::kPhases; ++k) {
                 if (g.phaseMs[k] < 0) continue;
@@ -1187,7 +1188,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
             snprintf(why, sizeof(why), "end of test scenario %d (%s)", step, name);
             PeriodicStats(why);
         });
-        framegen::CheckPath(runtime::OpenXrPath(), xrlayer::Loaded());
+        framegen::OnFrame(runtime::OpenXrPath(), xrlayer::Loaded(), g_frozen);
         hud::PollHotkey();
         perf::Tick();
         hud::UpdateGaze(g_cur.gaze.ok, g_cur.gaze.degX, g_cur.gaze.degY, NowMs());

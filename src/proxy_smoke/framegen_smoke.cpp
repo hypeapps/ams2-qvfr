@@ -2,10 +2,12 @@
 //   RunPacer:  the state machine (framegen_pacer.h) against a fake runtime on a virtual clock that keeps OpenXR's rules
 //              (its xrWaitFrame needs the frame before begun and holds until the next slot's wake-up, a late caller gets
 //              the next slot it can still make; xrBeginFrame needs a wait before it, xrEndFrame a begin).
+//   RunAuto:   Automatic (framegen_auto.h) on made-up times.
+//   RunFramegenPicture: framegen.cpp with the generated frames on a WARP device (framegen_picture_smoke.cpp).
 //   RunModule: framegen.cpp with its worker thread against the fake runtime in real time (framegen_fake.h).
 // The same through the proxy DLL's OpenXR layer: RunXrFramegen (xr_smoke.cpp).
 //
-// The virtual runtime and the pacing scenarios are ported from Sim-QVFR (tests/framegen_test.cpp), PolyForm Noncommercial
+// The virtual runtime, the pacing and Automatic's scenarios are ported from Sim-QVFR (tests/framegen_test.cpp), PolyForm Noncommercial
 // License 1.0.0.
 // Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 #include <windows.h>
@@ -14,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -22,12 +25,16 @@
 
 #include "../proxy/common.h"
 #include "../proxy/framegen.h"
+#include "../proxy/framegen_auto.h"
 #include "../proxy/framegen_pacer.h"
 #include "framegen_fake.h"
 #include "xr_smoke.h"
 
+int RunFramegenPicture();  // framegen_picture_smoke.cpp
+
 namespace {
 
+using qvfr::framegen::Automatic;
 using qvfr::framegen::Block;
 using qvfr::framegen::Guards;
 using qvfr::framegen::Pacer;
@@ -299,6 +306,171 @@ void RunPacer() {
         run.Frame(kPeriod);
         Check(run.Clean() && run.kinds.back() == K::Inserted, "... then inserted again");
     }
+    {
+        // The slot's picture: asked for once per inserted frame, before its xrBeginFrame, for its display time.
+        Run run;
+        std::vector<XrTime> made;
+        int begunFirst = 0;
+        run.calls.prepare = [&](XrTime t) {
+            made.push_back(t);
+            begunFirst += !run.rt.waited || run.rt.begun;
+            run.rt.now += 400'000;
+        };
+        run.Frames(50, kPeriod * 13 / 10);
+        run.rt.shouldRender = false;
+        run.Frames(3, kPeriod);
+        run.rt.shouldRender = true;
+        run.Frames(5, kPeriod, false);
+        std::vector<XrTime> shown;
+        for (size_t i = 0; i < run.rt.shown.size(); ++i)
+            if (run.rt.inserted[i]) shown.push_back(run.rt.shown[i]);
+        Check(run.Clean() && begunFirst == 0 && made == shown && made.size() == 49,
+              "the picture is made once per inserted frame, before its xrBeginFrame and for its display time, else never");
+    }
+    {
+        // coverLate with a runtime that hands a skipped slot's state back at once.
+        Run run;
+        run.rt.skippedReturnsAtCall = true;
+        run.pacer.coverLate = true;
+        for (int i = 0; i < 200; ++i) run.Frame(kPeriod * 3 / 10, true, i >= 10 && i % 10 == 5 ? kPeriod * 16 / 10 : 0);
+        const Pacer::Stats& s = run.pacer.Now();
+        Check(run.Clean() && run.Increasing() && s.missed == 0 && s.covered >= 15 && s.inserted == 199,
+              "late frames covered: the slot two refreshes on is filled too (" + std::to_string(s.covered) +
+                  " times), none missed");
+    }
+    {
+        Run run(false);  // an early wait would still have had its slot in time
+        run.pacer.coverLate = true;
+        for (int i = 0; i < 50; ++i) run.Frame(i % 10 == 5 ? kPeriod * 36 / 10 : kPeriod * 13 / 10);
+        const Pacer::Stats& s = run.pacer.Now();
+        Check(run.Clean() && run.Increasing() && s.covered == 0 && s.missed == 5,
+              "... a stall past 2.5 refreshes: the slot is the game's as before");
+    }
+    {
+        // A game that never makes two refreshes: 2.6 of them per frame.
+        Run run;
+        run.pacer.coverLate = true;
+        run.Frames(100, kPeriod * 26 / 10);
+        const Pacer::Stats& s = run.pacer.Now();
+        Check(run.Clean() && run.Increasing() && s.inserted + s.missed == 99,
+              "... a game slower than half the refresh: the order kept, " + std::to_string(s.inserted) + " of 99 slots filled");
+    }
+}
+
+// Automatic on made-up times at 72 Hz: at 2x the game's frames come every two refreshes, at the full rate every `full`.
+struct AutoRun {
+    Automatic a;
+    int64_t now = 0;
+    int switches = 0;
+    void Frame(int64_t interval, int64_t cpu, int64_t gpu, int64_t period = kPeriod) {
+        now += interval;
+        switches += a.Frame(now, period, interval, cpu, gpu).happened;
+    }
+    void Frames(int n, int64_t full, int64_t cpu, int64_t gpu) {
+        for (int i = 0; i < n; ++i) Frame(a.Now() == Automatic::Mode::TwoX ? 2 * kPeriod : full, cpu, gpu);
+    }
+    bool Full() const { return a.Now() == Automatic::Mode::Full; }
+};
+
+void RunAuto() {
+    constexpr int64_t kMs = 1'000'000;
+    printf(" Automatic on made-up times (72 Hz)\n");
+    {
+        AutoRun r;
+        r.Frames(170, kPeriod, 6 * kMs, 7 * kMs);  // 4.7 s
+        const bool held = !r.Full();
+        r.Frames(72 * 30, kPeriod, 6 * kMs, 7 * kMs);
+        const Automatic::Time t = r.a.TakeTime();
+        Check(held && r.Full() && r.switches == 1,
+              "a light game: the full rate after the hold, and it stays there while it holds it");
+        Check(t.switches == 1 && t.twoXSeconds > 4.9 && t.twoXSeconds < 5.2 &&
+                  std::abs(t.twoXSeconds + t.fullSeconds - (double)r.now / 1e9) < 0.05 && r.a.TakeTime().switches == 0,
+              "... the time in each mode adds up");
+    }
+    {
+        AutoRun cpu, gpu;
+        cpu.Frames(72 * 60, kPeriod, 12 * kMs, 9 * kMs);
+        gpu.Frames(72 * 60, kPeriod, 6 * kMs, 12 * kMs);
+        Check(!cpu.Full() && !gpu.Full() && cpu.switches + gpu.switches == 0,
+              "a heavy game, on the CPU or on the GPU: stays at 2x (it goes back under 11.7 ms of 13.9)");
+    }
+    {
+        AutoRun r;
+        r.Frames(72 * 10, kPeriod, 6 * kMs, 6 * kMs);
+        const bool full = r.Full();
+        r.Frames(1, 2 * kPeriod, 6 * kMs, 6 * kMs);
+        r.Frames(20, kPeriod, 6 * kMs, 6 * kMs);
+        Check(full && r.Full() && r.switches == 1, "a single missed refresh does not switch");
+        r.Frames(3, 2 * kPeriod, 6 * kMs, 6 * kMs);
+        Check(!r.Full() && r.switches == 2, "missed refreshes in a row: 2x at once");
+    }
+    {
+        AutoRun r;
+        r.Frames(72 * 120, 2 * kPeriod, 8 * kMs, 8 * kMs);
+        Check(r.switches >= 2 && r.switches <= 14,
+              "a game that fits only at 2x: the tries get rarer, " + std::to_string(r.switches) + " changes in 4 minutes");
+        while (r.Full()) r.Frames(1, 2 * kPeriod, 8 * kMs, 8 * kMs);
+        r.a.belowShare = 0.55;
+        r.a.headroomShare = 0.10;
+        r.a.SettingsChanged();
+        const int64_t changed = r.now;
+        while (!r.Full() && r.now - changed < 30'000 * kMs) r.Frames(1, kPeriod, 8 * kMs, 8 * kMs);
+        Check(r.Full() && r.now - changed < 7'000 * kMs, "... a changed setting is tried after the hold, not the minute");
+    }
+    {
+        AutoRun r;
+        r.Frames(72 * 10, kPeriod, 6 * kMs, 6 * kMs);
+        const bool full = r.Full();
+        for (int i = 0; i < 200; ++i) r.Frame(7 * kPeriod, 90 * kMs, 9 * kMs);
+        Check(full && r.Full() && r.switches == 1, "a loading screen switches nothing");
+    }
+    {
+        // A runtime that holds the game at half the refresh and reports twice the period.
+        AutoRun r;
+        r.Frames(72 * 10, kPeriod, 6 * kMs, 6 * kMs);
+        const bool full = r.Full();
+        for (int i = 0; i < 72 && r.Full(); ++i) r.Frame(2 * kPeriod, 15 * kMs, 15 * kMs, 2 * kPeriod);
+        Check(full && !r.Full() && r.switches == 2, "half the refresh under a doubled period is not the full rate");
+        for (int i = 0; i < 72 * 10; ++i) r.Frame(2 * kPeriod, 15 * kMs, 15 * kMs, 2 * kPeriod);
+        Check(!r.Full() && r.switches == 2, "... and 15 ms do not fit that refresh");
+        AutoRun slower;  // the headset changes from 90 to 72 Hz
+        slower.Frame(11 * kMs, 6 * kMs, 6 * kMs, 11'111'111);
+        slower.Frames(72 * 10, kPeriod, 6 * kMs, 6 * kMs);
+        Check(slower.Full() && slower.switches == 1, "a headset set to a lower refresh: that one counts");
+    }
+    {
+        // Off for a while, then on again: the hold and the window start over.
+        AutoRun r;
+        r.Frames(150, kPeriod, 6 * kMs, 6 * kMs);
+        r.now += 36'000 * kMs;
+        r.Frames(100, kPeriod, 6 * kMs, 6 * kMs);
+        Check(!r.Full(), "turned on again: the frames from before do not count");
+        r.Frames(72 * 5, kPeriod, 6 * kMs, 6 * kMs);
+        Check(r.Full() && r.switches == 1, "... the full rate after its own hold");
+    }
+    {
+        AutoRun r;
+        r.a.belowShare = 0.83;
+        r.Frames(72 * 10, kPeriod, 6 * kMs, 6 * kMs);
+        r.Frames(3, 2 * kPeriod, 6 * kMs, 6 * kMs);
+        r.Frames(7, kPeriod, 6 * kMs, 6 * kMs);
+        const bool through = r.Full() && r.switches == 1;
+        for (int i = 0; i < 72 && r.Full(); ++i) r.Frame(i % 4 == 0 ? 2 * kPeriod : kPeriod, 6 * kMs, 6 * kMs);
+        Check(through && !r.Full() && r.switches == 2, "2x below 60 fps of 72: a dip rides through, a second under it does not");
+    }
+    {
+        bool ok = true;
+        for (const double below : {0.85, 0.90, 0.95})
+            for (const double headroom : {0.10, 0.25, 0.50})
+                for (int64_t need = 6 * kMs; need < 16 * kMs; need += kMs / 2) {
+                    AutoRun r;
+                    r.a.belowShare = below;
+                    r.a.headroomShare = headroom;
+                    r.Frames(72 * 20, kPeriod, need, need / 2);
+                    ok &= r.Full() == ((double)need < (double)kPeriod / (below * (1 + headroom)));
+                }
+        Check(ok, "the full rate again with the need under a refresh / (below x (1 + headroom)), whatever the settings");
+    }
 }
 
 // ---------------------------------------------------------------- framegen.cpp with its worker
@@ -327,7 +499,7 @@ struct Game : FakeGame {
         }
         r = g_rt->Begin();
         errors += XR_FAILED(r);
-        qvfr::framegen::Began(kSession, r);
+        qvfr::framegen::Began(kSession, r, 0);
         Next(st.predictedDisplayTime);
         Work(13);
         auto end = [&] {
@@ -347,7 +519,7 @@ struct Game : FakeGame {
 };
 
 void Mode(bool on) {
-    qvfr::EditCfg([&](qvfr::Config& c) { c.framegenRepeat = on; });
+    qvfr::EditCfg([&](qvfr::Config& c) { c.framegenMode = on ? qvfr::FramegenMode::Repeat : qvfr::FramegenMode::Off; });
 }
 
 void EndSession() {
@@ -425,7 +597,7 @@ void RunModule() {
         XrTime ins = 0;
         rt.order.clear();
         qvfr::framegen::Wait(kSession, &wi, &st, ins);
-        Began(kSession, rt.Begin());
+        Began(kSession, rt.Begin(), 0);
         Sleep(30);
         EndSession();
         Check(rt.order == "WB" && clean(), "a session with a frame begun and none ended: no wait of the layer's in it");
@@ -463,7 +635,7 @@ void RunModule() {
         XrTime ins = 0;
         qvfr::framegen::Wait(kSession, &wi, &st, ins);
         rt.hang = true;
-        Began(kSession, rt.Begin());
+        Began(kSession, rt.Begin(), 0);
     }
     const ULONGLONG t0 = GetTickCount64();
     SessionEnding(kSession);
@@ -500,11 +672,17 @@ void RunGuards() {
     Check(with(&Guards::failed, true) == Block::Failed, "off after the runtime refused the frames");
     Check(with(&Guards::started, false) == Block::Starting, "waits for the session's first frame");
     Check(with(&Guards::sameThread, false) == Block::OtherThread, "off with frames on different threads");
+    c.warps = true;
+    Check(Decide(c) == Block::None && with(&Guards::quadViews, false) == Block::NoQuadViews &&
+              with(&Guards::image, false) == Block::NoImage && with(&Guards::vectors, false) == Block::NoVectors &&
+              with(&Guards::fullRate, true) == Block::FullRate && with(&Guards::broken, true) == Block::Broken,
+          "with generated frames: quad views, the track's image, its vectors, a game under the refresh, no fault");
+    c.warps = false;
     const char* const line = "Frame generation: off: it works only with [runtime] path=openxr";
-    qvfr::framegen::CheckPath(false, false);
+    qvfr::framegen::OnFrame(false, false, false);
     const bool silent = InLog(line) == 0;
     Mode(true);
-    for (int i = 0; i < 3; ++i) qvfr::framegen::CheckPath(false, false);
+    for (int i = 0; i < 3; ++i) qvfr::framegen::OnFrame(false, false, false);
     Check(silent && InLog(line) == 1, "path=openvr: one line with the reason, none while off");
     Mode(false);
 }
@@ -515,7 +693,9 @@ int RunFramegen() {
     printf("Frame generation's pacing\n");
     RunGuards();
     RunPacer();
-    RunModule();
+    RunAuto();
+    g_failures += RunFramegenPicture();
+    RunModule();  // last: it ends with frame generation off for good
     printf("%s (%d failures)\n", g_failures ? "Frame generation test FAILED" : "Frame generation test OK", g_failures);
     return g_failures ? 1 : 0;
 }

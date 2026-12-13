@@ -20,6 +20,7 @@
 #include "common.h"
 #include "dlaa.h"
 #include "far_plane.h"
+#include "framegen.h"
 #include "framegen_camera.h"
 #include "framegen_check.h"
 #include "framegen_inputs.h"
@@ -431,9 +432,11 @@ void OnFrameStart() {
     }
     Protect("frame", [&] {
         fginputs::Request(fginputs::kDebugSetting, Cfg().framegenInputs);
+        fginputs::Request(fginputs::kGenerator, framegen::WantsInputs());
         const bool on = fginputs::Wanted();
         if (on != g_was) {
             g_was = on;
+            if (on && NeedsEngineHooks()) dlaa::InstallCapture();  // frame generation turned on while the game runs
             fginputs::SetLog([](const char* line) { Log("%s", line); });
             sunfx::SetDrawWatch(on ? &OnDraw : nullptr);
             farplane::Request(farplane::kFramegen, on);
@@ -533,7 +536,9 @@ void NoteCamera(const void* camera, int slot) {
     g_camNote = n;
 }
 
-bool NeedsEngineHooks() { return Cfg().framegenInputs && Cfg().quadMode == QuadMode::Quad; }
+bool NeedsEngineHooks() {
+    return (Cfg().framegenInputs || (Cfg().FramegenWarps() && Cfg().pathOpenXr)) && Cfg().quadMode == QuadMode::Quad;
+}
 
 int PrepareShot(const char** names, int base, int max) {
     if (!fginputs::Wanted() || g_dead || max < 2 * kViews) return 0;
@@ -574,6 +579,7 @@ void Shutdown() {
     sunfx::SetDrawWatch(nullptr);
     farplane::Request(farplane::kFramegen, false);
     fginputs::Request(fginputs::kDebugSetting, false);
+    fginputs::Request(fginputs::kGenerator, false);
     fginputs::Release();
     DropResources();
     g_was = false;

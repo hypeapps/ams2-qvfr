@@ -19,6 +19,8 @@
 //   Otherwise the runtime's wait as it is (Kind::Real) or the early wait's state (Kind::Joined). Not filled (the
 //   runtime's first state given to the game): its shouldRender false, a display time past the slot right after the kept
 //   frame's (a missed slot: the game was too slow for it), or the runtime's xrBeginFrame failed.
+// - coverLate: a slot two refreshes after the kept frame is filled too, so a late frame of the game still gets its
+//   in-between and the next one keeps two refreshes.
 //   On a missed slot a runtime may hand back the later slot's state before that slot's own wake-up. The game is then
 //   held until that wake-up (sleepUntil), as the runtime's own wait would have held it. The wake-up is the display time
 //   less the runtime's usual lead (the median of display time minus return time over its recent waits that held; the
@@ -43,6 +45,7 @@ public:
     struct Runtime {
         std::function<XrResult(XrFrameState& state)> wait;  // the runtime's xrWaitFrame on this thread
         std::function<XrResult()> begin;                    // the runtime's xrBeginFrame
+        std::function<void(XrTime displayTime)> prepare;    // before that: the slot's picture (unset: none to make)
         std::function<XrResult(XrTime displayTime)> endInserted;  // the kept frame through the runtime's xrEndFrame
         // The runtime's xrWaitFrame started on the worker, and joined: its result, its state and when (the clock's ns) it
         // returned. Unset: every wait runs inline.
@@ -55,6 +58,7 @@ public:
     static constexpr int64_t kThrottleMinNs = 200'000;  // closer to the wake-up than this: not held
     static constexpr int64_t kLateNs = 1'000'000;       // an inserted frame begun later than this counts as late
     static constexpr int64_t kGapPeriods = 20;          // a longer gap between two frames is a load, not missed slots
+    static constexpr double kCoverPeriods = 2.5;        // coverLate: the latest slot filled, past the kept frame
 
     enum class Kind {
         Real,         // the runtime's wait as it is (not armed, or nothing kept)
@@ -81,6 +85,7 @@ public:
     struct Stats {
         uint64_t real = 0, inserted = 0;  // frames the runtime took
         uint64_t missed = 0, passThrough = 0, joined = 0, notKept = 0;
+        uint64_t covered = 0;             // of the inserted ones, two refreshes after the kept frame (coverLate)
         uint64_t early = 0;               // slots whose wait ran on the worker
         uint64_t late = 0;                // inserted frames begun more than kLateNs after the slot's wait returned
         uint64_t waitErrors = 0, beginErrors = 0, endErrors = 0;  // on the inserted frames
@@ -169,11 +174,13 @@ public:
         leadCount_ = 0;
     }
 
+    bool coverLate = false;
     bool Kept() const { return kept_; }
     bool Pending() const { return pending_; }
     bool GaveUp() const { return gaveUp_; }
     // The game's own wait went to the runtime past the pacer (frame generation off).
     void NotePeriod(int64_t periodNs) { periodNs_ = periodNs; }
+    int64_t Period() const { return periodNs_; }  // a refresh, 0 not known yet
     const Stats& Now() const { return stats_; }
     Stats Take() { return std::exchange(stats_, Stats{}); }
     // The runtime's usual lead (display time less the clock at its wait's return), 0 with fewer than 8 samples.
@@ -238,7 +245,9 @@ private:
             return Give(first, firstResult, state);
         }
         const XrDuration ahead = first.predictedDisplayTime - lastRealTime_;
-        if (period > 0 && ahead > period + period / 2) {
+        const bool skipped = period > 0 && ahead > period + period / 2;
+        const bool cover = skipped && coverLate && (double)ahead <= kCoverPeriods * (double)period;
+        if (skipped && !cover) {
             out.kind = Kind::Missed;
             ++stats_.missed;
             out.periodsAhead = (double)ahead / (double)period;
@@ -252,6 +261,7 @@ private:
             }
             return Give(first, firstResult, state);
         }
+        if (rt.prepare) rt.prepare(first.predictedDisplayTime);
         const int64_t t1 = clock_();
         const XrResult begun = rt.begin();
         const int64_t t2 = clock_();
@@ -272,6 +282,7 @@ private:
         } else {
             failsInRow_ = 0;
             ++stats_.inserted;
+            stats_.covered += cover;
             out.insertedTime = first.predictedDisplayTime;
             Submitted(first.predictedDisplayTime);
         }

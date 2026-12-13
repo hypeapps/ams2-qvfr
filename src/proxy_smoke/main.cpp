@@ -52,6 +52,12 @@
 //                                     (mvr_forward_smoke.cpp)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
+//   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
+//                                     a WARP device (framegen_warp_smoke.cpp)
+//   --framegen-replay <file> [out]    without SteamVR and without the proxy DLL: the frames of a capture ([debug]
+//                                     framegen_capture_key) through the warp again, against the next frames; BMP files
+//                                     (framegen_replay.cpp)
+//   --framegen-bench                  the warp's GPU time at a headset's eye size, on the system's GPU
 //   --framegen-inputs                 without SteamVR and without the proxy DLL: the frame generation inputs (vectors,
 //                                     depth, jitter, freshness) and their check against images on a WARP device
 //                                     (framegen_inputs_smoke.cpp)
@@ -121,6 +127,9 @@ int RunTaaFix();  // taa_fix_smoke.cpp
 int RunJitterSeq();  // jitter_seq_smoke.cpp
 int RunMvrMotion();  // mvr_motion_smoke.cpp
 int RunFramegenInputs();  // framegen_inputs_smoke.cpp
+int RunFramegenWarp();  // framegen_warp_smoke.cpp
+int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
+int RunFramegenBench();
 int RunFarPlane();  // far_plane_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 int RunWindscreenDepth();  // windscreen_smoke.cpp
@@ -2955,6 +2964,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
         else if (!strcmp(argv[i], "--framegen-inputs")) return RunFramegenInputs();
+        else if (!strcmp(argv[i], "--framegen-warp")) return RunFramegenWarp();
+        else if (!strcmp(argv[i], "--framegen-replay") && i + 1 < argc)
+            return RunFramegenReplay(argv[i + 1], i + 2 < argc ? argv[i + 2] : nullptr);
+        else if (!strcmp(argv[i], "--framegen-bench")) return RunFramegenBench();
         else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();

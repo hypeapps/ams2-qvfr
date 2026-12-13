@@ -49,6 +49,7 @@ enum Span {
     DlssDispOuterL, DlssDispOuterR, DlssDispFocusL, DlssDispFocusR,  // the displays pass
     CarryOuterL, CarryOuterR, CarryFocusL, CarryFocusR,              // DLSS SR: the textures carried to the view's size
     FgInputsOuterL, FgInputsOuterR, FgInputsFocusL, FgInputsFocusR,  // frame generation inputs (framegen_inputs.h)
+    FgWarp,  // the generated frame, both eyes (framegen.h); it runs after the frame's end, not in frameMs
     kSpans
 };
 const char* SpanName(int s);  // "p1 outer L", ...
