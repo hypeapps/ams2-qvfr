@@ -23,6 +23,7 @@
 #include "focus_cull.h"
 #include "focus_geometry.h"
 #include "frame.h"
+#include "framegen_source.h"
 #include "fwd_rec.h"
 #include "gpu.h"
 #include "hook_prof.h"
@@ -2082,6 +2083,7 @@ void HandleShotLocked() {
         c.shotClones ? clones::ListForShot(clones::Focus, g_dumpRes, g_dumpNames, kShotImages - kShotFixed) : 0;
     for (int i = 0; i < dumps; ++i) g_shotNames[kShotFixed + i] = g_dumpNames[i];
     g_shotCount = kShotFixed + dumps;
+    g_shotCount += fgsource::PrepareShot(g_shotNames, g_shotCount, kShotImages - g_shotCount);
     g_allPairCount = (int)std::size(g_shotPairs);
     std::copy(std::begin(g_shotPairs), std::end(g_shotPairs), g_allPairs);
     if (gpu::Context() && g_graph.ok && !shots::Active()) {

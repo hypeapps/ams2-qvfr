@@ -419,6 +419,7 @@ Config ReadConfig(const fs::path& ini) {
     c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
+    c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;
     c.mvrBindSkip = IniInt(ini, L"debug", L"mvr_bind_skip", 1) != 0;
     c.mvrStateTrack = std::clamp(IniInt(ini, L"debug", L"mvr_state_track", 1), 0, 2);
@@ -906,6 +907,7 @@ bool ReloadConfig(bool force) {
     c.taaMotionFixKey = n.taaMotionFixKey;
     c.taskProfile = n.taskProfile;
     c.hookProfile = n.hookProfile;
+    c.framegenInputs = n.framegenInputs;
     c.clonesMapCache = n.clonesMapCache;
     c.mvrBindSkip = n.mvrBindSkip;
     c.mvrStateTrack = n.mvrStateTrack;

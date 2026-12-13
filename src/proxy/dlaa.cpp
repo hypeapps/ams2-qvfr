@@ -15,6 +15,7 @@
 #include "clones.h"
 #include "common.h"
 #include "diag.h"
+#include "framegen_source.h"
 #include "fsr.h"
 #include "gpu.h"
 #include "hook_prof.h"
@@ -62,6 +63,7 @@ constexpr int kMaxEvalFails = 20;  // consecutive failed evaluations before the 
 enum { kNotTaa, kDone, kFailed };  // what a DrawIndexed(6) turned out to be
 
 bool g_installed = false;
+bool g_capture = false;              // InstallCapture: the resolve and SetJitter hooks without DLAA
 bool g_failed = false;               // a hard failure (NGX, faults): the game's TAA for the rest of the session
 std::atomic<bool> g_on{false};       // hooks in place and not failed
 std::atomic<bool> g_active{true};    // hotkey: DLAA (true) or the game's TAA
@@ -1873,6 +1875,7 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                     mv = m;
                 ViewSpanEnd(gpu::DlssMvOuterL, view);
             }
+            fgsource::OnDlaaView(c, view - 1, mv, in[0], in[1], iw, ih);
             if (mask) {
                 c->CSSetShader(g_maskCs, nullptr, 0);
                 c->CSSetConstantBuffers(0, 1, &g_maskCb);
@@ -2189,6 +2192,7 @@ void EnsureD3DHooks() {
 void __fastcall D_Resolve(void* taa, void* src, void* normal, uint32_t ctx, void* camera, uint64_t a6, int view) {
     if (g_resolves.fetch_add(1, std::memory_order_relaxed) == 0) diag::Set("Game TAA", diag::kGameTaaOn);
     g_lastCtx = ctx;
+    fgsource::NoteCamera(camera, view);
     if (Wanted()) EnsureD3DHooks();
     char ev[128] = "";
     if (mvrpass::TaskMapFrame()) {  // S1 probe: only in a task map frame (no cost otherwise)
@@ -2404,6 +2408,21 @@ void Install() {
 #endif
 }
 
+void InstallCapture() {
+    if (g_installed || g_capture || !hooks::Init()) return;
+    if (!hooks::Ready(Module::Taa)) {
+        Log("DLAA: no jitter and camera for the frame generation inputs on this game build (%s)",
+            hooks::Lacks(Module::Taa).c_str());
+        return;
+    }
+    Protect("InstallCapture", [&] {
+        g_devGlobal = (void**)hooks::Address(Id::EngineDevice);
+        g_capture = hooks::Create(Id::TaaResolve, (void*)D_Resolve, (void**)&o_resolve) &&
+                    hooks::Create(Id::SetJitter, (void*)D_SetJitter, (void**)&o_setJitter);
+        Log("DLAA: off; the engine hooks for the frame generation inputs %s", g_capture ? "installed" : "FAILED");
+    });
+}
+
 void OnFrameStart() {
     if (!g_installed) return;
     g_frame.fetch_add(1);
@@ -2614,7 +2633,7 @@ void TraceJitter(int calls) { g_traceLeft.store(calls); }
 
 bool FrameJitter(float out[2]) {
     bool ok = false;
-    if (!g_installed || !o_setJitter) return ok;
+    if ((!g_installed && !g_capture) || !o_setJitter) return ok;
     Protect("FrameJitter", [&] { ok = FrameJitterRead(out); });
     return ok;
 }
@@ -2631,9 +2650,15 @@ void SetShotFrame(bool shot) {
 }
 
 
-void BeginGroup(int group) { g_group.store(group >= 0 && group < 4 ? group : -1, std::memory_order_relaxed); }
+void BeginGroup(int group) {
+    g_group.store(group >= 0 && group < 4 ? group : -1, std::memory_order_relaxed);
+    fgsource::SetGroup(g_group.load(std::memory_order_relaxed));
+}
 
-void EndGroup() { g_group.store(-1, std::memory_order_relaxed); }
+void EndGroup() {
+    g_group.store(-1, std::memory_order_relaxed);
+    fgsource::SetGroup(-1);
+}
 
 std::string Describe() {
     std::lock_guard lock(g_sm);

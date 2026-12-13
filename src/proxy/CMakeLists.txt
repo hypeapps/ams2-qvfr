@@ -122,6 +122,15 @@ add_custom_command(
   DEPENDS ${QVFR_MVRMOTION_HLSL}
   COMMENT "fxc mvr_motion.hlsl"
   VERBATIM)
+set(QVFR_FRAMEGEN_INPUTS_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/framegen_inputs.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSInputs /Vn kFramegenInputsCS
+          /Fh ${QVFR_SHADER_OUT}/framegen_inputs_cs.h ${QVFR_FRAMEGEN_INPUTS_HLSL}
+  DEPENDS ${QVFR_FRAMEGEN_INPUTS_HLSL}
+  COMMENT "fxc framegen_inputs.hlsl"
+  VERBATIM)
 set(QVFR_WINDSCREEN_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/windscreen.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h
@@ -149,7 +158,7 @@ add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER
             ${QVFR_SHADER_OUT}/mvr_pass_blit_ps.h ${QVFR_SHADER_OUT}/mvr_pass_color_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
-            ${QVFR_SHADER_OUT}/mvr_motion_cs.h
+            ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
             ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h ${QVFR_SHADER_OUT}/sr_depth_ps.h
             ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h
             ${QVFR_SHADER_OUT}/nr_depth_cs.h ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h
@@ -212,6 +221,9 @@ add_library(qvfr_proxy SHARED
   mvr_vs.cpp
   mvr_pass.cpp
   mvr_motion.cpp
+  framegen_inputs.cpp
+  framegen_source.cpp
+  framegen_check.cpp
   taa_views.cpp
   windscreen.cpp
   common.cpp

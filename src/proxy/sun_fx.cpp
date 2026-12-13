@@ -60,6 +60,7 @@ DrawFn o_draw = nullptr;
 void* g_target[4] = {};  // hooked functions: CreatePixelShader, PSSetShader, DrawIndexed, Draw
 bool g_installed = false;
 std::atomic<DrawReplaceFn> g_drawReplace{nullptr};  // DLAA in quad mode (SetDrawReplace)
+std::atomic<DrawWatchFn> g_drawWatch{nullptr};      // frame generation inputs (SetDrawWatch)
 std::atomic<InsideFn> g_drawInside{nullptr};
 std::atomic<AfterFn> g_drawAfter{nullptr};
 
@@ -760,6 +761,7 @@ void DrawIndexedTail(void* p) {
         hookprof::SubScope sp(hookprof::SDlss);
         if (replace(c, count)) return;  // DLSS replaced the game's TAA resolve
     }
+    if (const DrawWatchFn watch = g_drawWatch.load(std::memory_order_relaxed)) watch(c, count);
     bool taaFix;
     {
         hookprof::SubScope sp(hookprof::STaaDraw);
@@ -816,6 +818,7 @@ void DrawTail(void* p) {
     const PlainArgs& args = *static_cast<PlainArgs*>(p);
     ID3D11DeviceContext* c = args.c;
     const UINT count = args.count, start = args.start;
+    if (const DrawWatchFn watch = g_drawWatch.load(std::memory_order_relaxed)) watch(c, count);
     bool taaFix;
     {
         hookprof::SubScope sp(hookprof::STaaDraw);
@@ -930,6 +933,8 @@ bool Install() {
     g_installed = ok;
     return ok;
 }
+
+void SetDrawWatch(DrawWatchFn watch) { g_drawWatch = watch; }
 
 bool SetCreatePsFilter(CreatePsFilterFn create) {
     if (!g_installed) return false;

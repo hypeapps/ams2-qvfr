@@ -14,6 +14,7 @@
 #include "sr.h"
 #include "experiment.h"
 #include "frame.h"
+#include "framegen_source.h"
 #include "gpu.h"
 #include "fps_hud.h"
 #include "panel.h"
@@ -86,6 +87,7 @@ void LogCallStats(bool totals) {
     probe::LogStats(totals);
     quad::LogStats(totals);
     dlaa::LogStats(totals);
+    fgsource::LogStats(totals);
     samplers::LogStats(totals);
 }
 
@@ -231,6 +233,7 @@ public:
         // DLAA's hotkey first: quad's frame start puts the DLSS SR scene sets in only for a frame in which DLSS runs
         // (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).
         dlaa::OnFrameStart();
+        fgsource::OnFrameStart();
         quad::OnFrameStart();
         sr::OnFrameStart(dlaa::SrWanted());
         double t0 = NowMs();
@@ -269,6 +272,7 @@ public:
         vr::Texture_t composed{};
         out = quad::PrepareSubmit(eye, out, bounds, composed);
         if (eye == vr::Eye_Right) gpu::FrameEnd();
+        if (eye == vr::Eye_Right) fgsource::OnSubmit();
         panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
         if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
         double t0 = NowMs();

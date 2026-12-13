@@ -166,6 +166,8 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
+    // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
+    bool framegenInputs = false;
     // O1: binds whose views all map to themselves skip the clones' lock (clones.h SetMapCache).
     bool clonesMapCache = true;
     // O1: an MVR draw binds its t21..t26 only when they changed (mvr_pass.h SetBindSkip).

@@ -23,6 +23,7 @@
 #include "sr.h"
 #include "experiment.h"
 #include "frame.h"
+#include "framegen_source.h"
 #include "gpu.h"
 #include "hooks.h"
 #include "panel.h"
@@ -243,6 +244,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     probe::Install();  // [quad] mode=probe; guards itself
     quad::Install();  // [quad] mode=quad; guards itself
     dlaa::Install();   // [dlaa] mode=dlaa; guards itself
+    if (fgsource::NeedsEngineHooks()) dlaa::InstallCapture();
     sr::Install();     // [dlaa] mode=dlss in stereo; guards itself
     return Wrap() ? wrap::System(real) : real;
 }
@@ -256,6 +258,7 @@ void VR_CALLTYPE VR_Shutdown() {
     quad::Shutdown();
     hooks::SessionEnded();  // no crash: an unverified build keeps its chance
     sr::Shutdown();    // clones back before DLSS goes
+    fgsource::Shutdown();
     dlaa::Shutdown();  // before the device reference goes
     panel::Shutdown();
     hud::ShutdownVr();
