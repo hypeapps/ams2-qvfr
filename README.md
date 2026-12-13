@@ -10,6 +10,9 @@ You get a sharp image where you look and render far fewer pixels, so you have he
 
 On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it can use AMD FSR.
 
+**This tool will always be free and open source, with no subscriptions or donations.
+You can support the project by testing and providing logs.**
+
 ## Install
 
 1. Download `ams2-qvfr-<version>.zip` of the latest release from
