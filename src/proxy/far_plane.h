@@ -1,9 +1,9 @@
 // The game's far plane, for whoever needs its depth in metres (frame generation inputs, FSR).
 //
 // The game's depth at the TAA is distance / far, and its camera velocity pass, drawn before the TAA in the same view,
-// holds that far in its first constants (cameraParams: near, far). It differs between the game's cameras (the track, the
-// garage), so each frame's is copied on the GPU into a constant buffer of ours; the CPU reads it now and then for the
-// log, without waiting.
+// holds that far in its first constants (cameraParams: near, far). It changes with the game's camera (another one shows
+// for about a second as a session loads), so each frame's is copied on the GPU into a constant buffer of ours; the CPU
+// reads it now and then for the log, without waiting.
 //
 // Render thread. Nothing is copied or kept while nobody asks (Request). The functions guard themselves.
 #pragma once

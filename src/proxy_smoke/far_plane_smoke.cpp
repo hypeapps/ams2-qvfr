@@ -3,7 +3,7 @@
 // - The far plane is taken from the camera velocity pass alone: its constants at an offset in a larger buffer, the
 //   frame's first pass, another far plane in the next frame, another device.
 // - FSR's depth of a linear depth with a known far plane, read as FSR reads it (near / depth), is the distance in metres
-//   on the track (20 000 m) and in the garage (1600 m); the fallbacks.
+//   on the track (20 000 m) and with the camera of a loading session (1600 m); the fallbacks.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -23,7 +23,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using namespace qvfr;
 
-constexpr float kNear = 0.015f, kTrack = 20000, kGarage = 1600;
+constexpr float kNear = 0.015f, kTrack = 20000, kLoading = 1600;
 constexpr UINT kW = 61, kH = 35;       // not a multiple of the thread group
 constexpr UINT kOffset = 48;           // the pass's constants in their buffer, in vectors of 16 bytes
 
@@ -218,14 +218,14 @@ int RunFarPlane() {
     Check(farplane::Metres() == kTrack, "the CPU reads it for the log");
 
     frame(1);
-    Draw(Pass::Camera, kGarage);
-    Check(GpuFar() == kGarage, "another far plane in the next frame");
-    const double garage = DepthError(kGarage, farplane::Buffer(), 123, 1);
+    Draw(Pass::Camera, kLoading);
+    Check(GpuFar() == kLoading, "another far plane in the next frame");
+    const double loading = DepthError(kLoading, farplane::Buffer(), 123, 1);
 
     char what[160];
-    snprintf(what, sizeof(what), "FSR's distances are metres on the track and in the garage (error at most %.2g, %.2g)", track,
-             garage);
-    Check(track < 1e-5 && garage < 1e-5, what);
+    snprintf(what, sizeof(what), "FSR's distances are metres with both far planes (error at most %.2g, %.2g)", track,
+             loading);
+    Check(track < 1e-5 && loading < 1e-5, what);
     Check(DepthError(kTrack, nullptr, kTrack, 1) < 1e-5, "without the game's far plane: the one given");
     Check(DepthError(kTrack, nullptr, 50000, 2.5) < 1e-5, "a given 50 000 m makes the track's distances 2.5 times as long");
     const ComPtr<ID3D11Buffer> zero = Constants({0, 0, 0, 0}),
@@ -237,8 +237,8 @@ int RunFarPlane() {
     MakeDevice(flags);
     frame(2);
     Check(!farplane::Buffer() && farplane::Metres() == 0, "another device: the old one's buffers are gone");
-    Draw(Pass::Camera, kGarage);
-    Check(GpuFar() == kGarage, "the far plane on the new device");
+    Draw(Pass::Camera, kLoading);
+    Check(GpuFar() == kLoading, "the far plane on the new device");
     farplane::Request(farplane::kTest, false);
     Check(!farplane::Buffer(), "released when nobody asks");
     messages += DebugMessages();
