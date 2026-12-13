@@ -181,8 +181,9 @@ struct Config {
     // about 3 s).
     bool shotClones = false;
     // [mvr] mode=mvr (default), instancing or off: focus's views drawn in outer's passes (docs/mvr.md), through NVIDIA
-    // Multi-View Rendering or through doubled instances on any card (mvrInstancing). Off turns the three below off; a
-    // change needs a restart. On a graphics card without the support the patches stay off by themselves.
+    // Multi-View Rendering where the graphics card has it, else through doubled instances (mvrInstancing: on every
+    // card). Off turns the three below off; a change needs a restart. On a graphics card without the support for either
+    // the patches stay off by themselves.
     bool mvr = true;
     bool mvrInstancing = false;
     // NVIDIA Multi-View Rendering, gate B6 (mvr_vs.h): the game's vertex shaders patched and made through NVAPI.

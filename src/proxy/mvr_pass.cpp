@@ -16,6 +16,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "diag.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
@@ -3485,7 +3486,7 @@ void PassBegin(uint8_t* task, int e, bool forward, bool live = false) {
     ID3D11DeviceContext* c = Imm();
     if (!c || !EnsureGpu(c)) return PassRefused(forward, live, e, "no D3D11 objects");
     if (g_g.api == mvrvs::Api::None)
-        return PassRefused(forward, live, e, "the graphics card has no second view in this [mvr] mode");
+        return PassRefused(forward, live, e, "the graphics card cannot draw a second view");
     ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* ds = nullptr;
     c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, &ds);
@@ -5151,7 +5152,14 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
             "counts) %s, PSSetConstantBuffers %s, PSSetConstantBuffers1 %s",
             a ? "ok" : "FAILED", b ? "ok" : "FAILED", b1 ? "ok" : c1 ? "FAILED" : "(no ID3D11DeviceContext1)",
             d && e && f && g && h ? "ok" : "FAILED", p ? "ok" : "FAILED", p1 ? "ok" : c1 ? "FAILED" : "(none)");
-        if (Cfg().mvrInstancing) {
+        ComPtr<ID3D11Device> dev;
+        imm->GetDevice(&dev);
+        const mvrvs::Api api = mvrvs::DeviceApi(dev.Get());
+        if (api == mvrvs::Api::None) {
+            g_on = false;
+            Log("MVR G-buffer: off (the graphics card cannot draw a second view)");
+        }
+        if (api == mvrvs::Api::Instanced) {
             const bool il = hooks::CreateAt(vt[17], (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
             if (!il || !d || !e || !f || !g || !h) {
                 g_on = false;
@@ -5163,6 +5171,10 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
             Log("MVR G-buffer: off (a VS hook is missing: MVR could reach a VS without view 1, or slot 3 a game "
                 "buffer)");
         }
+        diag::Set(diag::kMvrKey, api == mvrvs::Api::None ? diag::kMvrUnsupported
+                                 : !g_on                 ? "off: a D3D11 hook is missing"
+                                 : api == mvrvs::Api::Nvapi ? "on, NVIDIA Multi-View Rendering"
+                                                            : "on, by instancing");
     });
 }
 

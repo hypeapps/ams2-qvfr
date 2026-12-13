@@ -8,8 +8,15 @@
 
 #include <cstdio>
 
-extern bool g_smokeInstancing;  // --instancing nvidia|amd: [mvr] mode=instancing
+#include "mvr_vs.h"
+
+extern bool g_smokeInstancing;  // --instancing nvidia|amd: the views by instancing
 extern UINT g_smokeVendor;      // ... on this vendor's card (0: the default adapter)
+
+// How that card must draw the two views.
+inline qvfr::mvrvs::Api SmokeApi() {
+    return g_smokeInstancing ? qvfr::mvrvs::Api::Instanced : qvfr::mvrvs::Api::Nvapi;
+}
 
 // With the debug layer when it is installed (`debugLayer`).
 inline bool OpenSmokeDevice(Microsoft::WRL::ComPtr<ID3D11Device>& dev, Microsoft::WRL::ComPtr<ID3D11DeviceContext>& ctx,

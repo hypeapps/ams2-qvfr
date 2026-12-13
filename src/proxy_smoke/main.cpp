@@ -50,8 +50,8 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
-//   --instancing nvidia|amd           with --mvr-ps, --mvr-pass or --mvr-forward: [mvr] mode=instancing on the first card
-//                                     of that vendor
+//   --instancing nvidia|amd           with --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the first card
+//                                     of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
@@ -3008,9 +3008,9 @@ int main(int argc, char** argv) {
     if (clonesTest) return profiled(RunClones);
     if (dlssModesTest) return RunDlssModes(home);
     if (sunFxTest) return profiled(RunSunFx);
-    if (g_smokeInstancing) {
+    if (g_smokeInstancing) {  // the default mode takes instancing by itself on a card that is not NVIDIA's
         if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
-            fputs("[mvr]\nmode=instancing\n", f);
+            fputs(g_smokeVendor == 0x10DE ? "[mvr]\nmode=instancing\n" : "[mvr]\nmode=mvr\n", f);
             fclose(f);
         }
         qvfr::LoadConfig();

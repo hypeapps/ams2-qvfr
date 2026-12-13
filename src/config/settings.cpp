@@ -249,7 +249,7 @@ const std::vector<KeyRef>& RestartKeys() {
         {"quad", "vertical_focus_section", "focus height"},
         {"quad", "horizontal_fixed_section", "focus width without eye tracking"},
         {"quad", "vertical_fixed_section", "focus height without eye tracking"},
-        {"mvr", "mode", "NVIDIA Multi-View Rendering on/off"},
+        {"mvr", "mode", "Multi-View Rendering on/off"},
         {"dlaa", "mode", "DLSS or FSR"},
         {"dlaa", "render_scale", "DLSS or FSR mode"},
         {"dlaa", "outer_render_scale", "DLSS or FSR mode of the periphery"},

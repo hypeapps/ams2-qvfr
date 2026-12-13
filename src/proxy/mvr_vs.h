@@ -1,17 +1,18 @@
-// Vertex shaders of the game made ready for NVIDIA Multi-View Rendering (docs/mvr.md, gate B6).
+// Vertex shaders of the game made ready to draw two views: with NVIDIA Multi-View Rendering where the graphics card has
+// it, else by instancing.
 //
 // A hook on the device's CreateVertexShader patches every vertex shader the game creates (qvfr_dxbc PatchVsForMvr:
 // one extra view with its position and clip distances, matrices in VS constant buffer slot 3; with [debug]
 // mvr_vs_view0 also view 0's gated transform, B20 K1) and creates it through
 // NvAPI_D3D11_CreateVertexShaderEx with the NV_POSITION and NV_CLIP_DISTANCE_0 semantics. Multi-View Rendering itself
 // stays off, so the patched shaders draw view 0 only, as before (B1 case 0, B4 case 13). A refused patch or an NVAPI
-// error gives the game the original shader and a log entry with the reason. Only devices for which
-// NvAPI_D3D_QueryMultiViewSupport reports Multi-View support get patched shaders.
+// error gives the game the original shader and a log entry with the reason.
 //
-// With [mvr] mode=instancing the patch is the instanced one (mvr_patch.h, MvrApi::Instanced) on any card whose D3D11
-// device lets a vertex shader write the array slice and the viewport: no NVAPI, view 1 is the second half of a doubled
-// instance count (mvr_pass.h). Slot 3 then holds view 1's M_1 (rows 0..3) and the key row (row 4: the magic value and
-// view 1's slice). Input layouts with per-instance data get a twin whose step rates are doubled.
+// A device for which NvAPI_D3D_QueryMultiViewSupport reports no Multi-View support (or any with [mvr] mode=instancing)
+// gets the instanced patch (mvr_patch.h, MvrApi::Instanced) when its vertex shaders can write the array slice and the
+// viewport: no NVAPI, view 1 is the second half of a doubled instance count (mvr_pass.h). Slot 3 then holds view 1's
+// M_1 (rows 0..3) and the key row (row 4: the magic value and view 1's slice). Input layouts with per-instance data
+// get a twin whose step rates are doubled.
 //
 // [debug] mvr_vs_patch=1 turns it on (default off; a change needs a game restart). The hook is installed at VR_Init in
 // quad mode, through a temporary WARP device, like the sun effects module.
@@ -39,7 +40,7 @@ bool Install();
 void OnFrameStart(ID3D11DeviceContext* ctx);
 
 // Any thread: how the device draws the second view (asked once per device, logged). None before Install and on a device
-// without the support the mode needs: its shaders stay as they are. Also used by mvr_ps and mvr_pass.
+// without support for either way: its shaders stay as they are. Also used by mvr_ps and mvr_pass.
 enum class Api { None, Nvapi, Instanced };
 Api DeviceApi(ID3D11Device* dev);
 

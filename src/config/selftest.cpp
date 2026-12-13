@@ -199,12 +199,12 @@ int RunSelfTest(const fs::path& dir) {
                ini.GetOr("dlaa", "key", "") == "0" && ini.GetOr("dlaa", "auto_exposure", "") == "" &&
                ini.GetOr("dlaa", "exposure", "") == "",
            "default ini: DLSS off, preset K, the periphery F, no fixed exposure, no DLSS hotkeys");
-    Expect(s.mvr, "default ini: NVIDIA Multi-View Rendering on");
+    Expect(s.mvr, "default ini: Multi-View Rendering on");
     {
         IniFile d = ini;
         d.Set("mvr", "mode", "off");
         const auto ch = ChangedRestartKeys(ini, d);
-        Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "NVIDIA Multi-View Rendering on/off",
+        Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "Multi-View Rendering on/off",
                "MVR off needs a restart");
     }
     {

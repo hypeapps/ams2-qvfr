@@ -34,6 +34,8 @@ using CreateILFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_INPUT_
                                                ID3D11InputLayout**);
 CreateILFn o_createIl = nullptr;
 void* g_target = nullptr;
+bool g_nvapi = false;       // NVAPI may be asked for Multi-View Rendering
+bool g_layoutHook = false;  // CreateInputLayout hooked: instancing needs the doubled layouts
 bool g_installed = false;
 std::atomic<bool> g_on{false};    // hook does its work (installed, not faulted; smoke test: TestSetEnabled)
 std::atomic<bool> g_dead{false};  // an exception in this module: off for the session
@@ -165,25 +167,24 @@ Api DeviceApi(ID3D11Device* dev) {
     for (const DeviceInfo& d : g_devices)
         if (d.dev == dev) return d.api;
     Api api = Api::None;
-    if (Cfg().mvrInstancing) {
+    if (g_nvapi) {
+        NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};
+        q.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
+        const NvAPI_Status st = NvAPI_D3D_QueryMultiViewSupport(dev, &q);
+        if (st == NVAPI_OK && q.bMultiViewSupported) api = Api::Nvapi;
+        Log("MVR VS patch: device %p: NvAPI_D3D_QueryMultiViewSupport %s, MultiView %u%s", (void*)dev, NvErr(st).c_str(),
+            (unsigned)q.bMultiViewSupported, api == Api::Nvapi ? "; its vertex shaders get patched" : "");
+    }
+    if (api == Api::None) {
         D3D11_FEATURE_DATA_D3D11_OPTIONS3 o3{};
         const HRESULT hr = dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &o3, sizeof(o3));
         const bool ok = SUCCEEDED(hr) && o3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer &&
-                        dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
+                        dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 && g_layoutHook;
         if (ok) api = Api::Instanced;
         Log("MVR VS patch: device %p: two views by instancing, array slice and viewport from the vertex shader %s "
             "(0x%08lX)%s",
             (void*)dev, ok ? "supported" : "NOT supported", (unsigned long)hr,
             ok ? "; its vertex shaders get patched" : "; its vertex shaders stay as they are");
-    } else {
-        NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};
-        q.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
-        const NvAPI_Status st = NvAPI_D3D_QueryMultiViewSupport(dev, &q);
-        const bool mvr = st == NVAPI_OK && q.bMultiViewSupported;
-        if (mvr) api = Api::Nvapi;
-        Log("MVR VS patch: device %p: NvAPI_D3D_QueryMultiViewSupport %s, MultiView %u%s", (void*)dev, NvErr(st).c_str(),
-            (unsigned)q.bMultiViewSupported,
-            mvr ? "; its vertex shaders get patched" : "; its vertex shaders stay as they are");
     }
     g_devices.push_back({dev, api});
     return api;
@@ -376,18 +377,18 @@ HRESULT STDMETHODCALLTYPE D_CreateInputLayout(ID3D11Device* dev, const D3D11_INP
 
 bool Hook(ID3D11Device* dev) {
     void* t = (*(void***)dev)[kSlotCreateVertexShader];
-    bool ok = hooks::CreateAt(t, (void*)D_CreateVertexShader, (void**)&o_createVs, "CreateVertexShader");
+    const bool ok = hooks::CreateAt(t, (void*)D_CreateVertexShader, (void**)&o_createVs, "CreateVertexShader");
     if (ok) g_target = t;
-    if (ok && Cfg().mvrInstancing)
-        ok = hooks::CreateAt((*(void***)dev)[kSlotCreateInputLayout], (void*)D_CreateInputLayout, (void**)&o_createIl,
-                             "CreateInputLayout");
+    // The game's device, and with it the way its views are drawn, is not known yet.
+    g_layoutHook = ok && hooks::CreateAt((*(void***)dev)[kSlotCreateInputLayout], (void*)D_CreateInputLayout,
+                                         (void**)&o_createIl, "CreateInputLayout");
     return ok;
 }
 
 bool InitNvapi() {
     const NvAPI_Status st = NvAPI_Initialize();
     if (st != NVAPI_OK) {
-        Log("MVR VS patch: NvAPI_Initialize %s; off (NVIDIA only)", NvErr(st).c_str());
+        Log("MVR VS patch: NvAPI_Initialize %s; no NVIDIA Multi-View Rendering", NvErr(st).c_str());
         return false;
     }
     NvU32 driver = 0;
@@ -423,7 +424,8 @@ bool Install() {
     if (g_installed) return true;
     bool ok = false;
     Protect("Install", [&] {
-        if (!hooks::Init() || (!Cfg().mvrInstancing && !InitNvapi())) return;
+        if (!hooks::Init()) return;
+        g_nvapi = !Cfg().mvrInstancing && InitNvapi();
         HMODULE self = nullptr;
         MODULEINFO mi{};
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -442,15 +444,11 @@ bool Install() {
                             : E_NOINTERFACE;
         if (SUCCEEDED(hr) && dev) ok = Hook(dev);
         if (dev) dev->Release();
-        if (Cfg().mvrInstancing)
-            Log("MVR VS patch: D3D11 hooks %s (CreateVertexShader, CreateInputLayout; cb slot %u, 1 extra view by "
-                "instancing)%s",
-                ok ? "installed" : "FAILED", kCbSlot, SUCCEEDED(hr) ? "" : "; no WARP device");
-        else
-            Log("MVR VS patch: D3D11 hook %s (CreateVertexShader; cb slot %u, 1 extra view with clip distances, view 0's "
-                "gated transform %s; MVR stays off)%s",
-                ok ? "installed" : "FAILED", kCbSlot, Cfg().mvrVsView0 ? "on" : "off",
-                SUCCEEDED(hr) ? "" : "; no WARP device");
+        Log("MVR VS patch: D3D11 hooks: CreateVertexShader %s, CreateInputLayout %s; cb slot %u, 1 extra view%s; with "
+            "NVIDIA Multi-View Rendering view 0's gated transform %s%s",
+            ok ? "ok" : "FAILED", g_layoutHook ? "ok" : "FAILED", kCbSlot,
+            Cfg().mvrInstancing ? " by instancing only ([mvr] mode)" : "", Cfg().mvrVsView0 ? "on" : "off",
+            SUCCEEDED(hr) ? "" : "; no WARP device");
     });
     g_installed = ok;
     g_on = ok;
@@ -511,10 +509,10 @@ bool IsPatchedRt(ID3D11VertexShader* vs) {
 std::string Describe() {
     if (!g_installed) return "MVR VS patch off";
     char buf[160];
-    snprintf(buf, sizeof(buf), "MVR VS patch %s (patched %llu of %llu, refused %llu, creation failures %llu%s)",
+    snprintf(buf, sizeof(buf), "MVR VS patch %s (patched %llu of %llu, refused %llu, creation failures %llu)",
              g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_patched.load(),
              (unsigned long long)g_made.load(), (unsigned long long)g_refused.load(),
-             (unsigned long long)g_nvFailed.load(), Cfg().mvrInstancing ? "; instancing" : "");
+             (unsigned long long)g_nvFailed.load());
     return buf;
 }
 

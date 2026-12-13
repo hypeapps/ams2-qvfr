@@ -570,12 +570,13 @@ int RunMvrPass() {
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::mvrvs::TestInstall(dev.Get())) {
-        printf("MVR pass: the VS hook could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
+        printf("MVR pass: the VS hook could not be installed: SKIPPED\n");
         return 0;
     }
-    if (qvfr::mvrvs::DeviceApi(dev.Get()) == qvfr::mvrvs::Api::None) {
-        printf("MVR pass: no Multi-View Rendering on this GPU: SKIPPED\n");
-        return 0;
+    if (qvfr::mvrvs::DeviceApi(dev.Get()) != SmokeApi()) {
+        printf("MVR pass: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
+                                              : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
+        return g_smokeInstancing ? 1 : 0;
     }
     // By instancing the plain draws get their second view in the sun effects module's hooks.
     if (g_smokeInstancing && !qvfr::sunfx::TestInstall(dev.Get(), ctx.Get())) {

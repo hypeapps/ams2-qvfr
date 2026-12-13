@@ -149,7 +149,7 @@ int RunMvrVs() {
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::mvrvs::TestInstall(dev.Get())) {
-        printf("MVR VS: the hook could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
+        printf("MVR VS: the hook could not be installed: SKIPPED\n");
         return 0;
     }
     NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};

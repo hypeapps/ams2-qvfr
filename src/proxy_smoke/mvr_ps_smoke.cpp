@@ -100,12 +100,13 @@ int RunMvrPs() {
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::sunfx::TestInstall(dev.Get(), ctx.Get()) || !qvfr::mvrvs::TestInstall(dev.Get())) {
-        printf("MVR PS: the hooks could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
+        printf("MVR PS: the hooks could not be installed: SKIPPED\n");
         return 0;
     }
-    if (qvfr::mvrvs::DeviceApi(dev.Get()) == qvfr::mvrvs::Api::None) {
-        printf("MVR PS: no Multi-View Rendering on this GPU: SKIPPED\n");
-        return 0;
+    if (qvfr::mvrvs::DeviceApi(dev.Get()) != SmokeApi()) {
+        printf("MVR PS: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
+                                              : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
+        return g_smokeInstancing ? 1 : 0;
     }
     if (!qvfr::mvrps::TestInstall()) {
         printf("MVR PS: FAIL (the module could not be installed)\n");

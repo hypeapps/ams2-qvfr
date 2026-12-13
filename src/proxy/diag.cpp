@@ -30,8 +30,8 @@ int g_warnings = 0, g_notes = 0;
 
 // The Detected block lists these keys first, in this order; any other key follows.
 const char* const kOrder[] = {"Game", "Game settings", "Game TAA", "Path", "Backend", "OpenXR active runtime", "OpenXR runtime",
-                              "Headset", "Gaze", "Focus window", "Quad", "OpenXR layers", "OpenXR gaze layers", "OpenXR mod layer",
-                              "OpenXR Toolkit", "Modules"};
+                              "Headset", "Gaze", "Focus window", "Quad", kMvrKey, "OpenXR layers", "OpenXR gaze layers",
+                              "OpenXR mod layer", "OpenXR Toolkit", "Modules"};
 
 // Render thread only (OnFrame), except the flag that OnShutdown also reads.
 double g_firstFrameMs = -1;
@@ -84,6 +84,7 @@ void WriteDetected(const char* when) {
         if (q.rfind("Quad: ", 0) == 0) q.erase(0, 6);
         Set("Quad", q);
     }
+    if (quadOn && !c.mvr) Set(kMvrKey, "off in the settings");
     const std::string mods = sysinfo::KnownModules();
     Set("Modules", mods.empty() ? "none of the known ones" : mods);
 

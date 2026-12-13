@@ -33,7 +33,7 @@ struct Settings {
     int gazeKey = kGazeHotkey, gazeMod = 0xA3;
     bool warningBox = true;
     bool overlay = false;  // [debug] overlay: the gaze and the blend edges drawn in the game
-    // [mvr] (docs/mvr.md): NVIDIA Multi-View Rendering of the focus views in outer's passes
+    // [mvr] (docs/mvr.md): Multi-View Rendering of the focus views in outer's passes; the proxy picks the way
     bool mvr = true;                 // mode=mvr or instancing, anything but off (restart)
     // [dlaa] (docs/dlaa.md): NVIDIA DLSS or AMD FSR instead of the game's TAA
     bool dlss = false;               // mode=dlaa or dlss (restart)
