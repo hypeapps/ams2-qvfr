@@ -27,7 +27,8 @@ struct Snapshot {
     int64_t dropped = -1;   // frames the runtime showed again since the overlay opened
     double gpuMs = -1, cpuMs = -1;
     bool gpuTimingOff = false;  // [timing] gpu=0
-    // NVIDIA GPU (NVAPI) and the adapter's video memory (Windows' GPU counters)
+    // NVIDIA GPU (NVAPI) and the adapter's video memory (Windows' GPU counters); under Wine, what those leave unknown
+    // from Linux's files (perf_wine.h)
     int gpuLoad = -1, gpuTempC = -1, gpuClockMhz = -1;
     double vramUsedGb = -1, vramTotalGb = -1;
     double cpuLoad = -1;       // all logical processors

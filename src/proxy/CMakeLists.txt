@@ -252,6 +252,7 @@ add_library(qvfr_proxy SHARED
   framegen.cpp
   framegen_share.cpp
   perf.cpp
+  perf_wine.cpp
   sysinfo.cpp
   sky_dither.cpp
   sun_fx.cpp
