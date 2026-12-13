@@ -204,7 +204,7 @@ int RunSelfTest(const fs::path& dir) {
         IniFile d = ini;
         d.Set("mvr", "mode", "off");
         const auto ch = ChangedRestartKeys(ini, d);
-        Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "Multi-View Rendering on/off",
+        Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "Multi-View Rendering (MVR) on/off",
                "MVR off needs a restart");
     }
     {

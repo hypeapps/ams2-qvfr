@@ -163,7 +163,7 @@ std::vector<Item> MakeItems() {
     // Rendering, as the settings app's card: MVR, DLSS and DLSS5, then DLSS's preset and mode per kind of view
     // (quad views) or for both eyes (stereo).
     {
-        Item it{rn, R::Toggle, "Multi-View Rendering",
+        Item it{rn, R::Toggle, "Multi-View Rendering (MVR)",
                 "The outer view draws the scene of its sharp area in the same pass. Saves CPU time every frame. Turns "
                 "back on only in a game started with it",
                 Src::Switch};

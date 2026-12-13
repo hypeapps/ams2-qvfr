@@ -201,12 +201,12 @@
                 <div class="chead"><span class="ctitle">Rendering</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="banner gaze-warn" data-if="mvr &amp;&amp; mvr_refused">
-                        <span class="banner-title">Multi-View Rendering could not start ({{ log_when }}).</span>
+                        <span class="banner-title">Multi-View Rendering (MVR) could not start ({{ log_when }}).</span>
                         The graphics card does not support it. Quad views work without it, with more CPU time per frame.
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Multi-View Rendering <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
+                            <div class="name">Multi-View Rendering (MVR) <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
                             <div class="desc">The outer view of each eye draws the scene of its sharp area in the same pass, which saves CPU time every frame.</div>
                         </div>
                         <div class="control">
