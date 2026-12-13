@@ -2879,6 +2879,16 @@ int RunDlssModes(const fs::path& home) {
     qvfr::ReloadConfig(true);
     expect(qvfr::Cfg().dlaaUpscaler == 1 && qvfr::IniCfg().dlaaUpscaler == 1 && !lc::AnySet(),
            "saved: the upscaler and the sharpening in the ini, live");
+    lc::Set(LK::FramegenMode, (int)qvfr::FramegenMode::Auto);
+    lc::Set(LK::FramegenFlow, 0);
+    expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Auto && !qvfr::Cfg().framegenFlow &&
+               lc::IniText(LK::FramegenMode, (int)qvfr::FramegenMode::TwoX) == "2x" && lc::IniText(LK::FramegenBelow, 80) == "80" &&
+               !strcmp(lc::Section(LK::FramegenMode), "framegen") && !strcmp(lc::IniKey(LK::FramegenFlow), "optical_flow"),
+           "frame generation picked in the panel");
+    lc::Clear(LK::FramegenMode);
+    lc::Clear(LK::FramegenFlow);
+    expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Off && qvfr::Cfg().framegenFlow && !lc::AnySet(),
+           "... and put back to the ini");
     lc::Set(LK::FocusRenderScale, 100);
     expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
     lc::ClearAll();

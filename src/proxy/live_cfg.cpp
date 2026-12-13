@@ -36,6 +36,9 @@ int From(const Config& c, Key k) {
         case Key::HudPosition: return c.fpsHud.position;
         case Key::HudGazeFade: return c.fpsHud.gazeFade ? 1 : 0;
         case Key::HudScale: return Round(c.fpsHud.scale * 100.0f);
+        case Key::FramegenMode: return (int)c.framegenMode;
+        case Key::FramegenBelow: return c.framegenBelowPercent;
+        case Key::FramegenFlow: return c.framegenFlow ? 1 : 0;
         default: return 0;
     }
 }
@@ -62,6 +65,9 @@ void To(Config& c, Key k, int v) {
         case Key::HudPosition: c.fpsHud.position = std::clamp(v, 0, (int)hud::kPositions - 1); break;
         case Key::HudGazeFade: c.fpsHud.gazeFade = v != 0; break;
         case Key::HudScale: c.fpsHud.scale = std::clamp(v, 50, 200) / 100.0f; break;
+        case Key::FramegenMode: c.framegenMode = (FramegenMode)std::clamp(v, 0, (int)FramegenMode::Repeat); break;
+        case Key::FramegenBelow: c.framegenBelowPercent = std::clamp(v, 50, 98); break;
+        case Key::FramegenFlow: c.framegenFlow = v != 0; break;
         default: break;
     }
 }
@@ -112,6 +118,9 @@ const char* Section(Key k) {
         case Key::HudPosition:
         case Key::HudGazeFade:
         case Key::HudScale: return "fps_hud";
+        case Key::FramegenMode:
+        case Key::FramegenBelow:
+        case Key::FramegenFlow: return "framegen";
         default: return "dlaa";
     }
 }
@@ -134,6 +143,9 @@ const char* IniKey(Key k) {
         case Key::HudPosition: return "position";
         case Key::HudGazeFade: return "gaze_fade";
         case Key::HudScale: return "scale";
+        case Key::FramegenMode: return "mode";
+        case Key::FramegenBelow: return "auto_below_percent";
+        case Key::FramegenFlow: return "optical_flow";
         default: return "";
     }
 }
@@ -149,7 +161,10 @@ std::string IniText(Key k, int v) {
             snprintf(b, sizeof(b), "%c", 'a' + v - 1);
             break;
         case Key::HudDetails:
-        case Key::HudGazeFade: return v ? "1" : "0";
+        case Key::HudGazeFade:
+        case Key::FramegenFlow: return v ? "1" : "0";
+        case Key::FramegenBelow: snprintf(b, sizeof(b), "%d", v); break;
+        case Key::FramegenMode: return kFramegenModeNames[std::clamp(v, 0, (int)FramegenMode::Repeat)];
         case Key::HudPosition: return hud::kPositionNames[std::clamp(v, 0, (int)hud::kPositions - 1)];
         default: snprintf(b, sizeof(b), "%.2f", v / 100.0); break;  // percent values
     }

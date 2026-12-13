@@ -17,6 +17,7 @@
 #include "common.h"
 #include "dlaa.h"
 #include "fps_hud.h"
+#include "framegen.h"
 #include "frame.h"
 #include "gpu.h"
 #include "ini_file.h"
@@ -28,6 +29,7 @@
 #include "quad.h"
 #include "runtime.h"
 #include "wrappers.h"
+#include "xr_layer.h"
 
 namespace qvfr::panel {
 
@@ -45,8 +47,8 @@ using L = livecfg::Key;
 using R = panelui::Row;
 using V = panelui::View;
 
-enum class Tab { Rendering, EyeTracking, Dlss5, Hud, Count };
-const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Performance overlay"};
+enum class Tab { Rendering, EyeTracking, Dlss5, Framegen, Hud, Count };
+const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Performance overlay"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
 // DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
@@ -57,7 +59,8 @@ enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn, Upscaler };
 enum Need : unsigned {
     QuadOnly = 1, StereoOnly = 2, DlssOnly = 512, FsrOnly = 1024,  // shown
     NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128,  // in effect
-    NeedBoth = 256  // both upscalers can run
+    NeedBoth = 256,  // both upscalers can run
+    NeedXr = 2048, NeedFramegen = 4096  // the OpenXR path; frame generation on
 };
 
 const char* const kDlssPresets[] = {"F", "J", "K", "L", "M"};
@@ -66,6 +69,7 @@ const int kDlssPresetValues[] = {6, 10, 11, 12, 13};
 const char* const kScales[] = {"DLAA", "Quality", "Balanced", "Performance", "Ultra performance"};
 const int kScaleValues[] = {100, 67, 58, 50, 33};
 const char* const kUpscalers[] = {"NVIDIA DLSS", "AMD FSR"};
+const char* const kFramegenModes[] = {"Off", "Automatic", "2x"};
 const char* const kLayouts[] = {"Full", "Minimal"};
 const int kLayoutValues[] = {1, 0};
 const char* const kPositions[] = {"Bottom", "Top", "Left", "Right"};
@@ -157,7 +161,7 @@ Item ModeItem(Tab t, const char* label, L k, unsigned need) {
 
 std::vector<Item> MakeItems() {
     std::vector<Item> v;
-    const Tab rn = Tab::Rendering, et = Tab::EyeTracking, nr = Tab::Dlss5, hu = Tab::Hud;
+    const Tab rn = Tab::Rendering, et = Tab::EyeTracking, nr = Tab::Dlss5, fg = Tab::Framegen, hu = Tab::Hud;
     // The tab names the group, so a tab has no heading of its own; headings mark the groups inside it.
 
     // Rendering, as the settings app's card: MVR, DLSS and DLSS5, then DLSS's preset and mode per kind of view
@@ -289,6 +293,27 @@ std::vector<Item> MakeItems() {
                              NeedDlss | NeedNrOuter),
                        "Periphery evaluation"));
 
+    // Frame generation.
+    v.push_back(Logged(Needs(WithOptions(LiveItem(fg, R::Choice, "Generated frames",
+                                                  "A picture of the mod's own between two frames of the game. Automatic: "
+                                                  "only while the game cannot hold the refresh rate. Needs OpenXR and TAA",
+                                                  L::FramegenMode),
+                                         kFramegenModes),
+                             NeedXr | NeedQuad),
+                       "Frame generation"));
+    v.push_back(Logged(Needs(WithRange(LiveItem(fg, R::Value, "Automatic: turn on below",
+                                                "Share of the headset's refresh rate the game has to fall under",
+                                                L::FramegenBelow),
+                                       50, 98, 1, "%.0f%%", 1),
+                             NeedXr | NeedQuad | NeedFramegen),
+                       "Frame generation, automatic below"));
+    v.push_back(Logged(Needs(LiveItem(fg, R::Toggle, "NVIDIA optical flow",
+                                      "Finds the motion of fences and windscreen stickers, which the game gives none for. "
+                                      "NVIDIA RTX only",
+                                      L::FramegenFlow),
+                             NeedXr | NeedQuad | NeedFramegen),
+                       "Frame generation's optical flow"));
+
     // The performance overlay.
     v.push_back({hu, R::Toggle, "Show", nullptr, Src::HudShow});
     v.push_back(WithOptions(LiveItem(hu, R::Choice, "Layout", nullptr, L::HudDetails), kLayouts, kLayoutValues));
@@ -378,6 +403,7 @@ bool Fsr() { return dlaa::GetUpscalerSwitch() == 1; }
 std::vector<Tab> Tabs() {
     std::vector<Tab> t = {Tab::Rendering, Tab::EyeTracking};
     if ((Cfg().nrMode || nr::FinalOn()) && !Fsr()) t.push_back(Tab::Dlss5);
+    if (QuadSession()) t.push_back(Tab::Framegen);
     t.push_back(Tab::Hud);
     return t;
 }
@@ -413,7 +439,8 @@ bool Unavailable(const Item& it) {
     const Config& c = Cfg();
     return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
-           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice());
+           ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice()) ||
+           ((it.need & NeedXr) && !(runtime::OpenXrPath() && xrlayer::Loaded()));
 }
 
 // Some view renders below its size at the scales chosen now.
@@ -427,10 +454,12 @@ bool Upscales() {
 bool DlssRuns() { return Cfg().dlaa && dlaa::GetGameTaaSwitch() == 0; }
 
 bool InEffect(const Item& it) {
+    const Config& c = Cfg();
     if (Unavailable(it)) return false;
     // DLSS's options wait while the game's TAA runs; the DLSS5 switch turns DLSS on with it.
     if ((it.need & NeedDlss) && it.src != Src::DlssOn && it.src != Src::NrOn && !DlssRuns()) return false;
     if ((it.need & NeedNrOuter) && nr::GetKnob(K::Outer) == 0) return false;
+    if ((it.need & NeedFramegen) && !c.FramegenWarps()) return false;
     return true;
 }
 
@@ -1025,6 +1054,23 @@ void Side(V& v) {
             v.details = g.details;
             v.sideNote = c.dlaa ? g.statsNote : "DLSS is off in this game session";
             break;
+        case Tab::Framegen: {
+            v.sideHead = "Now";
+            if (!runtime::OpenXrPath() || !xrlayer::Loaded()) {
+                v.stats = {{"Not available", "State"}};
+                v.sideNote = "It works only with OpenXR as the VR API";
+                break;
+            }
+            const framegen::Block b = framegen::Now();
+            v.stats = {{!c.FramegenWarps()                  ? "Off"
+                        : b == framegen::Block::None        ? "2x"
+                        : b == framegen::Block::FullRate    ? "Full rate"
+                        : b == framegen::Block::NoImage || b == framegen::Block::Starting ? "Waiting"
+                                                                                          : "Not running",
+                        "State"}};
+            if (c.FramegenWarps()) v.sideNote = framegen::PlayerText(b);
+            break;
+        }
         case Tab::Hud:
             v.sideHead = "Hotkey";
             if (c.fpsHud.hotkey && c.fpsHud.key) {

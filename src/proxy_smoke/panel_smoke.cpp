@@ -157,7 +157,7 @@ int RunPanel() {
         auto base = [&](int tab) {
             V v;
             v.title = "Mod settings";
-            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Performance overlay"};
+            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Performance overlay"};
             v.tab = tab;
             v.selected = 0;
             v.actions = {"Save to qvfr.ini", "Restore"};
@@ -220,7 +220,7 @@ int RunPanel() {
             views.push_back(v);
             // The same tab with FSR, drawn after the others (index 4).
             fsr = v;
-            fsr.tabs = {"Rendering", "Eye tracking", "Performance overlay"};
+            fsr.tabs = {"Rendering", "Eye tracking", "Frame generation", "Performance overlay"};
             fsr.selected = 2;
             fsr.rows = {v.rows[0], v.rows[1], v.rows[2],
                         row(R::Value, "FSR sharpening", "20%", 0.2f, false, "On top of the game's own sharpening. 0 is off"),
@@ -286,8 +286,8 @@ int RunPanel() {
             views.push_back(v);
         }
         {
-            V v = base(2);  // without DLSS5: three tabs
-            v.tabs = {"Rendering", "Eye tracking", "Performance overlay"};
+            V v = base(3);  // without DLSS5: four tabs
+            v.tabs = {"Rendering", "Eye tracking", "Frame generation", "Performance overlay"};
             v.rows.push_back(row(R::Toggle, "Show", "OFF", -1, false, ""));
             v.rows.push_back(choice("Layout", {"Full", "Minimal"}, 0, ""));
             v.rows.push_back(choice("Position", {"Bottom", "Top", "Left", "Right"}, 0, ""));
@@ -304,6 +304,21 @@ int RunPanel() {
             views.push_back(v);
         }
         views.push_back(fsr);
+        {
+            V v = base(3);
+            v.rows.push_back(choice("Generated frames", {"Off", "Automatic", "2x"}, 1,
+                                    "A picture of the mod's own between two frames of the game. Automatic: only while the "
+                                    "game cannot hold the refresh rate. Needs OpenXR and TAA"));
+            v.rows.push_back(row(R::Value, "Automatic: turn on below", "95%", 0.94f, false,
+                                 "Share of the headset's refresh rate the game has to fall under"));
+            v.rows.push_back(row(R::Toggle, "NVIDIA optical flow", "ON", -1, true,
+                                 "Finds the motion of fences and windscreen stickers, which the game gives none for. NVIDIA "
+                                 "RTX only"));
+            v.sideHead = "Now";
+            v.stats = {{"2x", "State"}};
+            v.sideNote = "A generated frame follows every frame of the game";
+            views.push_back(v);
+        }
         std::vector<std::vector<uint32_t>> pictures;
         std::vector<unsigned> heights;  // each picture's height (the overlay shows the texture down to it)
         const char* bmp = getenv("QVFR_PANEL_BMP");
@@ -370,7 +385,7 @@ int RunPanel() {
         }
         printf("Panel: hits: %d tabs, %d row points, %d option points, bar %s, %d action points, %d Close points\n",
                tabsFound, rowsFound, options, bars > 0 ? "ok" : "MISSING OR WRONG", actions, close);
-        if (tabsFound != 4 || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
+        if (tabsFound != 5 || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
         // The panel is as tall as its tab: the short HUD tab well below the Rendering tab, which fits the texture.
         printf("Panel: heights: Rendering %u, Performance overlay %u of %u px\n", heights[0], heights[3], kH);
         if (!(heights[3] + 300 < heights[0]) || heights[0] > kH) ++fails;

@@ -148,6 +148,10 @@ Settings Read(const IniFile& ini) {
     s.nrOuterStep = (int)Clamp((float)(int)(1.0f / outerRes + 0.5f), 1, 4);
     s.nrOuterArea = Clamp(ParseFloat(ini.GetOr("nr", "outer_area", ""), 1.0f), 0.5f, 1);
     s.nrOuterSeparate = ini.GetOr("nr", "outer_atlas", "shared") == "separate";
+    s.framegen = ini.GetOr("framegen", "mode", "off");
+    if (s.framegen != "auto" && s.framegen != "2x") s.framegen = "off";
+    s.framegenBelow = (int)Clamp((float)ParseInt(ini.GetOr("framegen", "auto_below_percent", ""), 95), 50, 98);
+    s.framegenFlow = ParseInt(ini.GetOr("framegen", "optical_flow", ""), 1) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);

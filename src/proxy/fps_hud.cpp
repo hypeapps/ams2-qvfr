@@ -265,7 +265,10 @@ void Graph(Canvas& c, int x, int y, int w, int h, const std::vector<perf::Sample
 int Header(Canvas& c, const perf::Snapshot& v, bool minimal) {
     // The frame rate's tile at the left edge: the number, and "FPS" over the refresh rate next to it.
     const TileColors t = Tile(v);
-    const std::wstring fps = v.measuring || v.fps <= 0 ? L"--" : F(L"%.0f", v.fps);
+    // With frame generation the game's frames, then what the headset gets.
+    const std::wstring fps = v.measuring || v.fps <= 0 ? L"--"
+                             : v.shownFps > 0          ? F(L"%.0f", v.fps) + L"\u2192" + F(L"%.0f", v.shownFps)
+                                                       : F(L"%.0f", v.fps);
     const std::wstring hz = v.hz > 0 ? F(L"/ %.0f Hz", v.hz) : L"";
     const int numW = c.Width(fps, c.tile), subW = (std::max)(c.Width(L"FPS", c.tileLabel), c.Width(hz, c.unit));
     const int tileW = kPad + numW + 8 + subW + 18;

@@ -55,6 +55,7 @@ struct Totals {
     double dlssMs = 0;
     uint64_t dlssFrames = 0;
     uint64_t xrRefreshes = 0, xrRepeated = 0;
+    uint64_t fgReal = 0, fgInserted = 0;
     modern::Cumulative cum{};
     bool cumOk = false;
 };
@@ -80,6 +81,7 @@ Totals Take(double now) {
     t.dlssMs = g_dlssMs;
     t.dlssFrames = g_dlssFrames;
     xrlayer::RepeatedFrames(t.xrRefreshes, t.xrRepeated);
+    framegen::Totals(t.fgReal, t.fgInserted);
     t.cumOk = modern::GetCumulative(t.cum);
     return t;
 }
@@ -94,6 +96,8 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
         const double ms = (b.frames.intervalMs - a.frames.intervalMs) / (double)n;
         v.fps = ms > 0 ? 1000.0 / ms : 0;
     }
+    if (b.fgInserted > a.fgInserted && b.fgReal > a.fgReal && v.fps > 0)
+        v.shownFps = v.fps * (1 + (double)(b.fgInserted - a.fgInserted) / (double)(b.fgReal - a.fgReal));
     if (const double ms = b.frames.intervalMs - open.frames.intervalMs; ms > 0)
         v.avgFps = 1000.0 * (double)(b.frames.intervals - open.frames.intervals) / ms;
     if (const uint64_t n = b.frames.cpuFrames - a.frames.cpuFrames)
