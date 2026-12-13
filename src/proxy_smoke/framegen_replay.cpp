@@ -35,6 +35,7 @@ bool Device() {
         if (SUCCEEDED(D3D11CreateDevice(nullptr, type, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx))) {
             fgwarp::SetLog([](const char* line) { printf("  log: %s\n", line); });
             fgwarp::UseFlow(!GetEnvironmentVariableA("QVFR_NO_FLOW", nullptr, 0));
+            fgwarp::UseSharp(!GetEnvironmentVariableA("QVFR_NO_SHARP", nullptr, 0));
             return true;
         }
     printf("No Direct3D 11 device\n");
@@ -431,6 +432,30 @@ double Coarse(const Image& a, const Image& truth, uint32_t w, uint32_t h) {
     return n ? sum / (double)n : 0;
 }
 
+// How much fine detail an image has: the mean difference of a pixel from its neighbours' average, and the same of the
+// 2 x 2 averages, about what the headset's panel shows.
+void Detail(const Image& m, uint32_t w, uint32_t h, double (&to)[2]) {
+    std::vector<float> g(m.size());
+    for (size_t i = 0; i < m.size(); ++i) g[i] = (float)((m[i] & 255) + (m[i] >> 8 & 255) + (m[i] >> 16 & 255)) / 3;
+    for (int k = 0; k < 2; ++k) {
+        double sum = 0;
+        uint64_t n = 0;
+        for (uint32_t y = 1; y + 1 < h; ++y)
+            for (uint32_t x = 1; x + 1 < w; ++x, ++n) {
+                const size_t i = (size_t)y * w + x;
+                sum += std::fabs(g[i] - (g[i - 1] + g[i + 1] + g[i - w] + g[i + w]) / 4);
+            }
+        to[k] = sum / (double)std::max<uint64_t>(1, n);
+        std::vector<float> half((size_t)(w / 2) * (h / 2));
+        for (uint32_t y = 0; y < h / 2; ++y)
+            for (uint32_t x = 0; x < w / 2; ++x) {
+                const size_t i = (size_t)(2 * y) * w + 2 * x;
+                half[(size_t)y * (w / 2) + x] = (g[i] + g[i + 1] + g[i + w] + g[i + w + 1]) / 4;
+            }
+        g = half, w /= 2, h /= 2;
+    }
+}
+
 void Save(const std::filesystem::path& p, const Image& px, uint32_t w, uint32_t h) {
     if (px.empty()) return;
     const uint32_t row = (w * 3 + 3) & ~3u;
@@ -518,6 +543,11 @@ int RunFramegenReplay(const char* file, const char* outFolder) {
         const fgwarp::EyeSource s = r.Source(f);
         const Image half = r.Draw(f, s, f.h.fraction);
         if (half.empty()) return 1;
+        double game[2], ours[2];
+        Detail(f.colour, f.h.cw, f.h.ch, game);
+        Detail(half, f.h.cw, f.h.ch, ours);
+        printf("  frame %zu: the generated frame has %.0f%% of the game's fine detail, %.0f%% at half the size\n", i,
+               100 * ours[0] / game[0], 100 * ours[1] / game[1]);
         if (f.h.inserted) {
             Image truth = f.inserted;
             for (uint32_t& p : truth) p |= 0xFF000000u;

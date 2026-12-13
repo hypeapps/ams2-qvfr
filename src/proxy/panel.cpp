@@ -296,7 +296,8 @@ std::vector<Item> MakeItems() {
     // Frame generation.
     v.push_back(Logged(Needs(WithOptions(LiveItem(fg, R::Choice, "Generated frames",
                                                   "A picture of the mod's own between two frames of the game. Automatic: "
-                                                  "only while the game cannot hold the refresh rate. Needs OpenXR and TAA",
+                                                  "only while the game cannot hold the refresh rate. Needs OpenXR and TAA, and a game "
+                                                  "restart when it was off at the start",
                                                   L::FramegenMode),
                                          kFramegenModes),
                              NeedXr | NeedQuad),

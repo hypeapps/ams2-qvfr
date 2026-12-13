@@ -250,6 +250,7 @@ add_library(qvfr_proxy SHARED
   fps_hud.cpp
   fps_hud_vr.cpp
   framegen.cpp
+  framegen_share.cpp
   perf.cpp
   sysinfo.cpp
   sky_dither.cpp

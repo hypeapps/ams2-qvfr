@@ -6,6 +6,7 @@
 //   landing maps per view: for each texel the nearest content that stands there in the generated frame. The search below
 //                starts from the pixel's own push, so it would never find a car that drives over the background, and
 //                would leave the car's old outline where it uncovered the background.
+//                With the eye's own move since frame N (drift) the near things move by it too.
 //   the eye      for each pixel the place in frame N its content comes from (kIterations fixed-point steps). Where
 //                surfaces at different distances meet or land, each moves by its own push, the nearer over the farther;
 //                what one uncovered shows the background beside it. Where the search does not settle or where the content
@@ -190,6 +191,9 @@ struct EyeSource {
     bool hasFocus = false;  // the focus view's own vectors in its window, else outer's there too
     float feather = 0;      // the window's soft edge, a share of it
     Pose pose, before;      // this frame's, the frame before's
+    // How far the eye has moved on since this frame when the generated one is shown, in the eye's frame (metres). That one
+    // then goes out from there: pose's place moved by as much, its orientation kept.
+    float drift[3] = {};
     int64_t time = 0, beforeTime = 0;  // their display times (they name the frames the tone belongs to)
 };
 
@@ -199,6 +203,7 @@ void SetLog(LogFn fn);
 // Shaders and resources are there (made by the first call).
 bool Ready(ID3D11DeviceContext* c);
 void UseFlow(bool on);  // the optical flow where there is one; off by default
+void UseSharp(bool on);  // the moved pixels read by Catmull-Rom, not bilinear; on by default
 // Optional, for both eyes before the first Draw: the flow unit then works on them while the GPU draws.
 bool Prepare(ID3D11DeviceContext* c, int eye, const EyeSource& s, DXGI_FORMAT format);
 // Eye `eye` (0, 1) moved on by `fraction` of its vectors into `target` (the eye's size, `format` castable from the

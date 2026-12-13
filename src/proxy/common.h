@@ -255,6 +255,8 @@ struct Config {
     // Live: the motion of what the game gives no vectors for, from the optical flow unit of NVIDIA's cards
     // (framegen_flow.h).
     bool framegenFlow = true;
+    // Live, [debug] framegen_head, framegen_sharp: the generated frames drawn from the eyes' place then; read sharp.
+    bool framegenHead = true, framegenSharp = true;
     bool FramegenWarps() const { return framegenMode == FramegenMode::Auto || framegenMode == FramegenMode::TwoX; }
     // Automatic goes by the GPU times also without [timing] gpu.
     bool GpuTimes() const { return gpuTiming || framegenMode == FramegenMode::Auto; }

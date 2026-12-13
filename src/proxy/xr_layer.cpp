@@ -51,6 +51,7 @@ struct Next {
     PFN_xrCreateReferenceSpace createReferenceSpace = nullptr;
     PFN_xrDestroySpace destroySpace = nullptr;
     PFN_xrLocateSpace locateSpace = nullptr;
+    PFN_xrLocateViews locateViews = nullptr;
     PFN_xrGetActionStatePose getActionStatePose = nullptr;
     PFN_xrPollEvent pollEvent = nullptr;
 } g_next;
@@ -435,7 +436,9 @@ XrResult XRAPI_CALL HookDestroyInstance(XrInstance instance) {
         std::lock_guard g(g_gm);
         g_gaze = Gaze{};
     });
-    return g_next.destroyInstance(instance);
+    const XrResult r = g_next.destroyInstance(instance);
+    framegen::SessionReleased();
+    return r;
 }
 
 XrResult XRAPI_CALL HookGetSystem(XrInstance instance, const XrSystemGetInfo* info, XrSystemId* systemId) {
@@ -451,7 +454,8 @@ XrResult XRAPI_CALL HookGetSystem(XrInstance instance, const XrSystemGetInfo* in
 }
 
 XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreateInfo* info, XrSession* session) {
-    XrResult r = g_next.createSession(instance, info, session);
+    ID3D11Device* device = nullptr;  // the one the session runs on: the game's, or frame generation's own
+    XrResult r = framegen::CreateSession(instance, info, session, &device);
     Guarded("xr CreateSession", [&] {
         std::lock_guard lock(g_m);
         const XrBaseInStructure* gb = info ? static_cast<const XrBaseInStructure*>(info->next) : nullptr;
@@ -460,7 +464,6 @@ XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreate
         if (XR_FAILED(r)) return;
         if (g_s.h) {
             Log("OpenXR layer: session %d still open when a new one starts; its gaze state is dropped", g_s.number);
-            framegen::SessionGone();
             ResetSession();
         }
         g_s.h = *session;
@@ -475,10 +478,6 @@ XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreate
                 Log("OpenXR layer: VIEW reference space = %d (%s)", (int)rr, R(rr));
             }
         }
-        ID3D11Device* device = nullptr;
-        for (auto b = gb; b; b = b->next)
-            if (b->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR)
-                device = reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(b)->device;
         XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
         if (info && g_next.getSystemProperties)
             g_next.getSystemProperties(instance, info->systemId, &props);
@@ -495,11 +494,14 @@ XrResult XRAPI_CALL HookDestroySession(XrSession session) {
         LogSessionStats("ends (xrDestroySession)");
         ResetSession();
     });
-    return g_next.destroySession(session);
+    const XrResult r = g_next.destroySession(session);
+    framegen::SessionReleased();
+    return r;
 }
 
 XrResult XRAPI_CALL HookBeginSession(XrSession session, const XrSessionBeginInfo* info) {
     XrResult r = g_next.beginSession(session, info);
+    if (XR_SUCCEEDED(r)) framegen::SessionBegun(session);
     Guarded("xr BeginSession", [&] {
         std::lock_guard lock(g_m);
         Log("OpenXR layer: session %d xrBeginSession(view configuration %d) = %d (%s)", session == g_s.h ? g_s.number : -1,
@@ -608,22 +610,57 @@ XrResult XRAPI_CALL HookSync(XrSession session, const XrActionsSyncInfo* info) {
 }
 
 // A frame for the refresh at `t`: the refreshes since the last one, and those the runtime showed an older frame in.
-void NoteDisplayTime(int64_t t, int64_t period) {
+void NoteDisplayTime(int64_t t, int64_t period, bool fresh) {
     const int64_t prev = g_lastDisplayNs.exchange(t);
     if (prev <= 0 || t <= prev || period <= 0) return;
     const int64_t spanned = (t - prev + period / 2) / period;
     if (spanned < 1 || spanned >= 1000) return;
     g_refreshes += (uint64_t)spanned;
-    g_repeated += (uint64_t)(spanned - 1);
+    g_repeated += (uint64_t)(spanned - (fresh ? 1 : 0));
+}
+
+// The performance overlay over `info`, in storage of the caller's thread. Under g_m.
+struct WithHud {
+    XrFrameEndInfo info{};
+    XrCompositionLayerQuad quad{};
+    std::vector<const XrCompositionLayerBaseHeader*> layers;
+    bool added = false;
+
+    void Prepare(const XrFrameEndInfo* from, bool shouldRender) {
+        added = false;
+        // A HUD problem must not trip the proxy's global diagnostic kill switch or interrupt the scene.
+        try {
+            added = g_hud.Prepare(from, info, quad, layers, shouldRender);
+        } catch (...) { g_hud.Disable("exception while preparing overlay"); }
+    }
+    void Ended(XrResult r) {
+        try { g_hud.Ended(r, added); }
+        catch (...) { g_hud.Disable("exception while sampling frames"); }
+    }
+};
+
+// Frame generation's presenter sends the frames of its sessions: the overlay goes in there, every refresh.
+framegen::Presenting ForPresenter() {
+    static WithHud hud;  // the presenter's thread
+    framegen::Presenting p;
+    p.prepare = [](const XrFrameEndInfo* info, bool shouldRender) {
+        std::lock_guard lock(g_m);
+        hud.Prepare(info, shouldRender);
+        return hud.added ? &hud.info : info;
+    };
+    p.ended = [](XrResult r) {
+        std::lock_guard lock(g_m);
+        hud.Ended(r);
+    };
+    p.shown = NoteDisplayTime;
+    return p;
 }
 
 XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
-    XrTime inserted = 0;  // with frame generation: the frame the layer put in front of this one
-    XrResult r = framegen::Wait(session, info, state, inserted);
+    XrResult r = framegen::Wait(session, info, state);
     if (XR_SUCCEEDED(r) && state) {
         g_periodNs = state->predictedDisplayPeriod;
-        if (inserted) NoteDisplayTime(inserted, state->predictedDisplayPeriod);
-        NoteDisplayTime(state->predictedDisplayTime, state->predictedDisplayPeriod);
+        if (!framegen::Owns(session)) NoteDisplayTime(state->predictedDisplayTime, state->predictedDisplayPeriod, true);
     }
     if (XR_SUCCEEDED(r) && state)
         Guarded("xr WaitFrame", [&] {
@@ -639,53 +676,63 @@ XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info
 }
 
 XrResult XRAPI_CALL HookBeginFrame(XrSession session, const XrFrameBeginInfo* info) {
-    const double from = NowMs();
-    const XrResult r = g_next.beginFrame(session, info);
-    framegen::Began(session, r, NowMs() - from);
-    return r;
+    if (framegen::Owns(session)) return XR_SUCCESS;  // the presenter begins the runtime's frames
+    return g_next.beginFrame(session, info);
 }
 
+// The swapchains of a session on frame generation's device: stand-ins on the game's.
 XrResult XRAPI_CALL HookCreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
-    const XrResult r = g_hudApi.create(session, info, chain);
-    if (XR_SUCCEEDED(r) && info && chain) framegen::SwapchainCreated(*chain, *info);
-    return r;
+    XrResult r = XR_SUCCESS;
+    return framegen::CreateSwapchain(session, info, chain, r) ? r : g_hudApi.create(session, info, chain);
 }
 
 XrResult XRAPI_CALL HookDestroySwapchain(XrSwapchain chain) {
-    framegen::SwapchainGone(chain);
-    return g_hudApi.destroy(chain);
+    XrResult r = XR_SUCCESS;
+    return framegen::DestroySwapchain(chain, r) ? r : g_hudApi.destroy(chain);
+}
+
+XrResult XRAPI_CALL HookEnumerateSwapchainImages(XrSwapchain chain, uint32_t capacity, uint32_t* count,
+                                                 XrSwapchainImageBaseHeader* images) {
+    XrResult r = XR_SUCCESS;
+    return framegen::EnumerateImages(chain, capacity, count, images, r) ? r
+                                                                        : g_hudApi.images(chain, capacity, count, images);
+}
+
+XrResult XRAPI_CALL HookAcquireSwapchainImage(XrSwapchain chain, const XrSwapchainImageAcquireInfo* info, uint32_t* index) {
+    XrResult r = XR_SUCCESS;
+    return framegen::Acquire(chain, index, r) ? r : g_hudApi.acquire(chain, info, index);
+}
+
+XrResult XRAPI_CALL HookWaitSwapchainImage(XrSwapchain chain, const XrSwapchainImageWaitInfo* info) {
+    XrResult r = XR_SUCCESS;
+    return framegen::WaitImage(chain, r) ? r : g_hudApi.wait(chain, info);
+}
+
+XrResult XRAPI_CALL HookReleaseSwapchainImage(XrSwapchain chain, const XrSwapchainImageReleaseInfo* info) {
+    XrResult r = XR_SUCCESS;
+    return framegen::Release(chain, r) ? r : g_hudApi.release(chain, info);
 }
 
 XrResult XRAPI_CALL HookDestroySpace(XrSpace space) {
-    framegen::SpaceGone(space);
-    return g_next.destroySpace(space);
+    return framegen::DestroySpace(space) ? XR_SUCCESS : g_next.destroySpace(space);
 }
 
 XrResult XRAPI_CALL HookEndFrame(XrSession session, const XrFrameEndInfo* info) {
-    XrFrameEndInfo withHud{};
-    XrCompositionLayerQuad hudQuad{};
-    std::vector<const XrCompositionLayerBaseHeader*> hudLayers;
-    bool added = false, shouldRender = false;
+    const bool own = framegen::Owns(session);
+    WithHud hud;
+    bool shouldRender = false;
     Guarded("xr EndFrame", [&] {
         std::lock_guard lock(g_m);
         if (session != g_s.h || !info) return;
         shouldRender = g_shouldRender;
         ++g_s.endFrames;
         LogEndFrame(info);
-        // A HUD problem must not trip the proxy's global diagnostic kill switch or interrupt the scene.
-        try {
-            added = g_hud.Prepare(info, withHud, hudQuad, hudLayers, shouldRender);
-        } catch (...) { g_hud.Disable("exception while preparing overlay"); }
+        if (!own) hud.Prepare(info, shouldRender);
     });
-    const XrResult r = g_next.endFrame(session, added ? &withHud : info);  // exactly one downstream EndFrame
-    framegen::Ended(session, added ? &withHud : info, r, shouldRender);
-    {
-        std::lock_guard lock(g_m);
-        if (session == g_s.h) {
-            try { g_hud.Ended(r, added); }
-            catch (...) { g_hud.Disable("exception while sampling frames"); }
-        }
-    }
+    if (own) return framegen::End(session, info, shouldRender);
+    const XrResult r = g_next.endFrame(session, hud.added ? &hud.info : info);  // exactly one downstream EndFrame
+    std::lock_guard lock(g_m);
+    if (session == g_s.h) hud.Ended(r);
     return r;
 }
 
@@ -740,6 +787,10 @@ HookEntry* Hooks(size_t& n) {
         {"xrEndFrame", (PFN_xrVoidFunction)HookEndFrame, &g_next.endFrame},
         {"xrCreateSwapchain", (PFN_xrVoidFunction)HookCreateSwapchain, &g_hudApi.create},
         {"xrDestroySwapchain", (PFN_xrVoidFunction)HookDestroySwapchain, &g_hudApi.destroy},
+        {"xrEnumerateSwapchainImages", (PFN_xrVoidFunction)HookEnumerateSwapchainImages, &g_hudApi.images},
+        {"xrAcquireSwapchainImage", (PFN_xrVoidFunction)HookAcquireSwapchainImage, &g_hudApi.acquire},
+        {"xrWaitSwapchainImage", (PFN_xrVoidFunction)HookWaitSwapchainImage, &g_hudApi.wait},
+        {"xrReleaseSwapchainImage", (PFN_xrVoidFunction)HookReleaseSwapchainImage, &g_hudApi.release},
         {"xrDestroySpace", (PFN_xrVoidFunction)HookDestroySpace, &g_next.destroySpace},
         {"xrPollEvent", (PFN_xrVoidFunction)HookPollEvent, &g_next.pollEvent},
     };
@@ -792,10 +843,13 @@ void ResolveNext(XrInstance inst) {
     Get(inst, "xrCreateReferenceSpace", g_next.createReferenceSpace);
     Get(inst, "xrDestroySpace", g_next.destroySpace);
     Get(inst, "xrLocateSpace", g_next.locateSpace);
+    Get(inst, "xrLocateViews", g_next.locateViews);
     Get(inst, "xrGetActionStatePose", g_next.getActionStatePose);
     Get(inst, "xrPollEvent", g_next.pollEvent);
     framegen::SetApi({g_next.waitFrame, g_next.beginFrame, g_next.endFrame, g_hudApi.images, g_hudApi.acquire,
-                      g_hudApi.wait, g_hudApi.release});
+                      g_hudApi.wait, g_hudApi.release, g_next.createSession, g_hudApi.create, g_hudApi.destroy,
+                      g_next.destroySpace, g_next.locateViews});
+    framegen::SetPresenting(ForPresenter());
 }
 
 XrResult XRAPI_CALL CreateApiLayerInstance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layerInfo,

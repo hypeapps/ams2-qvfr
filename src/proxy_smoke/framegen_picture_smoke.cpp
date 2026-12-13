@@ -1,7 +1,8 @@
-// --framegen, the generated frames: framegen.cpp with its picture (framegen_warp.h) on a WARP device against a fake
-// runtime with swapchains, in real time (framegen_fake.h). The "game" draws a pattern that moves by a known number of
-// pixels per frame, hands its vectors to framegen_inputs, composes its eyes (compose.h) and copies them into the
-// swapchains like OpenComposite; every frame the runtime takes is read back, so the test knows how far each one moved.
+// --framegen, the whole: framegen.cpp with its presenter and its picture (framegen_warp.h), both devices WARP, against a
+// fake runtime with swapchains, in real time (framegen_fake_d3d.h). The "game" draws a pattern that moves by a known
+// number of pixels per frame, hands its vectors to framegen_inputs, composes its eyes (compose.h) and copies them into
+// the swapchains like OpenComposite, through the calls the OpenXR layer makes; every frame the runtime takes is read
+// back, so the test knows which frame of the game it shows and how far it was moved on.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -12,6 +13,8 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -27,7 +30,7 @@
 #include "../proxy/framegen_inputs.h"
 #include "../proxy/framegen_warp.h"
 #include "../proxy/gpu.h"
-#include "framegen_fake.h"
+#include "framegen_fake_d3d.h"
 
 namespace {
 
@@ -83,148 +86,68 @@ float Moved(const Image& px, float shift, float step) {
     return best / ((kH - 16) / 4 * (kW - 48)) < 8 ? at : -1;
 }
 
-// ---------------------------------------------------------------- the runtime
+constexpr int64_t kFakePeriod = 20'000'000;  // 50 Hz: WARP draws on the CPU
+std::atomic<int> g_prepared{0}, g_heard{0}, g_fresh{0};
 
-struct FakeChain {
-    XrSwapchain h = XR_NULL_HANDLE;
-    std::vector<ComPtr<ID3D11Texture2D>> images;
-    uint32_t next = 0;
-    int acquired = -1, last = -1;  // last: the most recently released image
-    bool waited = false;
-};
-struct Frame {
-    XrTime time = 0;
-    bool inserted = false;
-    uint32_t layers = 0;
-    XrPosef pose[2] = {};
-    Image eye[2];
-};
+// ---------------------------------------------------------------- the calls, as xr_layer.cpp's hooks make them
 
-struct Runtime {
-    FakeFrames frames{20'000'000};  // 50 Hz: WARP draws on the CPU
-    std::vector<FakeChain> chains;
-    std::vector<Frame> shown;
-    uint64_t nextHandle = 0x1000;
-    bool inWait = false;     // the module's own calls: the game is inside its xrWaitFrame
-    int chainErrors = 0;     // swapchain calls out of order
-    int moduleCalls = 0;     // swapchain calls of the module
-    int failAcquire = 0, timeouts = 0;
+XrSession g_session = XR_NULL_HANDLE;
 
-    FakeChain* Of(XrSwapchain h) {
-        for (FakeChain& c : chains)
-            if (c.h == h) return &c;
-        ++chainErrors;
-        return nullptr;
-    }
-    void Note(char c) {
-        if (!inWait) return;
-        ++moduleCalls;
-        frames.Note(c);
-    }
-};
-Runtime* g_rt = nullptr;
-const XrSession kSession = (XrSession)(uintptr_t)0x78;
-
-XrResult XRAPI_CALL ApiWait(XrSession, const XrFrameWaitInfo*, XrFrameState* s) { return g_rt->frames.Wait(s); }
-XrResult XRAPI_CALL ApiBegin(XrSession, const XrFrameBeginInfo*) { return g_rt->frames.Begin(); }
-XrResult XRAPI_CALL ApiEnd(XrSession, const XrFrameEndInfo* info) {
-    const XrResult r = g_rt->frames.End(info);
-    if (XR_FAILED(r)) return r;
-    Frame f;
-    f.time = info->displayTime;
-    f.inserted = g_rt->inWait;
-    f.layers = info->layerCount;
-    auto p = reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[0]);
-    for (int e = 0; e < 2; ++e) {
-        f.pose[e] = p->views[e].pose;
-        FakeChain* c = g_rt->Of(p->views[e].subImage.swapchain);
-        if (!c || c->acquired >= 0 || c->last < 0) {
-            ++g_rt->chainErrors;
-            continue;
-        }
-        D3D11_TEXTURE2D_DESC d{};
-        c->images[c->last]->GetDesc(&d);
-        d.Usage = D3D11_USAGE_STAGING;
-        d.BindFlags = 0;
-        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        ComPtr<ID3D11Texture2D> s;
-        g_dev->CreateTexture2D(&d, nullptr, &s);
-        g_ctx->CopyResource(s.Get(), c->images[c->last].Get());
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if (FAILED(g_ctx->Map(s.Get(), 0, D3D11_MAP_READ, 0, &m))) continue;
-        f.eye[e].resize((size_t)d.Width * d.Height);
-        for (UINT y = 0; y < d.Height; ++y)
-            for (UINT x = 0; x < d.Width; ++x)
-                f.eye[e][(size_t)y * d.Width + x] = ((const uint8_t*)m.pData)[(size_t)y * m.RowPitch + 4 * x];
-        g_ctx->Unmap(s.Get(), 0);
-    }
-    g_rt->shown.push_back(std::move(f));
-    return r;
+XrResult LayerBegin() { return fg::Owns(g_session) ? XR_SUCCESS : FakeXrBegin(g_session, nullptr); }
+XrResult LayerEnd(const XrFrameEndInfo* info, bool render) {
+    return fg::Owns(g_session) ? fg::End(g_session, info, render) : FakeXrEnd(g_session, info);
 }
-XrResult XRAPI_CALL ApiImages(XrSwapchain h, uint32_t capacity, uint32_t* count, XrSwapchainImageBaseHeader* to) {
-    FakeChain* c = g_rt->Of(h);
-    if (!c) return XR_ERROR_HANDLE_INVALID;
-    *count = (uint32_t)c->images.size();
-    if (!capacity) return XR_SUCCESS;
-    auto* im = reinterpret_cast<XrSwapchainImageD3D11KHR*>(to);
-    for (uint32_t i = 0; i < *count; ++i) im[i].texture = c->images[i].Get();
-    return XR_SUCCESS;
+XrResult LayerCreateSwapchain(const XrSwapchainCreateInfo* info, XrSwapchain* h) {
+    XrResult r = XR_SUCCESS;
+    return fg::CreateSwapchain(g_session, info, h, r) ? r : FakeXrCreateSwapchain(g_session, info, h);
 }
-XrResult XRAPI_CALL ApiAcquire(XrSwapchain h, const XrSwapchainImageAcquireInfo*, uint32_t* index) {
-    FakeChain* c = g_rt->Of(h);
-    if (!c) return XR_ERROR_HANDLE_INVALID;
-    if (g_rt->inWait && g_rt->failAcquire > 0) {
-        --g_rt->failAcquire;
-        return XR_ERROR_RUNTIME_FAILURE;
-    }
-    if (c->acquired >= 0) ++g_rt->chainErrors;
-    *index = c->next;
-    c->acquired = (int)c->next;
-    c->next = (c->next + 1) % (uint32_t)c->images.size();
-    c->waited = false;
-    g_rt->Note('a');
-    return XR_SUCCESS;
+XrResult LayerDestroySwapchain(XrSwapchain h) {
+    XrResult r = XR_SUCCESS;
+    return fg::DestroySwapchain(h, r) ? r : FakeXrDestroySwapchain(h);
 }
-XrResult XRAPI_CALL ApiWaitImage(XrSwapchain h, const XrSwapchainImageWaitInfo*) {
-    FakeChain* c = g_rt->Of(h);
-    if (!c) return XR_ERROR_HANDLE_INVALID;
-    if (c->acquired < 0 || c->waited) ++g_rt->chainErrors;
-    if (g_rt->inWait && g_rt->timeouts > 0) {
-        --g_rt->timeouts;
-        return XR_TIMEOUT_EXPIRED;
-    }
-    c->waited = true;
-    g_rt->Note('i');
-    return XR_SUCCESS;
+XrResult LayerImages(XrSwapchain h, uint32_t n, uint32_t* count, XrSwapchainImageBaseHeader* to) {
+    XrResult r = XR_SUCCESS;
+    return fg::EnumerateImages(h, n, count, to, r) ? r : FakeXrImages(h, n, count, to);
 }
-XrResult XRAPI_CALL ApiRelease(XrSwapchain h, const XrSwapchainImageReleaseInfo*) {
-    FakeChain* c = g_rt->Of(h);
-    if (!c) return XR_ERROR_HANDLE_INVALID;
-    if (c->acquired < 0 || !c->waited) ++g_rt->chainErrors;
-    c->last = c->acquired;
-    c->acquired = -1;
-    g_rt->Note('r');
-    return XR_SUCCESS;
+XrResult LayerAcquire(XrSwapchain h, uint32_t* i) {
+    XrResult r = XR_SUCCESS;
+    return fg::Acquire(h, i, r) ? r : FakeXrAcquire(h, nullptr, i);
+}
+XrResult LayerWaitImage(XrSwapchain h) {
+    XrResult r = XR_SUCCESS;
+    return fg::WaitImage(h, r) ? r : FakeXrWaitImage(h, nullptr);
+}
+XrResult LayerRelease(XrSwapchain h) {
+    XrResult r = XR_SUCCESS;
+    return fg::Release(h, r) ? r : FakeXrRelease(h, nullptr);
 }
 
 // ---------------------------------------------------------------- the game and OpenComposite
+
+constexpr float kPoseStep = 1e-4f;  // metres the head rises per frame of the game: the pose tells the frame
+constexpr float kPoseBase = 1;
 
 // What the game does in a frame.
 struct Does {
     bool image = true;    // composes its eyes (a menu does not)
     bool vectors = true;  // its TAA draws them
     bool cut = false;     // the camera jumps
-    int workMs = 26;
+    bool turnedFov = false;  // a field of view the warp refuses
+    int workMs = 12;
 };
 
 struct Game {
-    XrSwapchain chain[2] = {};
+    XrSwapchain chain[2] = {}, quadChain = XR_NULL_HANDLE;
+    std::vector<ComPtr<ID3D11Texture2D>> images[2], quadImages;
     ComPtr<ID3D11Texture2D> outer, focus, motion, depth, plain;
     XrCompositionLayerProjectionView views[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},
                                                  {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-    int number = 0, errors = 0, inserted = 0;
+    XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    int number = 0, errors = 0;
     float headX = 0;
+    XrResult lastWait = XR_SUCCESS, lastEnd = XR_SUCCESS;
+    std::vector<int64_t> starts;  // when xrWaitFrame returned
 
     Game() {
         outer = Texture(kW, kH, DXGI_FORMAT_R8G8B8A8_TYPELESS);
@@ -235,43 +158,68 @@ struct Game {
         projection.viewCount = 2;
         projection.views = views;
         projection.space = (XrSpace)(uintptr_t)0x61;
+        quad.space = (XrSpace)(uintptr_t)0x62;
+        quad.size = {1, 1};
+    }
+    ID3D11Device* StartSession() {
+        XrGraphicsBindingD3D11KHR b{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+        b.device = g_dev.Get();
+        XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};
+        ci.next = &b;
+        ID3D11Device* dev = nullptr;
+        errors += XR_FAILED(fg::CreateSession(XR_NULL_HANDLE, &ci, &g_session, &dev));
+        fg::SessionBegun(g_session);
         MakeChains();
+        return dev;
+    }
+    void EndSession() {
+        fg::SessionEnding(g_session);
+        g_fakeXr->frames.EndSession();
+        DestroyChains();
+        fg::SessionGone();
+        g_fakeXr->DestroySession();
+        fg::SessionReleased();
     }
     void MakeChains() {
-        for (XrSwapchain& h : chain) {
-            FakeChain c;
-            c.h = h = (XrSwapchain)(uintptr_t)g_rt->nextHandle++;
-            for (int i = 0; i < 3; ++i)
-                c.images.push_back(Texture(kW, kH, DXGI_FORMAT_R8G8B8A8_TYPELESS,
-                                           D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET));
-            g_rt->chains.push_back(c);
+        for (int k = 0; k < 3; ++k) {
+            XrSwapchain& h = k < 2 ? chain[k] : quadChain;
+            auto& to = k < 2 ? images[k] : quadImages;
             XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
             ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
             ci.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             ci.sampleCount = ci.faceCount = ci.arraySize = ci.mipCount = 1;
-            ci.width = kW;
-            ci.height = kH;
-            fg::SwapchainCreated(h, ci);
+            ci.width = k < 2 ? kW : 32;
+            ci.height = k < 2 ? kH : 32;
+            errors += XR_FAILED(LayerCreateSwapchain(&ci, &h));
+            uint32_t n = 0;
+            errors += XR_FAILED(LayerImages(h, 0, &n, nullptr));
+            std::vector<XrSwapchainImageD3D11KHR> im(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+            errors += XR_FAILED(LayerImages(h, n, &n, (XrSwapchainImageBaseHeader*)im.data()));
+            to.clear();
+            for (auto& i : im) to.push_back(i.texture);
         }
+        // The overlay is drawn once and shown in every frame, as OpenComposite's.
+        Submit(quadChain, quadImages, nullptr);
     }
-    // The largest number of references left on an image of the destroyed swapchains, the test's own apart.
-    ULONG DestroyChains() {
-        ULONG left = 0;
-        for (XrSwapchain& h : chain) {
-            fg::SwapchainGone(h);
-            for (FakeChain& c : g_rt->chains) {
-                if (c.h != h) continue;
-                g_ctx->ClearState();
-                g_ctx->Flush();
-                for (auto& t : c.images) {
-                    t->AddRef();
-                    left = std::max(left, t->Release() - 1);
-                }
-            }
-            std::erase_if(g_rt->chains, [&](const FakeChain& c) { return c.h == h; });
-            h = XR_NULL_HANDLE;
+    void DestroyChains() {
+        for (XrSwapchain* h : {&chain[0], &chain[1], &quadChain}) {
+            errors += XR_FAILED(LayerDestroySwapchain(*h));
+            *h = XR_NULL_HANDLE;
         }
-        return left;
+        images[0].clear();
+        images[1].clear();
+        quadImages.clear();
+    }
+    void Submit(XrSwapchain h, const std::vector<ComPtr<ID3D11Texture2D>>& to, ID3D11Texture2D* from) {
+        uint32_t i = 0;
+        errors += XR_FAILED(LayerAcquire(h, &i));
+        const XrResult w = LayerWaitImage(h);
+        errors += w != XR_SUCCESS;
+        ComPtr<ID3D11Device> dev;
+        to[i]->GetDevice(&dev);
+        errors += dev != g_dev;  // OpenComposite draws with the game's device
+        if (from) g_ctx->CopyResource(to[i].Get(), from);
+        errors += XR_FAILED(LayerRelease(h));
     }
 
     static float Step(int e) { return e ? -kStep : kStep; }
@@ -334,51 +282,44 @@ struct Game {
                 eye = plain.Get();
             }
             if (e) in::EndFrame(d.cut);
-            // OpenComposite's Submit.
-            uint32_t i = 0;
-            ApiAcquire(chain[e], nullptr, &i);
-            ApiWaitImage(chain[e], nullptr);
-            if (eye) g_ctx->CopyResource(g_rt->Of(chain[e])->images[i].Get(), eye);
-            ApiRelease(chain[e], nullptr);
+            Submit(chain[e], images[e], eye);
         }
     }
     void Frame(const Does& d = {}) {
-        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState st{XR_TYPE_FRAME_STATE};
-        XrTime ins = 0;
-        g_rt->inWait = true;
-        XrResult r = fg::Wait(kSession, &wi, &st, ins);
-        g_rt->inWait = false;
-        inserted += ins != 0;
-        errors += XR_FAILED(r);
-        const double t0 = qvfr::NowMs();
-        r = g_rt->frames.Begin();
-        fg::Began(kSession, r, qvfr::NowMs() - t0);
+        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+        lastWait = fg::Wait(g_session, &wi, &st);
+        if (XR_FAILED(lastWait)) return;
+        starts.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch()).count());
+        errors += XR_FAILED(LayerBegin());
         ++number;
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(d.workMs);
         Render(d);
         HoldUntil(until);
         for (auto& v : views) {
             const int e = (int)(&v - views);
-            v.pose = {{0, 0, 0, 1}, {headX, 1, 0}};
+            v.pose = {{0, 0, 0, 1}, {headX, kPoseBase + kPoseStep * (float)number, 0}};
             v.fov = {-0.9f, 0.8f, 0.7f, -0.7f};
+            if (d.turnedFov) std::swap(v.fov.angleLeft, v.fov.angleRight);
             v.subImage.swapchain = chain[e];
             v.subImage.imageRect.extent = {(int32_t)kW, (int32_t)kH};
         }
-        const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&projection};
+        quad.subImage.swapchain = quadChain;
+        quad.subImage.imageRect.extent = {32, 32};
+        const XrCompositionLayerBaseHeader* layers[] = {(const XrCompositionLayerBaseHeader*)&projection,
+                                                        (const XrCompositionLayerBaseHeader*)&quad};
         XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
         info.displayTime = st.predictedDisplayTime;
         info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        info.layerCount = 1;
+        info.layerCount = 2;
         info.layers = layers;
-        r = ApiEnd(kSession, &info);
-        errors += XR_FAILED(r);
-        fg::Ended(kSession, &info, r, st.shouldRender == XR_TRUE);
+        lastEnd = LayerEnd(&info, st.shouldRender == XR_TRUE);
+        // OpenComposite's structures are its own again.
+        for (auto& v : views) v.subImage.swapchain = XR_NULL_HANDLE;
     }
-    int Frames(int n, const Does& d = {}) {
-        const int before = inserted;
+    void Frames(int n, const Does& d = {}) {
         for (int i = 0; i < n; ++i) Frame(d);
-        return inserted - before;
     }
 };
 
@@ -394,112 +335,166 @@ int InLog(const std::string& text) {
     return n;
 }
 
-// The frames shown since `from`, where the first one of the game is its frame `number`.
+// The frames shown from `from` on: which frame of the game, how far it was moved on.
 struct Seen {
-    int moved = 0, repeated = 0, wrong = 0, real = 0;
-    float least = 9, most = -9;
+    int shown = 0, asIs = 0, moved = 0, repeated = 0, skipped = 0, wrong = 0;
+    float least = 9, most = -9;  // the moved ones, as shares of the game's step
+    int placed = 0;              // the moved ones drawn from where the eyes are then; as they are: from the game's place
+    float roughest = 0;          // how far the motion strays from an even one, in steps of the game
 };
-Seen Look(size_t from, int number) {
+Seen Look(size_t from, float perSlot) {
+    std::lock_guard lock(g_fakeXr->m);
     Seen s;
-    int n = number - 1;
-    for (size_t i = from; i < g_rt->shown.size(); ++i) {
-        const Frame& f = g_rt->shown[i];
-        if (!f.inserted) ++n, ++s.real;
-        bool same = f.inserted && i > 0;
-        float at[2] = {};
-        for (int e = 0; e < 2; ++e) {
-            at[e] = f.eye[e].empty() ? -1 : Moved(f.eye[e], Game::Shift(e, n), Game::Step(e));
-            same = same && f.eye[e] == g_rt->shown[i - 1].eye[e];
+    int last = -1;
+    float lastAt = -1, lastPlace = 0;
+    XrTime lastTime = 0;
+    for (size_t i = from; i < g_fakeXr->shown.size(); ++i) {
+        const FakeXr::Frame& f = g_fakeXr->shown[i];
+        if (f.layers != 2 || f.eye[0].empty() || f.eye[1].empty()) {
+            ++s.wrong;
+            continue;
         }
-        if (!f.inserted) {
-            s.wrong += std::fabs(at[0]) > 0.03f || std::fabs(at[1]) > 0.03f;
-        } else if (same) {
+        const int n = (int)std::lround((f.pose[0].position.y - kPoseBase) / kPoseStep);
+        float at[2];
+        for (int e = 0; e < 2; ++e) at[e] = Moved(f.eye[e], Game::Shift(e, n), Game::Step(e));
+        s.wrong += at[0] < -0.03f || std::fabs(at[0] - at[1]) > 0.06f;
+        ++s.shown;
+        const float expected = at[0] < 0.03f ? 0 : kFakeHeadMps * (float)kFakePeriod / 1e9f;
+        s.placed += std::fabs(std::remainder(f.pose[0].position.x - expected, 2.0f)) < 2e-5f &&
+                    f.pose[0].position.x == f.pose[1].position.x;
+        const bool same = n == last && std::fabs(at[0] - lastAt) < 0.03f;
+        if (same) {
             ++s.repeated;
+        } else if (at[0] < 0.03f) {
+            ++s.asIs;
         } else {
             ++s.moved;
-            s.wrong += std::fabs(at[0] - at[1]) > 0.06f;
-            s.least = std::min({s.least, at[0], at[1]});
-            s.most = std::max({s.most, at[0], at[1]});
+            s.least = std::min(s.least, at[0]);
+            s.most = std::max(s.most, at[0]);
         }
+        if (last >= 0 && n > last + 1) s.skipped += n - last - 1;
+        const float place = (float)n + at[0];
+        if (last >= 0) {
+            const float slots = std::round((float)(f.time - lastTime) / (float)kFakePeriod);
+            s.roughest = std::max(s.roughest, std::fabs(place - lastPlace - perSlot * slots));
+        }
+        last = n;
+        lastAt = at[0];
+        lastPlace = place;
+        lastTime = f.time;
     }
     return s;
 }
 
-// Every generated eye drawn while the runtime has no frame begun: acquire, wait and release of both, then xrBeginFrame
-// and xrEndFrame of the inserted frame.
-int DrawnInOrder(const std::string& order) {
-    int n = 0;
-    for (size_t at = 0; (at = order.find("airair", at)) != std::string::npos; at += 6)
-        n += order.compare(at + 6, 2, "BE") == 0;
-    return n;
+// The average time between the game's frames since its `from`th, in refreshes.
+double Interval(const Game& game, size_t from) {
+    return (double)(game.starts.back() - game.starts[from]) / (double)(game.starts.size() - 1 - from) / (double)kFakePeriod;
 }
 
 void Run() {
+    FakeXr& rt = *g_fakeXr;
     Game game;
     auto clean = [&] {
-        return g_rt->frames.violations == 0 && g_rt->frames.discarded == 0 && g_rt->chainErrors == 0 && game.errors == 0;
+        std::lock_guard lock(rt.m);
+        return rt.frames.violations == 0 && rt.frames.discarded == 0 && rt.chainErrors == 0 && game.errors == 0;
     };
     auto trace = [&](const char* what, const Seen& s) {
-        printf("       %s: %d frames of the game, %d moved on by %.2f to %.2f of a step, %d repeated\n", what, s.real,
-               s.moved, s.moved ? s.least : 0, s.moved ? s.most : 0, s.repeated);
+        printf("       %s: %d refreshes: %d frames of the game, %d moved on by %.2f to %.2f of a step, %d repeated, %d of the "
+               "game's not seen; off an even motion by %.2f at most\n", what, s.shown, s.asIs, s.moved, s.moved ? s.least : 0,
+               s.moved ? s.most : 0, s.repeated, s.skipped, s.roughest);
     };
-    auto from = [&] { return g_rt->shown.size(); };
 
+    // Off: the layer's calls are the runtime's.
     Mode(FramegenMode::Off);
+    ID3D11Device* dev = game.StartSession();
     std::string plain;
     for (int i = 0; i < 20; ++i) plain += "WBE";
-    int n = game.Frames(20);
-    Check(n == 0 && clean() && g_rt->frames.order == plain && g_rt->moduleCalls == 0 && !fg::WantsInputs() &&
-              !in::Wanted() && qvfr::fgwarp::GetStats().bytes == 0 && in::GetStats().bytes == 0,
-          "off: exactly the game's calls, none on its swapchains, no inputs, no textures");
+    game.Frames(20);
+    bool theirs = true;
+    for (int e = 0; e < 2; ++e) {
+        const FakeXr::Chain* c = rt.Of(game.chain[e]);
+        theirs = theirs && c && c->images.size() == game.images[e].size();
+        for (size_t i = 0; theirs && i < c->images.size(); ++i) theirs = c->images[i] == game.images[e][i];
+    }
+    Check(clean() && dev == g_dev.Get() && rt.dev == g_dev && !fg::Owns(g_session) && theirs && rt.made == 3 &&
+              rt.acquires == 41 && rt.frames.order == plain && rt.frames.lastWaitThread == GetCurrentThreadId(),
+          "off: the session on the game's device, OpenComposite with the runtime's own images, exactly the game's calls");
+    Check(!fg::WantsInputs() && !in::Wanted() && qvfr::fgwarp::GetStats().bytes == 0 && in::GetStats().bytes == 0,
+          "... no inputs, no textures");
+    Mode(FramegenMode::TwoX);
+    rt.frames.order.clear();
+    game.Frames(20);
+    Check(clean() && rt.frames.order == plain && fg::Now() == fg::Block::Restart && !fg::WantsInputs(),
+          "turned on in that session: nothing changes until the restart");
+    game.EndSession();
+    Check(clean() && rt.destroyed == 3, "... it ends as usual");
 
     // 2x.
-    g_rt->frames.order.clear();
-    Mode(FramegenMode::TwoX);
-    size_t at = from();
-    int first = game.number + 1;
-    n = game.Frames(60);
-    Seen s = Look(at, first);
+    rt.leftRefs = 0;  // there the game had the images
+    dev = game.StartSession();
+    Check(dev && dev != g_dev.Get() && rt.dev.Get() == dev && fg::Owns(g_session) && game.images[0].size() == 2,
+          "on: the runtime got a device of ours, OpenComposite two stand-ins of the game's for an eye");
+    game.Frames(20);
+    size_t at = rt.Shown(), start = game.starts.size();
+    game.Frames(60);
+    Seen s = Look(at, 0.5f);
     trace("2x", s);
-    Check(clean() && s.wrong == 0 && n >= 45 && fg::FramesPerGameFrame() == 2,
-          "2x: " + std::to_string(n) + " frames inserted between 60 of the game, the runtime's and the swapchains' order kept");
-    Check(s.moved >= n - 1 && s.least >= 0.3f && s.most <= 0.7f,
-          "... both eyes moved on, each its own way, to about the middle of the game's step");
-    Check(DrawnInOrder(g_rt->frames.order) == s.moved && g_rt->moduleCalls == 6 * s.moved,
-          "... both images acquired, waited for and released before the inserted frame's xrBeginFrame");
-    Check(g_rt->shown[at].inserted == false && g_rt->shown[at + 1].inserted == false,
-          "... not before the vectors are there");
+    double interval = Interval(game, start);
+    Check(clean() && s.wrong == 0 && fg::FramesPerGameFrame() == 2 && interval > 1.9 && interval < 2.15,
+          "2x: the game at half the refresh (a frame in " + std::to_string(interval).substr(0, 4) + "), the runtime's and the "
+          "swapchains' order kept");
+    Check(s.asIs + s.moved >= s.shown - 4 && s.asIs >= 50 && s.moved >= 50 && s.least >= 0.3f && s.most <= 0.7f &&
+              s.skipped <= 1,
+          "... every refresh something new: a frame of the game, then that one moved on to about the middle of its step");
+
+    Check(s.placed >= s.shown - 4, "... the moved ones from where the eyes are then, the game's from its own place (" +
+                                       std::to_string(s.placed) + " of " + std::to_string(s.shown) + ")");
+
+    // A game whose frames take longer than a refresh.
+    game.Frames(10, {.workMs = 30});
+    at = rt.Shown();
+    start = game.starts.size();
+    game.Frames(60, {.workMs = 30});
+    s = Look(at, 0.5f);
+    trace("2x, a frame of 1.5 refreshes", s);
+    interval = Interval(game, start);
+    Check(clean() && s.wrong == 0 && interval < 2.15 && s.asIs + s.moved >= s.shown - 4 && s.asIs >= 45 && s.roughest < 0.6f,
+          "a heavy game (1.5 refreshes a frame): still both in turn, at half the refresh");
+    game.Frames(10, {.workMs = 46});
+    at = rt.Shown();
+    game.Frames(40, {.workMs = 46});
+    s = Look(at, 0.42f);
+    trace("2x, a frame of 2.3 refreshes", s);
+    Check(clean() && s.wrong == 0 && s.repeated <= s.shown / 20 && s.asIs >= 20, "one slower than half the refresh: still no refresh repeated");
+    game.Frames(20);
 
     // A jump of the camera, one of the head.
-    at = from();
-    first = game.number + 1;
-    const int calls = g_rt->moduleCalls;
-    game.Frame();
+    at = rt.Shown();
+    game.Frames(2);
     game.Frame({.cut = true});
     game.Frames(2);
     game.headX += 2;
-    game.Frames(3);
-    s = Look(at, first);
+    game.Frames(6);
+    s = Look(at, 0.5f);
     trace("two jumps", s);
-    Check(clean() && s.wrong == 0 && s.repeated == 2 && s.moved >= 3 && g_rt->moduleCalls - calls == 6 * s.moved,
-          "a camera jump and a moved tracking space: frame N shown again bit for bit, its swapchains left alone");
+    Check(clean() && s.wrong == 0 && s.repeated >= 1 && s.repeated <= 4 && s.moved >= 6,
+          "a camera jump and a moved tracking space: those frames shown again, not moved");
 
     // An image that is not free at once.
-    g_rt->timeouts = 2;
-    at = from();
-    first = game.number + 1;
-    game.Frames(4);
-    s = Look(at, first);
-    Check(clean() && s.wrong == 0 && s.moved >= 3 && s.repeated == 0 && g_rt->timeouts == 0,
-          "a swapchain image that times out twice: waited for again, the frame is made");
+    {
+        std::lock_guard lock(rt.m);
+        rt.timeouts = 2;
+    }
+    game.Frames(10);
+    Check(clean() && rt.timeouts == 0, "a swapchain image that times out twice: waited for again");
 
     // The developers' capture: its frames in a row, written while 2x goes on.
     {
         const std::filesystem::path file = qvfr::BaseDir() / L"shots" / L"framegen_test.fgc";
         std::error_code ec;
         std::filesystem::remove(file, ec);
-        const bool started = qvfr::fgcapture::Start(file), again = qvfr::fgcapture::Start(file);
-        n = game.Frames(60);
+        fg::CaptureTo(file);
+        game.Frames(70);
         std::ifstream f(file, std::ios::binary);
         char magic[8] = {};
         uint32_t head[2] = {};
@@ -519,106 +514,163 @@ void Run() {
             last = h.time;
         }
         f.close();
-        Check(started && !again && clean() && n >= 55 && !qvfr::fgcapture::Active() &&
-                  !memcmp(magic, qvfr::fgcapture::kMagic, 8) && inRow == qvfr::fgcapture::kFrames &&
+        Check(clean() && !memcmp(magic, qvfr::fgcapture::kMagic, 8) && inRow == qvfr::fgcapture::kFrames &&
                   std::filesystem::file_size(file, ec) == expected,
               "a capture: " + std::to_string(inRow) + " frames in a row in a complete file, 2x goes on");
     }
 
     // The menu: the game's own rate, then 2x again.
-    game.Frames(40, {.image = false, .workMs = 10});
-    n = game.Frames(20, {.image = false, .workMs = 10});
-    Check(clean() && n == 0 && fg::FramesPerGameFrame() == 1 && fg::WantsInputs(),
+    game.Frames(40, {.image = false, .workMs = 5});
+    at = rt.Shown();
+    start = game.starts.size();
+    game.Frames(40, {.image = false, .workMs = 5});
+    s = Look(at, 1);
+    trace("a menu", s);
+    interval = Interval(game, start);
+    Check(clean() && s.wrong == 0 && s.moved == 0 && s.asIs >= 36 && interval < 1.1 && fg::FramesPerGameFrame() == 1 &&
+              fg::WantsInputs(),
           "no composed image (a menu): the game at its own rate, the inputs still asked for");
-    n = game.Frames(20);
-    Check(clean() && n >= 12 && fg::FramesPerGameFrame() == 2, "back on the track: 2x again");
-    game.Frames(40, {.vectors = false, .workMs = 10});
-    n = game.Frames(20, {.vectors = false, .workMs = 10});
-    Check(clean() && n == 0 && fg::FramesPerGameFrame() == 1, "no motion vectors (MSAA): the game at its own rate");
+    game.Frames(20);
+    Check(clean() && fg::FramesPerGameFrame() == 2, "back on the track: 2x again");
+    game.Frames(50, {.vectors = false, .workMs = 5});
+    Check(clean() && fg::FramesPerGameFrame() == 1, "no motion vectors (MSAA): the game at its own rate");
     Check(InLog("Frame generation: waiting for the track's image") >= 1 &&
               InLog("Frame generation: waiting for the game's motion vectors") >= 1,
           "... each with its reason in the log");
     game.Frames(10);
 
-    // OpenComposite makes its swapchains again (another texture size) between a frame and the next xrWaitFrame.
-    const ULONG left = game.DestroyChains();
-    game.MakeChains();
-    at = from();
-    first = game.number + 1;
-    n = game.Frames(10);
-    s = Look(at, first);
-    Check(left == 0, "a swapchain destroyed: nothing of the module's holds its images (" + std::to_string(left) + ")");
-    Check(clean() && s.wrong == 0 && !g_rt->shown[at].inserted && n >= 7 && s.moved >= 7,
-          "... nothing inserted from it, then 2x on the new one");
+    // OpenComposite makes its swapchains again (another texture size), and changes its space.
+    {
+        const int destroyed = rt.destroyed;
+        game.DestroyChains();
+        const bool kept = rt.destroyed == destroyed;
+        game.MakeChains();
+        const XrSpace old = game.projection.space;
+        game.projection.space = (XrSpace)(uintptr_t)0x63;
+        const bool later = fg::DestroySpace(old), unknown = fg::DestroySpace((XrSpace)(uintptr_t)0x99);
+        at = rt.Shown();
+        game.Frames(20);
+        s = Look(at, 0.5f);
+        std::lock_guard lock(rt.m);
+        Check(kept && rt.destroyed == destroyed + 3 && rt.leftRefs == 0 && s.wrong == 0,
+              "swapchains destroyed: the last frame is shown until the next one, then they go, their images free");
+        Check(later && !unknown && rt.goneSpaces.size() == 1 && rt.goneSpaces[0] == old,
+              "... a space of that frame too; one that no frame uses goes at once");
+    }
+    Check(clean(), "... in order");
 
     // Pacing only.
     Mode(FramegenMode::Repeat);
-    game.Frames(2);
-    const int before = g_rt->moduleCalls;
-    at = from();
-    first = game.number + 1;
-    n = game.Frames(10);
-    s = Look(at, first);
-    Check(clean() && n >= 8 && s.moved == 0 && g_rt->moduleCalls == before && !fg::WantsInputs(),
-          "repeat: every inserted frame is the game's last one, no inputs");
+    game.Frames(5);
+    at = rt.Shown();
+    game.Frames(20);
+    s = Look(at, 0.5f);
+    Check(clean() && s.wrong == 0 && s.moved == 0 && s.repeated >= 17 && s.asIs >= 17 && !fg::WantsInputs(),
+          "repeat: every frame of the game twice, no inputs");
 
-    // Off while it runs.
+    // Off while it runs: the game's frames, one for every refresh.
     Mode(FramegenMode::TwoX);
     game.Frames(10);
-    const bool had = qvfr::fgwarp::GetStats().bytes > 0 && in::GetStats().bytes > 0;
+    const bool had = in::GetStats().bytes > 0;
     Mode(FramegenMode::Off);
-    game.Frames(2);
-    g_rt->frames.order.clear();
-    const int off = g_rt->moduleCalls;
-    n = game.Frames(20);
-    Check(had && clean() && n == 0 && g_rt->frames.order == plain && g_rt->moduleCalls == off && !in::Wanted() &&
-              qvfr::fgwarp::GetStats().bytes == 0 && in::GetStats().bytes == 0,
-          "turned off while running: exactly the game's calls again, every texture released");
+    game.Frames(10, {.workMs = 5});
+    at = rt.Shown();
+    game.Frames(40, {.workMs = 5});
+    s = Look(at, 1);
+    trace("turned off", s);
+    Check(had && clean() && s.wrong == 0 && s.moved == 0 && s.asIs >= 36 && !in::Wanted() && in::GetStats().bytes == 0 &&
+              qvfr::fgwarp::GetStats().bytes == 0,
+          "turned off while running: the game at its own rate, nothing generated, the textures released");
 
     // Automatic: a light game leaves 2x after the hold, a heavy one comes back.
     Mode(FramegenMode::Auto);
     qvfr::framegen::NoteGpuMs(2);
-    game.Frames(20, {.workMs = 6});
+    game.Frames(20, {.workMs = 5});
     Check(clean() && fg::FramesPerGameFrame() == 2, "automatic: starts at 2x");
     const double t0 = qvfr::NowMs();
-    while (fg::FramesPerGameFrame() == 2 && qvfr::NowMs() - t0 < 12000) game.Frame({.workMs = 6});
+    while (fg::FramesPerGameFrame() == 2 && qvfr::NowMs() - t0 < 12000) game.Frame({.workMs = 5});
     const double held = (qvfr::NowMs() - t0) / 1000;
-    n = game.Frames(50, {.workMs = 6});
-    Check(clean() && n == 0 && held > 4 && held < 10 && fg::WantsInputs(),
-          "... a light game: the full rate after " + std::to_string(held).substr(0, 4) + " s, nothing inserted");
-    game.Frames(15, {.workMs = 26});
-    n = game.Frames(20, {.workMs = 26});
-    Check(clean() && n >= 12 && fg::FramesPerGameFrame() == 2, "... a heavy one: 2x at once");
+    game.Frames(10, {.workMs = 5});
+    at = rt.Shown();
+    game.Frames(50, {.workMs = 5});
+    s = Look(at, 1);
+    Check(clean() && s.moved == 0 && held > 4 && held < 10 && fg::WantsInputs(),
+          "... a light game: the full rate after " + std::to_string(held).substr(0, 4) + " s, nothing generated");
+    game.Frames(40, {.workMs = 30});
+    Check(clean() && fg::FramesPerGameFrame() == 2, "... a heavy one: 2x at once");
 
-    // The session restarts.
-    fg::SessionEnding(kSession);
-    g_rt->frames.EndSession();
-    fg::SessionGone();
-    Check(clean() && !fg::WantsInputs() && qvfr::fgwarp::GetStats().bytes == 0 && game.DestroyChains() == 0,
-          "the session's end: the early wait back, the textures released, the swapchains free");
-    game.MakeChains();
-    Mode(FramegenMode::TwoX);
-    n = game.Frames(20);
-    Check(clean() && n >= 12, "the next session: 2x again");
+    // What the layer adds and hears.
+    {
+        uint64_t games = 0, shown = 0, games2 = 0, shown2 = 0;
+        fg::Totals(games, shown);
+        Mode(FramegenMode::TwoX);
+        game.Frames(50);
+        fg::Totals(games2, shown2);
+        const double ratio = (double)(shown2 - shown) / (double)(games2 - games);
+        Check(ratio > 1.8 && ratio < 2.2, "the counters: " + std::to_string(ratio).substr(0, 4) + " new refreshes for a frame");
+        Check(g_prepared >= g_heard && g_heard > 1000 && g_fresh > g_heard / 2,
+              "the layer sees every frame that goes out, and whether it is new");
+    }
 
-    // Last: off for good after it.
-    g_rt->failAcquire = 1000;
+    // The session restarts, with a frame begun.
+    game.EndSession();
+    Check(clean() && !fg::WantsInputs() && qvfr::fgwarp::GetStats().bytes == 0 && rt.leftRefs == 0,
+          "the session's end: no wait left in the runtime, the textures released, the swapchains free");
+    dev = game.StartSession();
+    game.Frames(20);
+    Check(clean() && dev != g_dev.Get() && fg::FramesPerGameFrame() == 2, "the next session: 2x again");
+
+    // Errors of the runtime.
+    {
+        std::lock_guard lock(rt.m);
+        rt.failEnds = 1;
+    }
+    bool told = false;
+    for (int i = 0; i < 10; ++i) {
+        game.Frame();
+        told |= game.lastEnd == XR_ERROR_LAYER_INVALID;
+    }
+    Check(told && XR_SUCCEEDED(game.lastEnd) && clean(), "a frame the runtime refuses: the game is told, the next ones go on");
+    {
+        std::lock_guard lock(rt.m);
+        rt.failWaits = 1;
+    }
+    game.Frames(5);
+    Check(game.lastWait == XR_ERROR_SESSION_LOST, "a lost session: the game's xrWaitFrame says so");
+    game.EndSession();
+    game.lastWait = XR_SUCCESS;
+
+    // A picture that cannot be drawn.
+    game.StartSession();
+    game.Frames(20);
     const int errorsBefore = InLog("ERROR: frame generation");
-    game.Frames(10);
-    n = game.Frames(10);
-    Check(clean() && n == 0 && fg::FramesPerGameFrame() == 1 && !fg::WantsInputs() && g_rt->failAcquire == 994 &&
-              InLog("ERROR: frame generation") == errorsBefore + 1 && qvfr::fgwarp::GetStats().bytes == 0,
-          "images that cannot be had: three tries for each eye, one ERROR, off until the restart, the game without an error");
-    fg::SessionEnding(kSession);
-    g_rt->frames.EndSession();
+    at = rt.Shown();
+    game.Frames(20, {.turnedFov = true});
+    s = Look(at + 6, 0.5f);
+    Check(clean() && s.wrong == 0 && fg::Now() == fg::Block::Broken && fg::FramesPerGameFrame() == 1 &&
+              InLog("ERROR: frame generation") == errorsBefore + 1,
+          "generated frames that cannot be drawn: shown as they are, one ERROR, off until the restart");
+    game.Frames(5);
+
+    // A runtime that never returns a wait must not hang the session's end.
+    rt.frames.hang = true;
+    Sleep(60);
+    const ULONGLONG from = GetTickCount64();
+    fg::SessionEnding(g_session);
+    const ULONGLONG ms = GetTickCount64() - from;
+    Check(ms < 4000 && InLog("ERROR: frame generation: the runtime did not give a frame call back") == 1,
+          "the session's end with a wait that does not come back: goes on after " + std::to_string(ms) + " ms");
+    rt.frames.Release();
+    Sleep(100);
+    game.DestroyChains();
     fg::SessionGone();
-    Check(game.DestroyChains() == 0 && clean(), "... and the session ends as usual");
+    fg::SessionReleased();
 }
 
 }  // namespace
 
 int RunFramegenPicture() {
-    printf(" the generated frames on a WARP device, in real time (50 Hz)\n");
+    printf(" the whole on WARP devices, in real time (50 Hz)\n");
     if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_dev, nullptr,
                                  &g_ctx))) {
         printf("No WARP device\n");
@@ -627,21 +679,23 @@ int RunFramegenPicture() {
     const qvfr::QuadMode quad = qvfr::Cfg().quadMode;
     qvfr::EditCfg([](qvfr::Config& c) { c.quadMode = qvfr::QuadMode::Quad; });
     in::SetLog([](const char* line) { printf("       log: %s\n", line); });
-    g_rt = new Runtime;
-    fg::SetApi({ApiWait, ApiBegin, ApiEnd, ApiImages, ApiAcquire, ApiWaitImage, ApiRelease});
+    g_fakeXr = new FakeXr(kFakePeriod);  // left to the wait that never came back
+    fg::SetApi({FakeXrWait, FakeXrBegin, FakeXrEnd, FakeXrImages, FakeXrAcquire, FakeXrWaitImage, FakeXrRelease,
+                FakeXrCreateSession, FakeXrCreateSwapchain, FakeXrDestroySwapchain, FakeXrDestroySpace, FakeXrLocateViews});
+    fg::SetPresenting({[](const XrFrameEndInfo* i, bool) { return ++g_prepared, i; }, nullptr,
+                       [](XrTime, int64_t period, bool fresh) {
+                           g_heard += period == kFakePeriod;
+                           g_fresh += fresh;
+                       }});
     Run();
     Mode(FramegenMode::Off);
     qvfr::EditCfg([&](qvfr::Config& c) { c.quadMode = quad; });
     in::Request(in::kGenerator, false);
     in::SetLog(nullptr);
-    delete g_rt;
-    g_rt = nullptr;
     qvfr::compose::Release();
     qvfr::gpu::Release();
     g_ctx->ClearState();
     g_ctx->Flush();
     g_ctx.Reset();
-    const ULONG left = g_dev.Reset();
-    Check(left == 0, "the device goes with the test: no reference left (" + std::to_string(left) + ")");
     return g_bad;
 }

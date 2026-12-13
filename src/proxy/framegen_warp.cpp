@@ -29,9 +29,9 @@ using Microsoft::WRL::ComPtr;
 
 // The cbuffers of framegen_warp.hlsl.
 struct WarpCb {
-    float outTan[4], outerTan[4], focusTan[4], size[4], focus[4], jit[4], thr[4], pushInfo[4], hist[4], hrot[3][4];
+    float outTan[4], outerTan[4], focusTan[4], size[4], focus[4], jit[4], thr[4], pushInfo[4], hist[4], hrot[3][4], drift[4], look[4];
 };
-static_assert(sizeof(WarpCb) == 12 * 16);
+static_assert(sizeof(WarpCb) == 14 * 16);
 struct PushCb {
     float scale[4], viewTan[4], prevTan[4], viewSize[4], hm[3][4];
 };
@@ -83,7 +83,7 @@ struct Pipeline {
 };
 
 LogFn g_log = nullptr;
-bool g_useFlow = false;
+bool g_useFlow = false, g_useSharp = true;
 Pipeline g_p;
 Stats g_st;
 int g_failLogs = 0;
@@ -211,7 +211,8 @@ Geometry GeometryOf(const EyeSource& s, const ViewSource& v) {
     return g;
 }
 
-void SetView(ID3D11DeviceContext* c, const EyeSource& s, const ViewSource& v, const Head& head) {
+// `drift`: the push takes the eye's own move in. With flow that waits for PSChoose.
+void SetView(ID3D11DeviceContext* c, const EyeSource& s, const ViewSource& v, const Head& head, bool drift) {
     PushCb k{};
     const Vec2 scale = VectorScale(GeometryOf(s, v));
     k.scale[0] = scale.x;
@@ -223,6 +224,7 @@ void SetView(ID3D11DeviceContext* c, const EyeSource& s, const ViewSource& v, co
     k.viewSize[0] = (float)v.w;
     k.viewSize[1] = (float)v.h;
     k.viewSize[2] = v.headInVectors ? 1.0f : 0.0f;
+    k.viewSize[3] = drift ? 1.0f : 0.0f;
     Rows(head.turn, k.hm);
     for (int r = 0; r < 3; ++r) k.hm[r][3] = head.move[r];
     c->UpdateSubresource(g_p.pushCb.Get(), 0, nullptr, &k, 0, 0);
@@ -277,6 +279,9 @@ void SetWarp(ID3D11DeviceContext* c, const EyeSource& s, bool focus, bool before
     k.hist[2] = (float)HalfOf(s.h);
     k.hist[3] = kColourMismatch;
     Rows(head.turn, k.hrot);
+    memcpy(k.drift, s.drift, sizeof(s.drift));
+    k.drift[3] = s.drift[0] || s.drift[1] || s.drift[2] ? 1.0f : 0.0f;
+    k.look[0] = g_useSharp ? 1.0f : 0.0f;
     c->UpdateSubresource(g_p.warpCb.Get(), 0, nullptr, &k, 0, 0);
 }
 
@@ -365,6 +370,7 @@ bool Ready(ID3D11DeviceContext* c) {
 }
 
 void UseFlow(bool on) { g_useFlow = on; }
+void UseSharp(bool on) { g_useSharp = on; }
 
 bool Prepare(ID3D11DeviceContext* c, int eye, const EyeSource& s, DXGI_FORMAT format) {
     if (eye < 0 || eye > 1 || !s.colour || !s.w || !s.h || !ValidTan(s.tan) || !Ready(c)) return false;
@@ -439,7 +445,7 @@ bool Draw(ID3D11DeviceContext* c, int eye, const EyeSource& s, ID3D11Texture2D* 
         const UINT w = views[v]->w, h = views[v]->h;
         const Map& push = g_p.pushMap[v];
         depth[v] = views[v]->depth.Get();
-        SetView(c, s, *views[v], head);
+        SetView(c, s, *views[v], head, !flow);
         Pass(c, {(flow ? g_p.toldMap[v] : push).rtv.Get()}, w, h, g_p.push.Get(), 1, {views[v]->motion.Get(), depth[v]});
         if (flow) {
             ID3D11ShaderResourceView* told = g_p.toldMap[v].srv.Get();

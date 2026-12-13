@@ -429,6 +429,8 @@ Config ReadConfig(const fs::path& ini) {
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
+    c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
+    c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
     c.framegenCaptureKey = IniInt(ini, L"debug", L"framegen_capture_key", 0);
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;
     c.mvrBindSkip = IniInt(ini, L"debug", L"mvr_bind_skip", 1) != 0;
@@ -695,14 +697,18 @@ const TestScenario kTestScenarios[] = {
 };
 #else
 const TestScenario kTestScenarios[] = {
-    {"frame generation off", [](Config& c) { c.framegenMode = FramegenMode::Off; }},
     {"frame generation 2x", [](Config& c) { c.framegenMode = FramegenMode::TwoX; }},
-    {"2x without optical flow",
+    {"2x as before: no head move, not sharp",
      [](Config& c) {
          c.framegenMode = FramegenMode::TwoX;
-         c.framegenFlow = false;
+         c.framegenHead = c.framegenSharp = false;
      }},
-    {"frame generation automatic", [](Config& c) { c.framegenMode = FramegenMode::Auto; }},
+    {"2x without the head move",
+     [](Config& c) {
+         c.framegenMode = FramegenMode::TwoX;
+         c.framegenHead = false;
+     }},
+    {"frame generation off", [](Config& c) { c.framegenMode = FramegenMode::Off; }},
 };
 #endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
@@ -710,6 +716,8 @@ constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestSc
 void RestoreTestFields(Config& c, const Config& ini) {
     c.framegenMode = ini.framegenMode;
     c.framegenFlow = ini.framegenFlow;
+    c.framegenHead = ini.framegenHead;
+    c.framegenSharp = ini.framegenSharp;
 }
 
 void NoteIniTime() {
@@ -954,6 +962,8 @@ bool ReloadConfig(bool force) {
     c.framegenBelowPercent = n.framegenBelowPercent;
     c.framegenHeadroomPercent = n.framegenHeadroomPercent;
     c.framegenFlow = n.framegenFlow;
+    c.framegenHead = n.framegenHead;
+    c.framegenSharp = n.framegenSharp;
     c.mvrVelocity = n.mvrVelocity;
     c.mvrVelocityKey = n.mvrVelocityKey;
     c.mvrVelocitySkip = n.mvrVelocitySkip;

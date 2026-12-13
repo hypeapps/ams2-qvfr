@@ -225,6 +225,36 @@ void HeadMotion() {
     Check(Worst(DrawEye(0, e, 0.5f), 160, Same, Everywhere) > 0.5f, "... and moves when the head is left in");
 }
 
+// The eye moves on after the frame: every point of a still world by what its distance makes of it.
+void Drift() {
+    printf(" the eye's own move\n");
+    const uint32_t w = 160, h = 120;
+    auto still = [](float, float, float) { return Vec2{}; };
+    const float drift[3] = {0.004f, -0.003f, -0.006f};
+    for (const float metres : {0.7f, 40.0f}) {
+        const ViewData v = MakeView(80, 60, kTan, kTan, kNoJitter, still, [=](float, float) { return metres; });
+        EyeSource e = MakeEye(w, h, kTan, Places(w, h), v);
+        memcpy(e.drift, drift, sizeof(drift));
+        float longest = 0;
+        auto from = [&](float x, float y) {  // the tangent it came from: the point less the eye's move, turned round
+            const float k = 1 + drift[2] / metres;
+            const float tx = (kTan[0] + x / w * (kTan[1] - kTan[0])) * k + drift[0] / metres;
+            const float ty = (kTan[2] - y / h * (kTan[2] - kTan[3])) * k + drift[1] / metres;
+            const Vec2 p{(tx - kTan[0]) / (kTan[1] - kTan[0]) * w, (kTan[2] - ty) / (kTan[2] - kTan[3]) * h};
+            longest = std::max(longest, std::hypot(p.x - x, p.y - y));
+            return p;
+        };
+        const float worst = Worst(DrawEye(0, e, 0.5f), w, from, [&](float x, float y) {
+            return x > 3 && x < w - 3 && y > 3 && y < h - 3;
+        });
+        printf("       at %.1f m: up to %.2f px, off by %.3f\n", metres, longest, worst);
+        Check(worst < 0.05f && (metres < 1 ? longest > 0.5f : longest < 0.05f),
+              metres < 1 ? "the cockpit stands where the moved eye sees it" : "... and the road hardly moves");
+        e.drift[0] = e.drift[1] = e.drift[2] = 0;
+        Check(Worst(DrawEye(0, e, 0.5f), w, Same, Everywhere) == 0, "... without it everything stays");
+    }
+}
+
 // Bilinear from a map of the CPU's, clamped at its edges.
 Vec2 Bilinear(const std::vector<Vec2>& map, uint32_t w, uint32_t h, float tx, float ty) {
     const float bx = tx - 0.5f, by = ty - 0.5f, fx = bx - std::floor(bx), fy = by - std::floor(by);
@@ -618,6 +648,7 @@ int RunFramegenWarp() {
     const ULONG before = refs();
     Math();
     HeadMotion();
+    Drift();
     AgainstCpu();
     Box();
     Outlines();

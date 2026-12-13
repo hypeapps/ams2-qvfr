@@ -18,13 +18,15 @@ cbuffer Warp : register(b0) {
     float4 pushInfo;      // x the fraction, y the longest push (px), zw depth = z + w / distance
     float4 hist;          // the colour check: x 1 on, yz the size of the luma before, w where the mismatch starts
     float4 hrot0, hrot1, hrot2;  // frame N's eye -> the frame before's (rows)
+    float4 drift;         // xyz how far the eye moved on since frame N, in its own frame (m), w 1 on
+    float4 look;          // x 1: the pixels read sharp
 };
 // PSPush, one view.
 cbuffer Push : register(b1) {
     float4 scale;         // xy the view's pixels -> the eye's, zw the view's jitter
     float4 viewTan;       // the view's tangents, the frame before's
     float4 prevTan;
-    float4 viewSize;      // xy its pixels, z 1 when the vectors hold the head's motion
+    float4 viewSize;      // xy its pixels, z 1 when the vectors hold the head's motion, w 1: the push with the eye's drift
     float4 hm0, hm1, hm2; // the view's frame -> the frame before's (rows), w: its place in it (m)
 };
 
@@ -77,12 +79,29 @@ float2 head_vector(float2 texel) {
     return p - x;
 }
 
+// How far a point at tangents t and that distance seems to move when the eye does: the runtime turns a frame with the
+// head, but only a frame drawn from the eye's new place has the near things where they are then. In tangents.
+float2 drift_at(float2 t, float metres) {
+    if (drift.w <= 0 || metres >= 1e29) return float2(0, 0);
+    float3 r = float3(t, -1) - drift.xyz / max(metres, 0.1);
+    return r.z > -1e-3 ? float2(0, 0) : r.xy / -r.z - t;
+}
+// ... a view's texel in b1, in the eye's pixels.
+float2 drift_of(float2 texel, float metres) {
+    float2 x = texel - scale.zw;
+    float2 t = drift_at(float2(viewTan.x + x.x / viewSize.x * (viewTan.y - viewTan.x),
+                               viewTan.z - x.y / viewSize.y * (viewTan.z - viewTan.w)), metres);
+    return float2(t.x / (outTan.y - outTan.x), -t.y / (outTan.z - outTan.w)) * size.xy;
+}
+
 float2 PSPush(float4 pos : SV_Position) : SV_Target0 {
     float2 v = pushIn.Load(int3(int2(pos.xy), 0));
     if (viewSize.z > 0) v -= head_vector(pos.xy);
     float2 f = -pushInfo.x * v * scale.xy;
     float len = length(f);
-    return pushInfo.y > 0 && len > pushInfo.y ? f * (pushInfo.y / len) : f;
+    if (pushInfo.y > 0 && len > pushInfo.y) f *= pushInfo.y / len;
+    if (viewSize.w > 0) f += drift_of(pos.xy, distance_of(depthIn.Load(int3(int2(pos.xy), 0))));
+    return f;
 }
 
 // ---------------------------------------------------------------- where the texels land
@@ -165,6 +184,24 @@ float distance_at(float2 q) {
 float4 read(float2 at) {
     at = clamp(at, float2(0.5, 0.5), size.xy - 0.5);
     return colorIn.SampleLevel(linearClamp, at / size.xy, 0);
+}
+// Catmull-Rom in five bilinear reads, held to the four pixels around: a bilinear read between two pixels blurs them, and
+// every other frame blurred shows as a flicker of the detail.
+float4 read_sharp(float2 at) {
+    float2 b = floor(at - 0.5) + 0.5, f = at - b;
+    if (look.x <= 0 || any(at < 2) || any(at > size.xy - 2) || all(min(f, 1 - f) < 0.02)) return read(at);
+    float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = 1 - w0 - w1 - w3, w12 = w1 + w2;
+    float2 t0 = (b - 1) / size.xy, t3 = (b + 2) / size.xy, t12 = (b + w2 / w12) / size.xy;
+    float4 c = colorIn.SampleLevel(linearClamp, t12, 0) * (w12.x * w12.y);
+    c += colorIn.SampleLevel(linearClamp, float2(t12.x, t0.y), 0) * (w12.x * w0.y);
+    c += colorIn.SampleLevel(linearClamp, float2(t0.x, t12.y), 0) * (w0.x * w12.y);
+    c += colorIn.SampleLevel(linearClamp, float2(t3.x, t12.y), 0) * (w3.x * w12.y);
+    c += colorIn.SampleLevel(linearClamp, float2(t12.x, t3.y), 0) * (w12.x * w3.y);
+    c /= w12.x * w12.y + w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x);
+    int3 i = int3(int2(b), 0);
+    float4 p0 = colorIn.Load(i), p1 = colorIn.Load(i, int2(1, 0)), p2 = colorIn.Load(i, int2(0, 1)), p3 = colorIn.Load(i, int2(1, 1));
+    return clamp(c, min(min(p0, p1), min(p2, p3)), max(max(p0, p1), max(p2, p3)));
 }
 
 // A view's four bilinear taps about texel position tp: their pushes, distances and weights.
@@ -383,8 +420,13 @@ float PSTurned(float4 pos : SV_Position) : SV_Target0 {
 // in the frame before: a shadow that keeps pace with its car, a reflection, a light changed. The luma before is taken
 // as its range over a texel each way, so detail that shimmers or moved by under a texel passes.
 float mismatch(float2 x, float2 f) {
+    if (hist.x <= 0) return 0;
+    [branch] if (drift.w > 0) {
+        float2 t = drift_at(tangents(x), distance_at(x));
+        f -= float2(t.x / (outTan.y - outTan.x), -t.y / (outTan.z - outTan.w)) * size.xy;
+    }
     float lf = length(f);
-    if (hist.x <= 0 || lf < 0.5) return 0;
+    if (lf < 0.5) return 0;
     float2 uv = before_uv(x - f / max(pushInfo.x, 0.2));
     if (!inside(uv)) return 0;
     float2 ht = 1.0 / hist.yz;
@@ -492,6 +534,7 @@ Chosen PSChoose(float4 pos : SV_Position) {
             o.depth = depthIn.Load(int3(t, 0));
         }
     }
+    o.push += drift_of(pos.xy, distance_of(o.depth));
     return o;
 }
 
@@ -525,7 +568,7 @@ float4 PSWarp(float4 pos : SV_Position) : SV_Target0 {
         blend = max(unsettled, apart * farther);
     }
     blend = max(blend, max(mismatch(q, fq), mismatch(p, fp)));
-    float4 c = blend < 1 ? read(p) : read(q);
+    float4 c = blend < 1 ? read_sharp(p) : read(q);
     if (blend > 0 && blend < 1) c = lerp(c, read(q), blend);
     return c;
 }

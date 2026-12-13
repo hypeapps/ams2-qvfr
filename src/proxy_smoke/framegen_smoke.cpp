@@ -1,33 +1,29 @@
-// --framegen: frame generation's pacing without the game, a headset or a runtime.
-//   RunPacer:  the state machine (framegen_pacer.h) against a fake runtime on a virtual clock that keeps OpenXR's rules
-//              (its xrWaitFrame needs the frame before begun and holds until the next slot's wake-up, a late caller gets
-//              the next slot it can still make; xrBeginFrame needs a wait before it, xrEndFrame a begin).
+// --framegen: frame generation without the game, a headset or a runtime.
+//   RunPace:   the timing (framegen_pace.h) with a made-up game and presenter on a virtual clock.
 //   RunAuto:   Automatic (framegen_auto.h) on made-up times.
-//   RunFramegenPicture: framegen.cpp with the generated frames on a WARP device (framegen_picture_smoke.cpp).
-//   RunModule: framegen.cpp with its worker thread against the fake runtime in real time (framegen_fake.h).
+//   RunFramegenPicture: framegen.cpp with its presenter and two devices against a fake runtime
+//              (framegen_picture_smoke.cpp).
 // The same through the proxy DLL's OpenXR layer: RunXrFramegen (xr_smoke.cpp).
 //
-// The virtual runtime, the pacing and Automatic's scenarios are ported from Sim-QVFR (tests/framegen_test.cpp), PolyForm Noncommercial
-// License 1.0.0.
+// Automatic's scenarios are ported from Sim-QVFR (tests/framegen_test.cpp), PolyForm Noncommercial License 1.0.0.
 // Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 #include <windows.h>
 
-#include <openxr/openxr.h>
-
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../proxy/common.h"
 #include "../proxy/framegen.h"
 #include "../proxy/framegen_auto.h"
-#include "../proxy/framegen_pacer.h"
-#include "framegen_fake.h"
+#include "../proxy/framegen_pace.h"
 #include "xr_smoke.h"
 
 int RunFramegenPicture();  // framegen_picture_smoke.cpp
@@ -37,7 +33,8 @@ namespace {
 using qvfr::framegen::Automatic;
 using qvfr::framegen::Block;
 using qvfr::framegen::Guards;
-using qvfr::framegen::Pacer;
+using qvfr::framegen::MoveOn;
+using qvfr::framegen::Pace;
 
 int g_failures = 0;
 
@@ -48,313 +45,225 @@ void Check(bool ok, const std::string& what) {
 
 constexpr int64_t kPeriod = 13'888'889;  // 72 Hz
 
-// Display slot j: woken at j x P, shown at j x P + 2P.
-struct VirtualRuntime {
-    int64_t now = 0;
-    int64_t lastSlot = -1;
-    bool waited = false, begun = false;
-    int violations = 0;
-    int waits = 0, begins = 0, ends = 0;
-    std::vector<XrTime> shown;      // the display times of the frames taken, in order
-    std::vector<bool> inserted;     // ... and whether the layer inserted it
-    int failWait = -1, failBegin = -1, failEnd = -1;  // that call (from 1) fails
-    bool shouldRender = true;
-    bool skippedReturnsAtCall = false;  // a wait that skips a slot returns at once, before that slot's wake-up
-    int64_t earlyStart = -1;
-    int earlyStarts = 0;
+// A game on the pace, in refreshes: `cpu` of its thread, then at its end the image is asked for (two per swapchain), and
+// `gpu` of the graphics card, which starts with half of the CPU time done. The presenter shows a frame in every slot.
+struct PaceRun {
+    struct Frame {
+        Pace::Frame at;
+        double done = 0;
+        int64_t ready = 0;
+    };
+    struct Seen {
+        int64_t frame = 0;  // its number
+        int64_t past = 0;   // slots moved on, 0: as it is
+        int64_t planned = 1;
+        bool fresh = false;
+    };
+    Pace pace;
+    int every = 2;
+    std::function<double(int)> cpu, gpu;  // by the frame's number
+    double now = 0, gpuFree = 0, free = 0;  // the game's thread is free at
+    int64_t slot = 0, time = 100 * kPeriod;
+    int number = 0, taken = -1;  // the frames started; the one shown
+    bool inFrame = false;        // started, its image not there yet
+    double cpuEnd = 0, start = 0;
+    Frame current;
+    std::deque<Frame> pending;
+    std::vector<Seen> seen;
 
-    XrResult WaitAt(int64_t callTime, XrFrameState& s, int64_t& returned) {
-        ++waits;
-        if (waited) ++violations;
-        if (waits == failWait) {
-            returned = callTime;
-            return XR_ERROR_SESSION_LOST;
+    void Started() {
+        Frame f;
+        f.at = pace.Start(every);
+        start = now;
+        cpuEnd = now + cpu(number);
+        current = f;
+        inFrame = true;
+    }
+    // The game from `now` to the next slot.
+    void Game(double until) {
+        for (;;) {
+            if (!inFrame) {
+                now = std::max(now, free);
+                if (now >= until || !pace.Ready(every)) return;
+                Started();
+            }
+            if (cpuEnd >= until) return;
+            if (number >= 2 && taken < number - 1) {  // both images in use: the thread waits for the next slot
+                if (!current.ready && std::max(start + (cpuEnd - start) / 2, gpuFree) + gpu(number) <= until)
+                    current.ready = slot + 1;  // done but for the hold
+                cpuEnd = std::max(cpuEnd, until);
+                return;
+            }
+            const double g0 = std::max(start + (cpuEnd - start) / 2, gpuFree);
+            current.done = gpuFree = std::max(g0 + gpu(number), cpuEnd);
+            pending.push_back(current);
+            ++number;
+            inFrame = false;
+            free = now = cpuEnd;
         }
-        int64_t j = lastSlot + 1;
-        while (callTime > j * kPeriod + kPeriod / 2) ++j;
-        returned = skippedReturnsAtCall && j > lastSlot + 1 ? callTime : std::max(callTime, j * kPeriod);
-        lastSlot = j;
-        waited = true;
-        s.predictedDisplayTime = j * kPeriod + 2 * kPeriod;
-        s.predictedDisplayPeriod = kPeriod;
-        s.shouldRender = shouldRender ? XR_TRUE : XR_FALSE;
-        return XR_SUCCESS;
     }
-    XrResult Wait(XrFrameState& s) {
-        if (earlyStart >= 0) ++violations;  // two waits in flight
-        int64_t returned = now;
-        const XrResult r = WaitAt(now, s, returned);
-        now = std::max(now, returned);
-        return r;
-    }
-    void StartEarly() {
-        if (earlyStart >= 0 || waited) ++violations;
-        earlyStart = now;
-        ++earlyStarts;
-    }
-    XrResult JoinEarly(XrFrameState& s, int64_t& returned) {
-        if (earlyStart < 0) {
-            ++violations;
-            return XR_ERROR_RUNTIME_FAILURE;
+    void Slot(int64_t spanned = 1, int64_t periods = 1) {
+        slot += spanned;
+        time += spanned * kPeriod;
+        pace.Tick(time, periods * kPeriod);
+        now = std::max(now, (double)slot);
+        for (Frame& f : pending)
+            if (!f.ready && f.done <= (double)slot && f.at.due > slot) f.ready = slot;
+        int take = -1;
+        for (int i = 0; i < (int)pending.size(); ++i)
+            if (pending[i].at.due <= slot && pending[i].done <= (double)slot + 0.4) take = i;
+        if (take >= 0) {
+            shownFrame = pending[take];
+            taken += take + 1;
+            pending.erase(pending.begin(), pending.begin() + take + 1);
+            pace.Shown(shownFrame.at, shownFrame.ready ? shownFrame.ready : slot);
         }
-        const XrResult r = WaitAt(earlyStart, s, returned);
-        earlyStart = -1;
-        now = std::max(now, returned);
-        return r;
+        if (taken >= 0) {
+            Seen s;
+            s.frame = taken;
+            s.past = slot - shownFrame.at.due;
+            s.planned = shownFrame.at.due - shownFrame.at.before;
+            s.fresh = take >= 0 || s.past <= s.planned;
+            seen.push_back(s);
+        }
+        Game((double)slot + 1);
     }
-    XrResult Begin() {
-        if (++begins == failBegin) return XR_ERROR_RUNTIME_FAILURE;
-        if (!waited) ++violations;
-        waited = false;
-        begun = true;
-        now += 100'000;
-        return XR_SUCCESS;
+    void Slots(int n) {
+        for (int i = 0; i < n; ++i) Slot();
     }
-    XrResult End(XrTime displayTime, bool ins) {
-        ++ends;
-        if (!begun) ++violations;
-        begun = false;
-        if (ends == failEnd) return XR_ERROR_LAYER_INVALID;
-        shown.push_back(displayTime);
-        inserted.push_back(ins);
-        now += 200'000;
-        return XR_SUCCESS;
+    Frame shownFrame;
+
+    struct Sum {
+        int asIs = 0, moved = 0, stale = 0, late = 0, frames = 0;
+    };
+    Sum Last(int n) const {
+        Sum s;
+        int64_t last = -1;
+        for (size_t i = seen.size() - std::min<size_t>(n, seen.size()); i < seen.size(); ++i) {
+            const Seen& x = seen[i];
+            ++(!x.past ? s.asIs : x.past <= x.planned ? s.moved : s.stale);
+            if (x.frame != last) ++s.frames, s.late += x.past > 0;
+            last = x.frame;
+        }
+        return s;
     }
 };
 
-struct Run {
-    VirtualRuntime rt;
-    Pacer pacer{[this] { return rt.now; }};
-    Pacer::Runtime calls;
-    std::vector<Pacer::Kind> kinds;
-    int gameErrors = 0;
-    int tooEarly = 0;  // the game's frames started before their slot's wake-up
+PaceRun GameOf(int every, double cpu, double gpu) {
+    PaceRun r;
+    r.every = every;
+    r.cpu = [cpu](int) { return cpu; };
+    r.gpu = [gpu](int) { return gpu; };
+    return r;
+}
 
-    explicit Run(bool early = true) {
-        calls.wait = [this](XrFrameState& s) { return rt.Wait(s); };
-        calls.begin = [this] { return rt.Begin(); };
-        calls.endInserted = [this](XrTime t) { return rt.End(t, true); };
-        if (early) {
-            calls.startWait = [this] { rt.StartEarly(); };
-            calls.joinWait = [this](XrFrameState& s, int64_t& returned) { return rt.JoinEarly(s, returned); };
-        }
-    }
-    // One frame of the game: its xrWaitFrame, `beforeBeginNs` of work, its begin, `workNs` of work, its end.
-    void Frame(int64_t workNs, bool armed = true, int64_t beforeBeginNs = 0, bool kept = true) {
-        XrFrameState s{XR_TYPE_FRAME_STATE};
-        Pacer::Waited w;
-        const XrResult r = pacer.Wait(armed, calls, s, w);
-        kinds.push_back(w.kind);
-        if (XR_FAILED(r)) {
-            ++gameErrors;
-            return;
-        }
-        if (rt.now < s.predictedDisplayTime - 2 * kPeriod - 100'000) ++tooEarly;
-        rt.now += beforeBeginNs;
-        const XrResult b = rt.Begin();
-        if (XR_FAILED(b)) {
-            ++gameErrors;
-            return;
-        }
-        pacer.Began(b, armed, calls);
-        rt.now += workNs;
-        const XrResult e = rt.End(s.predictedDisplayTime, false);
-        pacer.RealEnded(e, s.predictedDisplayTime, kept && s.shouldRender);
-    }
-    void Frames(int n, int64_t workNs, bool armed = true) {
-        for (int i = 0; i < n; ++i) Frame(workNs, armed);
-    }
-    bool EverySlot() const {
-        for (size_t i = 1; i < rt.shown.size(); ++i)
-            if (rt.shown[i] - rt.shown[i - 1] != kPeriod) return false;
-        return !rt.shown.empty();
-    }
-    bool Increasing() const {
-        for (size_t i = 1; i < rt.shown.size(); ++i)
-            if (rt.shown[i] <= rt.shown[i - 1]) return false;
-        return true;
-    }
-    bool Alternating() const {
-        for (size_t i = 1; i < rt.inserted.size(); ++i)
-            if (rt.inserted[i] == rt.inserted[i - 1]) return false;
-        return true;
-    }
-    bool Clean() const { return rt.violations == 0 && gameErrors == 0; }
-};
-
-void RunPacer() {
-    using K = Pacer::Kind;
-    printf(" the state machine on a virtual clock (72 Hz)\n");
-    for (const int tenths : {3, 9, 13, 18, 19}) {
-        Run run;
-        run.Frames(200, kPeriod * tenths / 10);
-        const Pacer::Stats& s = run.pacer.Now();
-        const std::string at = "a frame of " + std::to_string(tenths) + "/10 of a refresh: ";
-        Check(run.Clean(), at + "wait, begin and end in order, no errors");
-        Check(run.EverySlot() && run.Alternating() && s.real == 200 && s.inserted == 199 && s.missed == 0,
-              at + "every slot filled once, the game's and the inserted frames in turn");
-        Check(s.refreshes == 398 && s.empty == 0 &&
-                  std::abs(s.interval.sum / (int64_t)s.interval.count - 2 * kPeriod) < kPeriod / 50,
-              at + "the game at half the refresh, no refresh without a frame in the counters");
-        Check(run.tooEarly == 0 && run.rt.earlyStarts == 200 && s.early == 199, at + "every slot's wait on the worker");
+void RunPace() {
+    printf(" the timing on a virtual clock\n");
+    struct Case {
+        double cpu, gpu;
+        int lead;  // at most
+    };
+    for (const Case c : {Case{0.3, 0.3, 1}, {0.6, 0.5, 2}, {0.7, 1.05, 2}, {0.6, 1.3, 2}, {0.7, 1.5, 2}, {0.8, 1.9, 3},
+                         {1.6, 0.8, 3}, {1.8, 1.8, 3}}) {
+        PaceRun r = GameOf(2, c.cpu, c.gpu);
+        r.Slots(1200);
+        const PaceRun::Sum s = r.Last(400);
+        char what[160];
+        snprintf(what, sizeof(what), "2x, %.1f refreshes of CPU and %.2f of GPU: every second refresh the game's frame, the "
+                 "others moved on (%d + %d of 400, shown %d refreshes after its start)", c.cpu, c.gpu, s.asIs, s.moved,
+                 r.pace.Lead());
+        Check(s.asIs == 200 && s.moved == 200 && s.frames <= 201 && r.pace.Lead() <= c.lead, what);
     }
     {
-        Run run(false);
-        run.Frames(100, kPeriod * 13 / 10);
-        Check(run.Clean() && run.EverySlot() && run.Alternating() && run.pacer.Now().early == 0,
-              "without the worker, 13/10: every slot filled, the order kept");
+        // A game too slow for half the refresh: every refresh still shows something new, at the right time.
+        PaceRun r = GameOf(2, 0.8, 2.3);
+        r.Slots(1200);
+        const PaceRun::Sum s = r.Last(400);
+        Check(s.stale == 0 && s.frames >= 165 && s.frames <= 180,
+              "2x, 2.3 refreshes of GPU: " + std::to_string(s.frames) + " frames of the game in 400 refreshes, " +
+                  std::to_string(s.stale) + " repeated");
+    }
+    for (const Case c : {Case{0.4, 0.5, 1}, {0.6, 0.8, 2}, {0.9, 0.9, 2}}) {
+        PaceRun r = GameOf(1, c.cpu, c.gpu);
+        r.Slots(1200);
+        const PaceRun::Sum s = r.Last(400);
+        char what[128];
+        snprintf(what, sizeof(what), "the full rate, %.1f and %.1f: a frame of the game in every refresh, %d after its start",
+                 c.cpu, c.gpu, r.pace.Lead());
+        Check(s.asIs == 400 && s.frames == 400 && r.pace.Lead() <= c.lead, what);
     }
     {
-        Run run;
-        for (int i = 0; i < 100; ++i) run.Frame(i % 7 == 3 ? kPeriod * 26 / 10 : kPeriod * 13 / 10);
-        const Pacer::Stats& s = run.pacer.Now();
-        Check(run.Clean() && run.Increasing() && s.missed + s.empty > 0 && s.inserted + s.missed == 99,
-              "some frames over two refreshes: slots missed, the display times only move on");
-        Check(s.empty > 0 && s.real + s.inserted + s.empty == s.refreshes + 1,
-              "the refreshes without a frame are in the counters");
-    }
-    {
-        Run run;
-        run.rt.skippedReturnsAtCall = true;
-        int64_t slept = 0;
-        run.calls.sleepUntil = [&](int64_t until) {
-            slept += std::max<int64_t>(0, until - run.rt.now);
-            run.rt.now = std::max(run.rt.now, until);
+        // Right at the edge of a slot, with noise: the order must not flicker between the two.
+        PaceRun r = GameOf(2, 0.6, 1.1);
+        uint32_t seed = 7;
+        r.gpu = [seed](int) mutable {
+            seed = seed * 1664525 + 1013904223;
+            return 1.0 + (double)(seed >> 16) / 65536 * 0.3;
         };
-        for (int i = 0; i < 200; ++i) run.Frame(kPeriod * 3 / 10, true, i >= 30 && i % 10 == 5 ? kPeriod * 16 / 10 : 0);
-        const Pacer::Stats& s = run.pacer.Now();
-        Check(run.Clean() && s.missed >= 10 && s.throttled.count == s.missed && slept > 0 && run.tooEarly == 0,
-              "a runtime that hands back a skipped slot at once: the game held to that slot's wake-up");
+        r.Slots(1200);
+        const PaceRun::Sum s = r.Last(400);
+        Check(s.asIs == 200 && s.moved == 200, "frames done around a slot's start: the same order all the time (" +
+                                                   std::to_string(s.asIs) + " + " + std::to_string(s.moved) + ")");
     }
     {
-        Run run;
-        run.Frames(3, kPeriod);
-        run.rt.shouldRender = false;
-        run.Frames(4, kPeriod);
-        Check(run.Clean() && run.kinds[3] == K::PassThrough && run.kinds[4] == K::Joined && run.pacer.Now().inserted == 2,
-              "shouldRender false: the slot's state goes to the game, nothing inserted");
-        run.rt.shouldRender = true;
-        run.Frames(4, kPeriod);
-        Check(run.Clean() && run.kinds.back() == K::Inserted, "shouldRender true again: frames inserted again");
+        // A slow frame now and then: moved on to its own time, the pace kept after it.
+        PaceRun r = GameOf(2, 0.6, 1.0);
+        r.gpu = [](int n) { return n % 50 == 49 ? 2.6 : 1.0; };
+        r.Slots(1200);
+        const PaceRun::Sum s = r.Last(400);
+        Check(s.stale == 0 && s.frames >= 192 && s.asIs >= 185 && r.pace.Lead() == 2,
+              "a slow frame every 50: covered by frames moved on, " + std::to_string(s.frames) + " frames of the game in 400");
     }
     {
-        Run run;
-        run.rt.failWait = 4;  // 1 the game's, 2 the slot's, 3 the game's, 4 the slot's
-        run.Frames(5, kPeriod);
-        Check(run.Clean() && run.kinds[2] == K::PassThrough && run.kinds[3] == K::Inserted &&
-                  run.pacer.Now().waitErrors == 1,
-              "a failed wait for the slot: the game gets a wait of its own, no error; then inserted again");
+        PaceRun r = GameOf(2, 0.3, 0.3);
+        r.Slots(400);
+        const int light = r.pace.Lead();
+        r.gpu = [](int) { return 1.5; };
+        r.Slots(40);
+        const int heavy = r.pace.Lead();
+        r.Slots(200);
+        r.gpu = [](int) { return 0.3; };
+        r.Slots(330);
+        const int held = r.pace.Lead();
+        r.Slots(600);
+        Check(light == 1 && heavy == 2 && held == 2 && r.pace.Lead() == 1,
+              "a game that gets heavier is given a refresh more within half a second, and loses it later the second time");
     }
     {
-        Run run;
-        run.rt.failBegin = 2;
-        run.Frames(4, kPeriod);
-        Check(run.Clean() && run.kinds[1] == K::PassThrough && run.kinds[2] == K::Inserted &&
-                  run.pacer.Now().beginErrors == 1,
-              "a failed begin for the slot: its state goes to the game, the order kept");
+        PaceRun r = GameOf(1, 0.3, 0.3);
+        r.Slots(100);
+        r.every = 2;
+        r.Slots(100);
+        const PaceRun::Sum two = r.Last(60);
+        r.every = 1;
+        r.Slots(100);
+        const PaceRun::Sum one = r.Last(60);
+        Check(two.asIs == 30 && two.moved == 30 && one.asIs == 60, "2x turned on and off: both at their pace again");
     }
     {
-        Run run;
-        run.rt.failEnd = 2;
-        run.Frames(4, kPeriod);
-        Check(run.Clean() && run.pacer.Now().endErrors == 1 && run.pacer.Now().empty == 1 && !run.pacer.GaveUp(),
-              "one inserted frame refused: its refresh counted as without a frame, 2x stays");
+        Pace p;
+        p.Tick(100 * kPeriod, kPeriod);
+        p.Tick(101 * kPeriod, kPeriod);
+        const int64_t at = p.Now().index;
+        p.Tick(103 * kPeriod, 2 * kPeriod);
+        Check(p.Now().index == at + 2 && p.Now().spanned == 2 && p.Period() == kPeriod,
+              "a runtime that reports twice the refresh for a late frame: the refresh stays, two slots pass");
+        Pace other;
+        other.Tick(100 * kPeriod, 11'111'111);
+        other.Tick(101 * kPeriod, kPeriod);
+        Check(other.Period() == kPeriod, "... a headset set to a lower refresh: that one counts");
+        const Pace::Frame a = p.Start(2);
+        for (int i = 0; i < 2; ++i) p.Tick((104 + i) * kPeriod, kPeriod);
+        const Pace::Frame b = p.Start(2);
+        Check(a.due == a.slot + 2 && a.time == (103 + 2) * kPeriod && b.due == a.due + 2 && b.before == a.due &&
+                  b.time == a.time + 2 * kPeriod,
+              "a frame's display time is its slot's");
     }
-    {
-        Run run;
-        run.calls.endInserted = [&](XrTime t) {
-            run.rt.End(t, true);
-            return XR_ERROR_LAYER_INVALID;
-        };
-        run.Frames(10, kPeriod);
-        Check(run.Clean() && run.pacer.GaveUp() && run.pacer.Now().endErrors == Pacer::kFailLimit &&
-                  run.kinds.back() == K::Real && !run.pacer.Pending(),
-              "three inserted frames refused in a row: given up, the game's waits go to the runtime again");
-        run.pacer.Reset();
-        Check(!run.pacer.GaveUp(), "a new session tries again");
-    }
-    {
-        Run run;
-        run.Frames(4, kPeriod);
-        run.Frame(kPeriod, false);
-        Check(run.kinds.back() == K::Joined, "turned off with an early wait pending: its state is the game's");
-        run.Frames(4, kPeriod / 2, false);
-        Check(run.Clean() && run.kinds.back() == K::Real && run.rt.earlyStart < 0, "off: the runtime's waits as they are");
-        run.Frames(4, kPeriod);
-        Check(run.Clean() && run.kinds.back() == K::Inserted && run.Increasing(), "on again: frames inserted again");
-    }
-    {
-        Run run;
-        for (int i = 0; i < 4; ++i) run.Frame(kPeriod, true, 0, i != 2);
-        Check(run.Clean() && run.kinds[3] == K::Joined && run.pacer.Now().notKept == 1,
-              "a frame that cannot be repeated: the early wait's state is the game's");
-        const bool pending = run.pacer.Pending(), drained = run.pacer.Drain(run.calls);
-        Check(pending && drained && run.rt.earlyStart < 0 && !run.pacer.Pending() && !run.pacer.Kept() &&
-                  !run.pacer.Drain(run.calls),
-              "the session's end: the pending wait joined once, nothing kept");
-    }
-    {
-        // The game waits for and begins a frame, then for another without ending the first.
-        Run run;
-        run.Frames(3, kPeriod);
-        XrFrameState s{XR_TYPE_FRAME_STATE};
-        Pacer::Waited w;
-        run.pacer.Wait(true, run.calls, s, w);
-        run.pacer.Began(run.rt.Begin(), true, run.calls);
-        run.Frame(kPeriod);
-        Check(run.Clean() && run.kinds.back() == K::Joined, "a frame begun and never ended: nothing inserted after it");
-        run.Frame(kPeriod);
-        Check(run.Clean() && run.kinds.back() == K::Inserted, "... then inserted again");
-    }
-    {
-        // The slot's picture: asked for once per inserted frame, before its xrBeginFrame, for its display time.
-        Run run;
-        std::vector<XrTime> made;
-        int begunFirst = 0;
-        run.calls.prepare = [&](XrTime t) {
-            made.push_back(t);
-            begunFirst += !run.rt.waited || run.rt.begun;
-            run.rt.now += 400'000;
-        };
-        run.Frames(50, kPeriod * 13 / 10);
-        run.rt.shouldRender = false;
-        run.Frames(3, kPeriod);
-        run.rt.shouldRender = true;
-        run.Frames(5, kPeriod, false);
-        std::vector<XrTime> shown;
-        for (size_t i = 0; i < run.rt.shown.size(); ++i)
-            if (run.rt.inserted[i]) shown.push_back(run.rt.shown[i]);
-        Check(run.Clean() && begunFirst == 0 && made == shown && made.size() == 49,
-              "the picture is made once per inserted frame, before its xrBeginFrame and for its display time, else never");
-    }
-    {
-        // coverLate with a runtime that hands a skipped slot's state back at once.
-        Run run;
-        run.rt.skippedReturnsAtCall = true;
-        run.pacer.coverLate = true;
-        for (int i = 0; i < 200; ++i) run.Frame(kPeriod * 3 / 10, true, i >= 10 && i % 10 == 5 ? kPeriod * 16 / 10 : 0);
-        const Pacer::Stats& s = run.pacer.Now();
-        Check(run.Clean() && run.Increasing() && s.missed == 0 && s.covered >= 15 && s.inserted == 199,
-              "late frames covered: the slot two refreshes on is filled too (" + std::to_string(s.covered) +
-                  " times), none missed");
-    }
-    {
-        Run run(false);  // an early wait would still have had its slot in time
-        run.pacer.coverLate = true;
-        for (int i = 0; i < 50; ++i) run.Frame(i % 10 == 5 ? kPeriod * 36 / 10 : kPeriod * 13 / 10);
-        const Pacer::Stats& s = run.pacer.Now();
-        Check(run.Clean() && run.Increasing() && s.covered == 0 && s.missed == 5,
-              "... a stall past 2.5 refreshes: the slot is the game's as before");
-    }
-    {
-        // A game that never makes two refreshes: 2.6 of them per frame.
-        Run run;
-        run.pacer.coverLate = true;
-        run.Frames(100, kPeriod * 26 / 10);
-        const Pacer::Stats& s = run.pacer.Now();
-        Check(run.Clean() && run.Increasing() && s.inserted + s.missed == 99,
-              "... a game slower than half the refresh: the order kept, " + std::to_string(s.inserted) + " of 99 slots filled");
-    }
+    Check(MoveOn(0, 2, kPeriod, 2 * kPeriod) == 0 && std::fabs(MoveOn(1, 2, kPeriod, 2 * kPeriod) - 0.5f) < 1e-3f &&
+              std::fabs(MoveOn(1, 3, kPeriod, 3 * kPeriod) - 1 / 3.0f) < 1e-3f && MoveOn(2, 2, kPeriod, 2 * kPeriod) == 1 &&
+              MoveOn(5, 2, kPeriod, 2 * kPeriod) == 1 && std::fabs(MoveOn(1, 2, kPeriod, 0) - 0.5f) < 1e-3f &&
+              std::fabs(MoveOn(1, 2, kPeriod, 10 * kPeriod) - 0.35f) < 1e-3f,
+          "how far a frame is moved on: its share of the game's step, never past it");
 }
 
 // Automatic on made-up times at 72 Hz: at 2x the game's frames come every two refreshes, at the full rate every `full`.
@@ -473,180 +382,6 @@ void RunAuto() {
     }
 }
 
-// ---------------------------------------------------------------- framegen.cpp with its worker
-
-FakeFrames* g_rt = nullptr;
-const XrSession kSession = (XrSession)(uintptr_t)0x77;
-
-XrResult XRAPI_CALL ApiWait(XrSession, const XrFrameWaitInfo*, XrFrameState* s) { return g_rt->Wait(s); }
-XrResult XRAPI_CALL ApiBegin(XrSession, const XrFrameBeginInfo*) { return g_rt->Begin(); }
-XrResult XRAPI_CALL ApiEnd(XrSession, const XrFrameEndInfo* info) { return g_rt->End(info); }
-
-// The game's frames through the module, as xr_layer.cpp's hooks call it.
-struct Game : FakeGame {
-    int errors = 0, inserted = 0;
-    bool endElsewhere = false;
-
-    void Frame() {
-        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
-        XrFrameState st{XR_TYPE_FRAME_STATE};
-        XrTime ins = 0;
-        XrResult r = qvfr::framegen::Wait(kSession, &wi, &st, ins);
-        inserted += ins != 0;
-        if (XR_FAILED(r)) {
-            ++errors;
-            return;
-        }
-        r = g_rt->Begin();
-        errors += XR_FAILED(r);
-        qvfr::framegen::Began(kSession, r, 0);
-        Next(st.predictedDisplayTime);
-        Work(13);
-        auto end = [&] {
-            const XrResult e = g_rt->End(&info);
-            errors += XR_FAILED(e);
-            qvfr::framegen::Ended(kSession, &info, e, st.shouldRender == XR_TRUE);
-        };
-        if (endElsewhere) std::thread(end).join();
-        else end();
-    }
-    // The number of frames inserted among `n` of the game.
-    int Frames(int n) {
-        const int before = inserted;
-        for (int i = 0; i < n; ++i) Frame();
-        return inserted - before;
-    }
-};
-
-void Mode(bool on) {
-    qvfr::EditCfg([&](qvfr::Config& c) { c.framegenMode = on ? qvfr::FramegenMode::Repeat : qvfr::FramegenMode::Off; });
-}
-
-void EndSession() {
-    qvfr::framegen::SessionEnding(kSession);
-    g_rt->EndSession();
-    qvfr::framegen::SessionGone();
-}
-
-void RunModule() {
-    using namespace qvfr::framegen;
-    printf(" the module with its worker thread, in real time (100 Hz)\n");
-    FakeFrames& rt = *new FakeFrames;  // left to a worker that may still be in it at the exit
-    g_rt = &rt;
-    SetApi({ApiWait, ApiBegin, ApiEnd});
-    Game game;
-    auto clean = [&] { return rt.violations == 0 && rt.discarded == 0 && game.errors == 0; };
-
-    Mode(false);
-    std::string plain;
-    for (int i = 0; i < 20; ++i) plain += "WBE";
-    int n = game.Frames(20);
-    Check(rt.order == plain && clean() && n == 0, "off: the runtime gets exactly the game's calls");
-    Check(rt.lastWaitThread == GetCurrentThreadId() && FramesPerGameFrame() == 1, "off: the waits on the game's thread");
-
-    rt.shown.clear();
-    Mode(true);
-    n = game.Frames(40);
-    bool same = false;
-    const int repeats = rt.Repeats(same);
-    Check(clean(), "turned on while running: the order kept, no errors");
-    Check(n >= 30 && (int)rt.shown.size() == 40 + n && FramesPerGameFrame() == 2,
-          "on: " + std::to_string(n) + " frames inserted between 40 of the game");
-    Check(same && repeats == n, "every inserted frame is the game's last one (poses, FOVs, overlay) at a later time");
-
-    Mode(false);
-    rt.order.clear();
-    n = game.Frames(20);
-    Check(clean() && n == 0 && (rt.order == plain || rt.order == plain.substr(1)) && FramesPerGameFrame() == 1,
-          "turned off with an early wait in the runtime: the game gets that wait, then exactly its own calls");
-
-    // What the kept frame shows goes away between the game's xrEndFrame and its next xrWaitFrame.
-    Mode(true);
-    auto insertedAfter = [&](auto&& gone) {
-        game.Frames(3);
-        gone();
-        return game.Frames(1);
-    };
-    Check(insertedAfter([] { SwapchainGone((XrSwapchain)(uintptr_t)0xEE); SpaceGone((XrSpace)(uintptr_t)0xEF); }) == 1,
-          "another swapchain and space destroyed: the frame is still inserted");
-    Check(insertedAfter([&] { SwapchainGone(game.views[0].subImage.swapchain); }) == 0 &&
-              insertedAfter([&] { SwapchainGone(game.quad.subImage.swapchain); }) == 0 &&
-              insertedAfter([&] { SpaceGone(game.projection.space); }) == 0 &&
-              insertedAfter([&] { SpaceGone(game.quad.space); }) == 0 && clean(),
-          "a swapchain or a space of the kept frame destroyed: nothing inserted from it");
-    XrCompositionLayerBaseHeader cylinder{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
-    const XrCompositionLayerBaseHeader* quadLayer = game.layers[1];
-    game.layers[1] = &cylinder;
-    game.Frames(1);
-    n = game.Frames(3);
-    game.layers[1] = quadLayer;
-    Check(n == 0 && clean(), "a layer of another type: those frames are not repeated");
-    rt.shouldRender = false;
-    game.Frames(2);
-    n = game.Frames(5);
-    rt.shouldRender = true;
-    Check(n == 0 && clean(), "shouldRender false: nothing inserted");
-
-    // OpenComposite's session restarts.
-    game.Frames(5);
-    EndSession();
-    Check(clean() && FramesPerGameFrame() == 1, "xrEndSession: the early wait is back from the runtime before it");
-    {
-        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
-        XrFrameState st{XR_TYPE_FRAME_STATE};
-        XrTime ins = 0;
-        rt.order.clear();
-        qvfr::framegen::Wait(kSession, &wi, &st, ins);
-        Began(kSession, rt.Begin(), 0);
-        Sleep(30);
-        EndSession();
-        Check(rt.order == "WB" && clean(), "a session with a frame begun and none ended: no wait of the layer's in it");
-    }
-    n = game.Frames(20);
-    Check(n >= 10 && clean(), "the next session: on again");
-
-    // Errors of the runtime.
-    rt.order.clear();
-    rt.failEarly = 1;
-    game.Frames(10);
-    Check(rt.Count('w') == 1 && clean(), "a failed early wait never reaches the game");
-    rt.order.clear();
-    rt.failRepeats = true;
-    n = game.Frames(20);
-    rt.failRepeats = false;
-    Check(n == 0 && rt.Count('e') == Pacer::kFailLimit && clean() && FramesPerGameFrame() == 1,
-          "the runtime refuses the inserted frames: " + std::to_string(rt.Count('e')) +
-              " tries, then off for the session, the game without an error");
-    EndSession();
-
-    game.endElsewhere = true;
-    n = game.Frames(20);
-    Check(n == 0 && clean(), "the game's xrEndFrame on another thread: nothing inserted");
-    game.endElsewhere = false;
-    Check(game.Frames(60) == 0, "back on one thread: still off for a while");
-    Check(game.Frames(60) > 0 && clean(), "... then on");
-    EndSession();
-
-    // A runtime that never returns the early wait must not hang the session's end. Last: off for good after it.
-    game.Frames(5);
-    {
-        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
-        XrFrameState st{XR_TYPE_FRAME_STATE};
-        XrTime ins = 0;
-        qvfr::framegen::Wait(kSession, &wi, &st, ins);
-        rt.hang = true;
-        Began(kSession, rt.Begin(), 0);
-    }
-    const ULONGLONG t0 = GetTickCount64();
-    SessionEnding(kSession);
-    const ULONGLONG ms = GetTickCount64() - t0;
-    SessionGone();
-    Check(ms < 4000, "the session's end with a wait that does not come back: goes on after " + std::to_string(ms) + " ms");
-    rt.Release();
-    Sleep(100);
-    Mode(false);
-}
-
 int InLog(const std::string& text) {
     std::ifstream f(qvfr::LogFile(), std::ios::binary);
     const std::string log((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -659,7 +394,7 @@ void RunGuards() {
     printf(" the conditions\n");
     Guards c;
     Check(Decide(c) == Block::Off, "off unless asked for");
-    c.wanted = c.started = c.sameThread = true;
+    c.wanted = c.started = true;
     Check(Decide(c) == Block::None, "on when asked for and nothing is in the way");
     auto with = [&](bool Guards::*field, bool value) {
         Guards d = c;
@@ -669,9 +404,10 @@ void RunGuards() {
     Check(with(&Guards::vectorXr, true) == Block::VectorXr, "off with VectorXR's layer");
     Check(with(&Guards::simQvfr, true) == Block::SimQvfr, "off with Sim-QVFR in the process");
     Check(with(&Guards::stopped, true) == Block::Stopped, "off after a fault in the mod's diagnostics");
-    Check(with(&Guards::failed, true) == Block::Failed, "off after the runtime refused the frames");
+    Check(with(&Guards::failed, true) == Block::Failed, "off after the runtime kept a frame call");
+    Check(with(&Guards::own, false) == Block::Restart, "off in a session that started without it");
+    Check(with(&Guards::sharing, false) == Block::NoSharing, "off without shared textures");
     Check(with(&Guards::started, false) == Block::Starting, "waits for the session's first frame");
-    Check(with(&Guards::sameThread, false) == Block::OtherThread, "off with frames on different threads");
     c.warps = true;
     Check(Decide(c) == Block::None && with(&Guards::quadViews, false) == Block::NoQuadViews &&
               with(&Guards::image, false) == Block::NoImage && with(&Guards::vectors, false) == Block::NoVectors &&
@@ -681,21 +417,20 @@ void RunGuards() {
     const char* const line = "Frame generation: off: it works only with [runtime] path=openxr";
     qvfr::framegen::OnFrame(false, false, false);
     const bool silent = InLog(line) == 0;
-    Mode(true);
+    qvfr::EditCfg([](qvfr::Config& k) { k.framegenMode = qvfr::FramegenMode::Repeat; });
     for (int i = 0; i < 3; ++i) qvfr::framegen::OnFrame(false, false, false);
     Check(silent && InLog(line) == 1, "path=openvr: one line with the reason, none while off");
-    Mode(false);
+    qvfr::EditCfg([](qvfr::Config& k) { k.framegenMode = qvfr::FramegenMode::Off; });
 }
 
 }  // namespace
 
 int RunFramegen() {
-    printf("Frame generation's pacing\n");
+    printf("Frame generation\n");
     RunGuards();
-    RunPacer();
+    RunPace();
     RunAuto();
-    g_failures += RunFramegenPicture();
-    RunModule();  // last: it ends with frame generation off for good
+    g_failures += RunFramegenPicture();  // last: it ends with frame generation off for good
     printf("%s (%d failures)\n", g_failures ? "Frame generation test FAILED" : "Frame generation test OK", g_failures);
     return g_failures ? 1 : 0;
 }
