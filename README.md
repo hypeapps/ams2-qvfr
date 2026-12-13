@@ -147,7 +147,8 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
   TAA, with DLSS and with FSR. With MSAA the game gives no motion, so nothing is generated. It does not run together with
   the frame generation of VectorXR or Sim-QVFR.
 - **Turn it on.** On the **Settings** page of the settings app, or on the **Frame generation** tab in the headset (right
-  Ctrl + F2). Both work while you drive.
+  Ctrl + F2), then restart the game. In a game started with it you can switch between the modes, and to off, while you
+  drive.
   - **Automatic** generates frames only while the game falls below the share of the refresh rate you set, and goes back
     when the game can hold it again.
   - **2x** always generates them.
@@ -155,8 +156,10 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
 - **NVIDIA optical flow** finds the motion of what the game gives none for, such as fences and the stickers on the
   windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
 - **Performance overlay.** The tile shows both rates, for example 36→72.
-- **Cost.** At 6036 x 5060 pixels per eye on an RTX 5090, a generated frame takes about 1.2 ms of GPU time, or about
-  4.5 ms with optical flow, most of it waiting for a separate unit of the card. It takes about 100 MB of video memory.
+- **Cost.** At 6036 x 5060 pixels per eye on an RTX 5090, a generated frame takes about 1.5 ms of GPU time and about 700 MB
+  of video memory, less at lower resolutions. Off in `qvfr.ini` at the game's start, it takes nothing.
+- **What it cannot change.** The game still reads the steering wheel 36 times per second. If your PC holds the refresh rate,
+  the game's own frames feel better: use **Automatic** or leave it off.
 
 ## Settings in the headset overlay
 

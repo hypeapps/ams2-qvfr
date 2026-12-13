@@ -46,8 +46,8 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
   shared textures and the model's parameters) follows its direct engine, and `nvngx.dll_qvfr_nr.dll` is a port of its
   forwarder. MIT License, notice below. NVIDIA's DLSS5 model (`nvngx_dlssnr.dll`) is not part of the package.
 - **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend (`src/proxy/fsr.*`) and its D3D12
-  bridge (`src/proxy/d3d12_bridge.*`) are ported from it. So are the pacing of 2x frame generation, its Automatic and the
-  warp that draws the generated frames (`src/proxy/framegen.*`, `framegen_pacer.h`, `framegen_auto.h`, `framegen_warp.*`,
+  bridge (`src/proxy/d3d12_bridge.*`) are ported from it. So are Automatic of 2x frame generation and the
+  warp that draws the generated frames (`src/proxy/framegen.*`, `framegen_auto.h`, `framegen_warp.*`,
   `src/proxy/shaders/framegen_warp.hlsl`), with their tests in `src/proxy_smoke/framegen_smoke.cpp`. PolyForm Noncommercial
   License 1.0.0, the same license as the mod's (`LICENSE.md`).
   Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)

@@ -229,7 +229,7 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Generated frames</div>
+                            <div class="name">Generated frames <span class="tag" data-if="rs_framegen">Game restart needed</span></div>
                             <div class="desc">A picture of the mod's own between two frames of the game, so 36 become 72. Experimental: for PCs that cannot hold the refresh rate. Fences and cables can break up</div>
                         </div>
                         <div class="control">

@@ -712,7 +712,8 @@ void BindModel(Rml::Context* ctx) {
     // --- Rendering: NVIDIA Multi-View Rendering ([mvr], docs/mvr.md).
     toggle("mvr", [] { return g.s.mvr; }, [](bool on) { Set("mvr", "mode", on ? "mvr" : "off"); });
     rs("rs_mvr", [](const Settings& a, const Settings& b) { return a.mvr != b.mvr; });
-    // --- Frame generation ([framegen]), all live.
+    // --- Frame generation ([framegen]): live, but it starts with the game.
+    rs("rs_framegen", [](const Settings& a, const Settings& b) { return a.framegen == "off" && b.framegen != "off"; });
     c.BindFunc("framegen", [](Rml::Variant& v) { v = Rml::String(g.s.framegen); }, [](const Rml::Variant& v) {
         const Rml::String m = v.Get<Rml::String>();
         if (m != g.s.framegen) Set("framegen", "mode", m);

@@ -254,6 +254,7 @@ const std::vector<KeyRef>& RestartKeys() {
         {"quad", "horizontal_fixed_section", "focus width without eye tracking"},
         {"quad", "vertical_fixed_section", "focus height without eye tracking"},
         {"mvr", "mode", "NVIDIA Multi-View Rendering on/off"},
+        {"framegen", "mode", "frame generation"},
         {"dlaa", "mode", "DLSS or FSR"},
         {"dlaa", "render_scale", "DLSS or FSR mode"},
         {"dlaa", "outer_render_scale", "DLSS or FSR mode of the periphery"},
@@ -269,10 +270,13 @@ bool LiveDlssModes(const Settings& start) { return start.dlss && (start.quad || 
 
 std::vector<std::string> ChangedRestartKeys(const IniFile& before, const IniFile& now) {
     std::vector<std::string> out;
+    // Frame generation starts with the game; the rest of its settings, also off, are live.
+    const bool framegenWaits = Read(before).framegen == "off" && Read(now).framegen != "off";
     // With the DLSS modes live, only turning DLSS off waits for a restart.
     const bool liveModes = LiveDlssModes(Read(before));
     const bool dlssOn = Read(now).dlss;
     for (const KeyRef& k : RestartKeys()) {
+        if (!strcmp(k.section, "framegen") && !framegenWaits) continue;
         if (liveModes && !strcmp(k.section, "dlaa") && (strcmp(k.key, "mode") || dlssOn)) continue;
         std::string a, b;
         before.Get(k.section, k.key, a);
