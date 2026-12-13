@@ -13,6 +13,7 @@
 #include "dlaa.h"
 #include "sr.h"
 #include "experiment.h"
+#include "far_plane.h"
 #include "frame.h"
 #include "framegen_source.h"
 #include "gpu.h"
@@ -234,6 +235,7 @@ public:
         // (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).
         dlaa::OnFrameStart();
         fgsource::OnFrameStart();
+        farplane::OnFrameStart(gpu::Context(), gpu::Generation());
         quad::OnFrameStart();
         sr::OnFrameStart(dlaa::SrWanted());
         double t0 = NowMs();

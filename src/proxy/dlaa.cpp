@@ -15,6 +15,7 @@
 #include "clones.h"
 #include "common.h"
 #include "diag.h"
+#include "far_plane.h"
 #include "framegen_source.h"
 #include "fsr.h"
 #include "gpu.h"
@@ -363,10 +364,16 @@ struct StencilView {
 std::vector<StencilView> g_stencilViews;
 uint64_t g_maskEvals = 0;
 
-// FSR's depth conversion (shaders/dlaa.hlsl CSFsrDepth) and its constant (depthK); FSR evaluations, failures logged.
+// FSR's depth conversion (shaders/dlaa.hlsl CSFsrDepth) and its constants; FSR evaluations, failures logged.
 ID3D11ComputeShader* g_fsrDepthCs = nullptr;
 ID3D11Buffer* g_fsrDepthCb = nullptr;
-float g_fsrDepthK = -1;
+struct FsrDepthParams {
+    float nearM, farM;
+    uint32_t gameFar;
+    float pad;
+};
+static_assert(sizeof(FsrDepthParams) == 16, "FsrDepthParams in shaders/dlaa.hlsl");
+FsrDepthParams g_fsrDepthNow{};  // in g_fsrDepthCb; nearM 0: nothing yet
 uint64_t g_fsrEvals = 0;
 int g_fsrFailLogs = 0;
 
@@ -416,7 +423,7 @@ void DropNgxLocked() {
     if (g_fsrReady) fsr::Shutdown(g_ctx1);
     SafeRelease(g_fsrDepthCs);
     SafeRelease(g_fsrDepthCb);
-    g_fsrDepthK = -1;
+    g_fsrDepthNow = {};
     g_featCount = 0;
     for (Scratch& s : g_scratch) {
         SafeRelease(s.srv);
@@ -591,7 +598,7 @@ bool EnsureFsrDepthShader() {
         SafeRelease(g_fsrDepthCb);
         return false;
     }
-    g_fsrDepthK = -1;
+    g_fsrDepthNow = {};
     return true;
 }
 
@@ -1505,14 +1512,20 @@ bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* c
     c->CopySubresourceRegion(t.colour, 0, 0, 0, 0, colour, 0, &box);
     c->CopySubresourceRegion(t.vectors, 0, 0, 0, 0, mv, 0, &box);
     const Config& cfg = Cfg();
-    const float k = cfg.dlaaFsrNear / cfg.dlaaFsrFar;
-    if (k != g_fsrDepthK) {
-        const float v[4] = {k, 0, 0, 0};
-        c->UpdateSubresource(g_fsrDepthCb, 0, nullptr, v, 0, 0);
-        g_fsrDepthK = k;
+    ID3D11Buffer* const gameFar = cfg.dlaaFsrFar > 0 ? nullptr : farplane::Buffer();
+    const FsrDepthParams p{cfg.dlaaFsrNear, cfg.dlaaFsrFar > 0 ? cfg.dlaaFsrFar : farplane::kTrackFar, gameFar != nullptr, 0};
+    if (memcmp(&p, &g_fsrDepthNow, sizeof(p)) != 0) {
+        c->UpdateSubresource(g_fsrDepthCb, 0, nullptr, &p, 0, 0);
+        g_fsrDepthNow = p;
+        if (gameFar)
+            Log("DLAA: FSR's depth in metres by the game's far plane");
+        else
+            Log("DLAA: FSR's depth in metres by a far plane of %.0f m (%s)", p.farM,
+                cfg.dlaaFsrFar > 0 ? "[dlaa] fsr_far" : "the game's was not found yet");
     }
     c->CSSetShader(g_fsrDepthCs, nullptr, 0);
-    c->CSSetConstantBuffers(3, 1, &g_fsrDepthCb);
+    ID3D11Buffer* const cbs[2] = {g_fsrDepthCb, gameFar};
+    c->CSSetConstantBuffers(3, 2, cbs);
     c->CSSetShaderResources(5, 1, &depthSrv);
     c->CSSetUnorderedAccessViews(2, 1, &f.fsrDepthUav, nullptr);
     c->Dispatch((iw + 7) / 8, (ih + 7) / 8, 1);
@@ -1531,7 +1544,7 @@ bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* c
     e.mvScaleY = -(float)ih;
     e.reset = reset;
     e.cameraNear = cfg.dlaaFsrNear;
-    e.cameraFar = cfg.dlaaFsrFar;
+    e.cameraFar = p.farM;  // not used: the depth has an infinite far plane
     float fov = 0;
     e.fovY = view >= 1 && quad::ViewFovY(view - 1, fov) ? fov : 1.55f;
     LARGE_INTEGER now{}, freq{};
@@ -2154,6 +2167,7 @@ void After(ID3D11DeviceContext* c) {
 
 void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT start, INT base) {
     hookprof::Scope prof(hookprof::KDraw);
+    if (n <= 6 && farplane::Wanted() && c == gpu::Context()) farplane::OnDraw(c);
     if (Replace(c, n)) return;
     {
         hookprof::Orig o;
@@ -2466,6 +2480,9 @@ void OnFrameStart() {
         }
 #ifdef QVFR_HAVE_DLSS
         CollectFsr();
+        // Also when FSR takes over in this frame: its first evaluation comes after the pass with the far plane.
+        farplane::Request(farplane::kFsr,
+                          Wanted() && (g_fsr || g_upscalerReq.load() == 1 || (!g_dev && c.dlaaUpscaler == 1)));
 #endif
         UpdateJitterNow();
         // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
@@ -2672,6 +2689,7 @@ void Shutdown() {
     ProtectShutdown("pending textures", [&] { ReleasePending(); });
     ProtectShutdown("NR", [&] { nr::Shutdown(); });  // the bridge's D3D12 work on the device ends first
     ProtectShutdown("DLSS", [&] { DropNgxLocked(); });
+    farplane::Request(farplane::kFsr, false);
     g_ngxLogLines = 0;
     g_ngxPresetLines = 0;
 #endif

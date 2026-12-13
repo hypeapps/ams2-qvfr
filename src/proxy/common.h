@@ -339,9 +339,10 @@ struct Config {
     int dlaaFsrVersion = 0;           // [dlaa] fsr_version (a change needs a restart): 0 the newest the runtime offers, 3 the newest FSR 3.x
     float dlaaFsrSharpness = 0.0f;    // [dlaa] fsr_sharpness (live): FSR's own sharpening, 0 = off .. 1
     // FSR's depth: the game's linear depth (view z / far) as reversed depth with an infinite far plane,
-    // near / (linear * far); FSR then reads view z in metres. fsr_near and fsr_far in metres (live).
+    // near / (linear * far); FSR then reads view z in metres. In metres (live); fsr_far 0: the game's far plane of the
+    // same frame (far_plane.h).
     float dlaaFsrNear = 0.015f;
-    float dlaaFsrFar = 50000.0f;
+    float dlaaFsrFar = 0.0f;
     int dlaaPreset = 0;               // DLSS render preset hint for DLAA: 0 = DLSS default, 10 = J, 11 = K, ...
     int dlaaOuterPreset = 6;          // quad views: outer_preset (F when absent) and focus_preset (preset when absent), live
     int dlaaFocusPreset = 0;

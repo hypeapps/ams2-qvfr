@@ -223,6 +223,7 @@ add_library(qvfr_proxy SHARED
   mvr_motion.cpp
   framegen_inputs.cpp
   framegen_source.cpp
+  far_plane.cpp
   framegen_check.cpp
   taa_views.cpp
   windscreen.cpp

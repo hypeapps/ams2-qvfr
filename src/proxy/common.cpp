@@ -566,7 +566,8 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaFsrVersion = IniInt(ini, L"dlaa", L"fsr_version", c.dlaaFsrVersion) == 3 ? 3 : 0;
     c.dlaaFsrSharpness = std::clamp(IniFloat(ini, L"dlaa", L"fsr_sharpness", c.dlaaFsrSharpness), 0.0f, 1.0f);
     c.dlaaFsrNear = std::clamp(IniFloat(ini, L"dlaa", L"fsr_near", c.dlaaFsrNear), 1e-4f, 10.0f);
-    c.dlaaFsrFar = std::clamp(IniFloat(ini, L"dlaa", L"fsr_far", c.dlaaFsrFar), 100.0f, 1e7f);
+    c.dlaaFsrFar = IniFloat(ini, L"dlaa", L"fsr_far", c.dlaaFsrFar);
+    c.dlaaFsrFar = c.dlaaFsrFar > 0 ? std::clamp(c.dlaaFsrFar, 100.0f, 1e7f) : 0.0f;
     if (c.dlaa)
         Log("Settings: [dlaa] upscaler=%s fsr_version=%d fsr_sharpness=%.2f fsr_near=%g fsr_far=%g", c.dlaaUpscaler ? "fsr" : "dlss",
             c.dlaaFsrVersion, c.dlaaFsrSharpness, c.dlaaFsrNear, c.dlaaFsrFar);

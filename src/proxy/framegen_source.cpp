@@ -1,7 +1,6 @@
 #include "framegen_source.h"
 
 #include <DirectXPackedVector.h>
-#include <d3d11_1.h>
 #include <windows.h>
 #include <wrl/client.h>
 
@@ -20,6 +19,7 @@
 #include "clones.h"
 #include "common.h"
 #include "dlaa.h"
+#include "far_plane.h"
 #include "framegen_camera.h"
 #include "framegen_check.h"
 #include "framegen_inputs.h"
@@ -37,9 +37,7 @@ using Microsoft::WRL::ComPtr;
 constexpr int kViews = fginputs::kViews;
 constexpr const char* kViewName[kViews] = {"outer L", "outer R", "focus L", "focus R"};
 constexpr float kNearM = 0.015f;        // the depth's scale: the near plane the game asks OpenVR for
-constexpr int kFarSlots = 3;            // copies of the constants on their way
-constexpr uint64_t kFarEvery = 60;      // frames between two reads of the far plane for the log
-constexpr int kFarTries = 600;          // TAA frames without it before [dlaa] fsr_far stands in
+constexpr int kFarTries = 600;          // TAA frames without the far plane before a guess stands in
 constexpr int kNoVectorFrames = 3000;   // quad frames without a TAA resolve before the log says why
 constexpr size_t kCamView = 0x90;       // camera: view matrix, row vectors
 // The check's two frames come this many frames after the shot, whose read-back holds the game up.
@@ -67,74 +65,8 @@ void Protect(const char* where, F&& f) {
     }
 }
 
-// ---------------------------------------------------------------- far plane
-
-struct FarSlot {
-    ComPtr<ID3D11Buffer> buf;
-    bool waiting = false;
-};
-FarSlot g_farSlot[kFarSlots];
-ComPtr<ID3D11Buffer> g_farPlain, g_farCb;  // this frame's camera constants: the copy, the constant buffer made from it
-bool g_farReady = false;                   // g_farCb holds the game's
-float g_far = 0;       // metres as last read by the CPU (log), 0 not yet
-bool g_farGuess = false;
-int g_farMissing = 0;
-uint64_t g_frames = 0, g_farFrame = 0;
-
-void TakeFar(ID3D11DeviceContext* c) {
-    for (FarSlot& s : g_farSlot) {
-        if (!s.waiting) continue;
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if (c->Map(s.buf.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) continue;
-        float v[4];
-        memcpy(v, m.pData, sizeof(v));
-        c->Unmap(s.buf.Get(), 0);
-        s.waiting = false;
-        if (!std::isfinite(v[1]) || v[1] < 100 || v[1] > 1e7f) continue;
-        if (v[1] != g_far || g_farGuess)
-            Log("Frame generation inputs: the game's far plane is %.1f m (camera constants %g %g %g %g)", v[1], v[0], v[1],
-                v[2], v[3]);
-        g_far = v[1];
-        g_farGuess = false;
-    }
-}
-
-// The camera velocity pass is bound: its pixel shader's first constants go into g_farCb, and at times to the CPU.
-void CopyFar(ID3D11DeviceContext* c) {
-    ComPtr<ID3D11DeviceContext1> c1;
-    if (FAILED(c->QueryInterface(IID_PPV_ARGS(&c1)))) return;
-    ComPtr<ID3D11Buffer> cb;
-    UINT first = 0, num = 0;
-    c1->PSGetConstantBuffers1(0, 1, &cb, &first, &num);
-    if (!cb) return;
-    D3D11_BUFFER_DESC bd{};
-    cb->GetDesc(&bd);
-    const UINT start = first * 16;
-    if (start + 16 > bd.ByteWidth) return;
-    ComPtr<ID3D11Device> dev;
-    c->GetDevice(&dev);
-    D3D11_BUFFER_DESC sd{};
-    sd.ByteWidth = 16;
-    if (!g_farPlain && FAILED(dev->CreateBuffer(&sd, nullptr, &g_farPlain))) return;
-    sd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    if (!g_farCb && FAILED(dev->CreateBuffer(&sd, nullptr, &g_farCb))) return;
-    const D3D11_BOX box{start, 0, 0, start + 16, 1, 1};
-    c->CopySubresourceRegion(g_farPlain.Get(), 0, 0, 0, 0, cb.Get(), 0, &box);
-    c->CopyResource(g_farCb.Get(), g_farPlain.Get());
-    g_farReady = true;
-    if (g_far > 0 && !g_farGuess && g_frames - g_farFrame < kFarEvery) return;
-    FarSlot* free = nullptr;
-    for (FarSlot& s : g_farSlot)
-        if (!s.waiting) free = &s;
-    if (!free) return;
-    sd.BindFlags = 0;
-    sd.Usage = D3D11_USAGE_STAGING;
-    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (!free->buf && FAILED(dev->CreateBuffer(&sd, nullptr, &free->buf))) return;
-    c->CopyResource(free->buf.Get(), g_farPlain.Get());
-    free->waiting = true;
-    g_farFrame = g_frames;
-}
+float g_farGuess = 0;  // metres in place of the game's far plane (far_plane.h), 0 not needed
+int g_farMissing = 0;         // TAA frames without either
 
 // ---------------------------------------------------------------- camera jumps
 
@@ -380,11 +312,12 @@ void AfterMake(ID3D11DeviceContext* c, int view, ID3D11Resource* colour, UINT sl
 void MakeView(ID3D11DeviceContext* c, int view, ID3D11Texture2D* motion, UINT motionSlice, ID3D11Texture2D* depth,
               UINT depthSlice, ID3D11Resource* colour, UINT colourSlice, UINT w, UINT h) {
     g_madeNow |= 1u << view;
-    if (!g_farReady && !g_farGuess) {
+    ID3D11Buffer* const farBuffer = farplane::Buffer();
+    if (farBuffer) g_farGuess = 0;
+    if (!farBuffer && !g_farGuess) {
         if (view == 0 && ++g_farMissing >= kFarTries) {
-            g_far = Cfg().dlaaFsrFar;
-            g_farGuess = true;
-            Log("Frame generation inputs: the game's far plane was not found; [dlaa] fsr_far %.0f m instead", g_far);
+            g_farGuess = Cfg().dlaaFsrFar > 0 ? Cfg().dlaaFsrFar : farplane::kTrackFar;
+            Log("Frame generation inputs: the game's far plane was not found; %.0f m instead", g_farGuess);
         }
         return;
     }
@@ -396,8 +329,8 @@ void MakeView(ID3D11DeviceContext* c, int view, ID3D11Texture2D* motion, UINT mo
     s.width = w;
     s.height = h;
     s.nearM = kNearM;
-    s.farBuffer = g_farReady ? g_farCb.Get() : nullptr;
-    s.farM = g_far;
+    s.farBuffer = farBuffer;
+    s.farM = g_farGuess;
     float o[2] = {};
     if (dlaa::FrameJitter(o)) {  // the engine's projection offset moves the image by half of it (jitter_seq.h)
         s.jitter[0] = o[0] * 0.5f;
@@ -438,23 +371,18 @@ DXGI_FORMAT FormatOf(ID3D11ShaderResourceView* v) {
 void OnDraw(ID3D11DeviceContext* c, UINT count) {
     const int view = g_group.load(std::memory_order_relaxed);
     if (count > 6 || view < 0 || c != gpu::Context()) return;
+    if (dlaa::DlssNow()) return;  // the views come from OnDlaaView
     Protect("draw", [&] {
         ComPtr<ID3D11RenderTargetView> rtv;
         c->OMGetRenderTargets(1, &rtv, nullptr);
         if (!rtv) return;
         D3D11_RENDER_TARGET_VIEW_DESC rd{};
         rtv->GetDesc(&rd);
-        const bool velocity = rd.Format == DXGI_FORMAT_R16G16_FLOAT;
-        const bool resolve = rd.Format == DXGI_FORMAT_R11G11B10_FLOAT && !dlaa::DlssNow();
-        if (!velocity && !resolve) return;
+        if (rd.Format != DXGI_FORMAT_R11G11B10_FLOAT) return;
         ComPtr<ID3D11ShaderResourceView> srv[6];
         ID3D11ShaderResourceView* raw[6] = {};
         c->PSGetShaderResources(0, 6, raw);
         for (int i = 0; i < 6; ++i) srv[i].Attach(raw[i]);
-        if (velocity) {
-            if (view == 0 && FormatOf(raw[0]) == DXGI_FORMAT_R32_FLOAT && !raw[1]) CopyFar(c);
-            return;
-        }
         // The game's TAA resolve (dlaa.cpp IsTaaResolve).
         if (!raw[0] || !raw[1] || FormatOf(raw[2]) != DXGI_FORMAT_R11G11B10_FLOAT ||
             FormatOf(raw[3]) != DXGI_FORMAT_R16G16_FLOAT || FormatOf(raw[5]) != DXGI_FORMAT_R8_UNORM)
@@ -486,10 +414,6 @@ void CheckVectors() {
 }
 
 void DropResources() {
-    for (FarSlot& s : g_farSlot) s = FarSlot{};
-    g_farPlain.Reset();
-    g_farCb.Reset();
-    g_farReady = false;
     g_checkView.reset();
     g_check = Check::Idle;
 }
@@ -501,6 +425,7 @@ void OnFrameStart() {
         if (g_was) {
             g_was = false;
             sunfx::SetDrawWatch(nullptr);
+            farplane::Request(farplane::kFramegen, false);
         }
         return;
     }
@@ -511,9 +436,9 @@ void OnFrameStart() {
             g_was = on;
             fginputs::SetLog([](const char* line) { Log("%s", line); });
             sunfx::SetDrawWatch(on ? &OnDraw : nullptr);
+            farplane::Request(farplane::kFramegen, on);
             Log("Frame generation inputs: %s", on ? "on" : "off (textures released)");
-            g_far = 0;
-            g_farGuess = false;
+            g_farGuess = 0;
             g_farMissing = g_withoutVectors = 0;
             g_reasonLogged = g_quadLogged = false;
             std::fill(std::begin(g_viewLogged), std::end(g_viewLogged), false);
@@ -530,13 +455,11 @@ void OnFrameStart() {
             DropResources();
             fginputs::Release();
         }
-        ++g_frames;
         g_shotBase = -1;
         g_groups = g_madeNow = 0;
         fginputs::BeginFrame();
         if (ID3D11DeviceContext* c = gpu::Context()) {
             clones::RawScope ours;
-            TakeFar(c);
             StepCheck(c);
         }
     });
@@ -641,13 +564,15 @@ void LogStats(bool totals) {
     Log("Frame generation inputs%s: %llu frames; %s; failed %llu; camera seen in %llu; far %.0f m%s; textures "
         "%.1f MB",
         totals ? " (session total)" : "", (unsigned long long)(s.frames - z.frames), views.c_str(),
-        (unsigned long long)(s.failed - z.failed), (unsigned long long)(g_camFrames - (totals ? 0 : lastCam)), g_far, g_farGuess ? " (a guess)" : "", s.bytes / 1048576.0);
+        (unsigned long long)(s.failed - z.failed), (unsigned long long)(g_camFrames - (totals ? 0 : lastCam)),
+        g_farGuess ? g_farGuess : farplane::Metres(), g_farGuess ? " (a guess)" : "", s.bytes / 1048576.0);
     last = s;
     lastCam = g_camFrames;
 }
 
 void Shutdown() {
     sunfx::SetDrawWatch(nullptr);
+    farplane::Request(farplane::kFramegen, false);
     fginputs::Request(fginputs::kDebugSetting, false);
     fginputs::Release();
     DropResources();

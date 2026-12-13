@@ -5,9 +5,7 @@
 // mvr_motion.h); with the game's own TAA from what its resolve draw has bound. With MSAA the game draws no vectors: the
 // module then has nothing, and the log says so once.
 //
-// The far plane: the game's depth at the TAA is distance / far, and its camera velocity pass holds that far in its first
-// constants (cameraParams.y). It differs between the game's cameras (the track, the garage), so each frame's is copied
-// on the GPU into the buffer the module reads; the CPU reads it now and then for the log, without waiting.
+// The far plane behind the depth comes from far_plane.h.
 //
 // Off (nobody asks): one flag per call here, and the D3D11 draw hook does not come here at all.
 // [debug] framegen_inputs=1 asks for the inputs without a user, for tests: the shot key then also saves them as images

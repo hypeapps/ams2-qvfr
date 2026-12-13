@@ -115,10 +115,15 @@ void CSDisplays(uint3 id : SV_DispatchThreadID) {
 }
 
 // FSR's depth (fsr.h): the game's linear depth (view z / far, 0 at the camera to 1 at the far plane) as reversed depth
-// with an infinite far plane, near / view z = depthK / linear with depthK = near / far.
+// with an infinite far plane, near / view z in metres.
 cbuffer FsrDepthParams : register(b3) {
-    float depthK;
-    float3 pad3;
+    float fsrNear;   // metres at which the depth is 1
+    float fsrFar;    // metres at a linear depth of 1 when the game's far plane is not to be used
+    uint gameFar;    // 1: the game's, cameraParams.y
+    float pad3;
+};
+cbuffer FsrCamera : register(b4) {
+    float4 cameraParams;  // far_plane.h: near, far
 };
 Texture2D<float> linearDepth : register(t5);
 RWTexture2D<float> fsrDepth : register(u2);
@@ -128,5 +133,6 @@ void CSFsrDepth(uint3 id : SV_DispatchThreadID) {
     uint w, h;
     fsrDepth.GetDimensions(w, h);
     if (id.x >= w || id.y >= h) return;
-    fsrDepth[id.xy] = saturate(depthK / max(linearDepth.Load(int3(id.xy, 0)), 1e-12));
+    const float farM = gameFar && cameraParams.y >= 100 ? cameraParams.y : fsrFar;  // 100: far_plane.h kMinFar
+    fsrDepth[id.xy] = saturate(fsrNear / max(linearDepth.Load(int3(id.xy, 0)) * farM, 1e-9));
 }
