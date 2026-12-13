@@ -50,6 +50,8 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
+//   --instancing nvidia|amd           with --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the first card
+//                                     of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
 //   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
@@ -120,6 +122,8 @@
 #include "compose.h"
 
 int RunSunFx();  // sun_fx_smoke.cpp
+bool g_smokeInstancing = false;  // smoke_device.h
+UINT g_smokeVendor = 0;
 int RunMvrVs();  // mvr_vs_smoke.cpp
 int RunMvrPs();  // mvr_ps_smoke.cpp
 int RunPsPatchDir(const char* dir);  // mvr_ps_smoke.cpp (B20 K4)
@@ -2996,6 +3000,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mvr-ps")) mvrPsTest = true;
         else if (!strcmp(argv[i], "--mvr-pass")) mvrPassTest = true;
         else if (!strcmp(argv[i], "--mvr-forward")) mvrForwardTest = true;
+        else if (!strcmp(argv[i], "--instancing") && hasValue(i)) {
+            g_smokeInstancing = true;
+            g_smokeVendor = !strcmp(argv[++i], "amd") ? 0x1002 : 0x10DE;
+        }
         else if (!strcmp(argv[i], "--hook-profile")) hookProfile = true;
         else if (!strcmp(argv[i], "--sequence") && hasValue(i)) sequence = argv[++i];
         else if (!strcmp(argv[i], "--xr-layer")) xrLayerTest = true;
@@ -3045,6 +3053,13 @@ int main(int argc, char** argv) {
     if (clonesTest) return profiled(RunClones);
     if (dlssModesTest) return RunDlssModes(home);
     if (sunFxTest) return profiled(RunSunFx);
+    if (g_smokeInstancing) {  // the default mode takes instancing by itself on a card that is not NVIDIA's
+        if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
+            fputs(g_smokeVendor == 0x10DE ? "[mvr]\nmode=instancing\n" : "[mvr]\nmode=mvr\n", f);
+            fclose(f);
+        }
+        qvfr::LoadConfig();
+    }
     if (mvrVsTest) return profiled(RunMvrVs);
     if (mvrPsTest) return profiled(RunMvrPs);
     if (mvrPassTest) return profiled(RunMvrPass);

@@ -15,6 +15,7 @@
 //
 // B9b: --ps-patch and --ps-dir check the pixel shader patch (src/dxbc/mvr_ps_patch.h, ps_patch_test.cpp).
 // --ms-dims and --ms-dims-dir check the clamp of a multisampled texture's size (PatchPsMsDims).
+// --instancing checks the patches for cards without MVR on every NVIDIA and AMD card (instancing_test.cpp).
 
 #include <windows.h>
 #include <timeapi.h>
@@ -41,8 +42,11 @@
 
 using Microsoft::WRL::ComPtr;
 
-int RunPsPatchTests(bool debug);                                                     // ps_patch_test.cpp
-int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose);  // ps_patch_test.cpp
+int RunInstancingTests(bool debug);                            // instancing_test.cpp
+int RunInstancingPerf();                                       // instancing_test.cpp
+int RunInstancingPatchDir(const std::string& dir, bool verbose);  // instancing_test.cpp
+int RunPsPatchTests(bool debug, unsigned vendor = 0);                     // ps_patch_test.cpp
+int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose, unsigned vendor = 0);  // ps_patch_test.cpp
 int RunMsDimsTests(bool debug);                                                      // ps_patch_test.cpp
 int RunMsDimsDir(const std::string& dir, const std::string& outDir);                 // ps_patch_test.cpp
 
@@ -1600,6 +1604,8 @@ int main(int argc, char** argv) {
             "              [--frames N] [--width N] [--height N]\n"
             "qvfr_mvr_test --patch-dir DIR [--patch-slot N] [--patch-clip] [--patch-out DIR] [--verbose]\n"
             "qvfr_mvr_test --views [--debug]   (B5: array views of the game's kind, per-view clipping)\n"
+            "qvfr_mvr_test --instancing [--debug] [--skip-perf]   (the patches for cards without MVR, NVIDIA and AMD)\n"
+            "qvfr_mvr_test --instancing --patch-dir DIR | --ps-dir DIR\n"
             "qvfr_mvr_test --ps-patch [--debug]   (B9b: the pixel shader patch with MVR)\n"
             "qvfr_mvr_test --ps-dir DIR [--ps-out DIR] [--verbose]   (B9b: the patch over ps_*.dxbc of a capture)\n");
         return 0;
@@ -1607,6 +1613,15 @@ int main(int argc, char** argv) {
     const bool debug = HasArg(argc, argv, "--debug");
     g_verbose = HasArg(argc, argv, "--verbose");
     timeBeginPeriod(1);
+    if (HasArg(argc, argv, "--instancing")) {
+        constexpr unsigned kNvidia = 0x10DE, kAmd = 0x1002;
+        const std::string vsDir = ArgStr(argc, argv, "--patch-dir"), instPsDir = ArgStr(argc, argv, "--ps-dir");
+        if (!vsDir.empty()) return RunInstancingPatchDir(vsDir, g_verbose);
+        if (!instPsDir.empty())
+            return RunPsPatchDir(instPsDir, {}, g_verbose, kNvidia) | RunPsPatchDir(instPsDir, {}, g_verbose, kAmd);
+        const int failed = RunInstancingTests(debug) | RunPsPatchTests(debug, kNvidia) | RunPsPatchTests(debug, kAmd);
+        return failed | (HasArg(argc, argv, "--skip-perf") ? 0 : RunInstancingPerf());
+    }
 
     NvAPI_Status st = NvAPI_Initialize();
     if (st != NVAPI_OK) {

@@ -23,6 +23,9 @@ constexpr const char* kGameTaaOn = "on";
 constexpr const char* kGameTaaOff = "off: no TAA resolve on the track";
 // The DLSS5 line when the driver's NGX core is too old for the model (the settings GUI shows a driver note).
 constexpr const char* kNrDriverOld = "off: needs a newer NVIDIA driver";
+// The Multi-View Rendering line: how the focus views are drawn in outer's passes (the settings GUI's warning reads it).
+constexpr const char* kMvrKey = "Multi-View Rendering";
+constexpr const char* kMvrUnsupported = "off: not supported by this graphics card";
 
 // Once at startup, after the backend is loaded: exe and its build (quad mode), game graphics settings (TAA), then the
 // first message box with the serious findings so far.

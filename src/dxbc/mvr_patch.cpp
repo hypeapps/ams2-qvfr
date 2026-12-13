@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <initializer_list>
 
 #include "dxbc.h"
 
@@ -10,14 +11,17 @@ namespace {
 
 // Shader model 4/5 token format (d3d11TokenizedProgramFormat.hpp).
 enum : uint32_t {
+    kOpAnd = 0x01,
     kOpDp4 = 0x11,
     kOpCustomData = 0x35,
     kOpMov = 0x36,
     kOpMovc = 0x37,
     kOpIeq = 0x20,
+    kOpUshr = 0x55,
     kOpRet = 0x3E,
     kOpRetc = 0x3F,
     kOpDclConstantBuffer = 0x59,
+    kOpDclInputSgv = 0x60,
     kOpDclOutput = 0x65,
     kOpDclOutputSgv = 0x66,
     kOpDclOutputSiv = 0x67,
@@ -25,10 +29,15 @@ enum : uint32_t {
     kOpDclGlobalFlags = 0x6A,
     kOpInterfaceCall = 0x78,  // D3D11_SB_OPCODE_INTERFACE_CALL (0x89 is firstbit_shi)
 };
-enum : uint32_t { kOperandTemp = 0, kOperandOutput = 2, kOperandImm32 = 4, kOperandImm64 = 5 };
+enum : uint32_t { kOperandTemp = 0, kOperandInput = 1, kOperandOutput = 2, kOperandImm32 = 4, kOperandImm64 = 5 };
 constexpr uint32_t kVertexShader = 1;
 constexpr uint32_t kNameUndefined = 0, kNamePosition = 1, kNameClipDistance = 2, kNameCullDistance = 3;
-constexpr uint32_t kTypeFloat32 = 3;
+constexpr uint32_t kNameRenderTargetArrayIndex = 4, kNameViewportArrayIndex = 5, kNameInstanceId = 8;  // D3D_NAME
+// MvrApi::Instanced: the output registers of the slice and the viewport, below kViewReg.
+constexpr uint32_t kSliceReg = kViewReg - 2, kViewportReg = kViewReg - 1;
+// The SFI0 chunk's flag of a vertex shader that writes the slice or the viewport.
+constexpr uint32_t kFeatureSliceFromAnyShader = 0x2000;
+constexpr uint32_t kTypeUint32 = 1, kTypeFloat32 = 3;
 constexpr uint32_t kFloatOne = 0x3F800000;
 
 // Operand tokens used by the inserted code.
@@ -40,6 +49,12 @@ constexpr uint32_t kSrcImm1 = 0x00004001;        // l(a), followed by 1 value
 constexpr uint32_t kSrcCbX = 0x0020800A;         // cb#[#].x
 constexpr uint32_t kSrcTempXxxx = 0x00100006;    // r#.xxxx
 constexpr uint32_t kDstTempX = 0x00100012;       // r#.x
+constexpr uint32_t kDstTempXyzw = 0x001000F2;    // r#.xyzw
+constexpr uint32_t kDstInputX = 0x00101012;      // v#.x
+constexpr uint32_t kSrcInputX = 0x0010100A;      // v#.x
+constexpr uint32_t SrcCbSel(uint32_t c) { return 0x0020800A | (c << 4); }               // cb#[#].x / .y / .z / .w
+constexpr uint32_t SrcTempRep(uint32_t c) { return 0x00100006 | (0x55u * c << 4); }     // r#.xxxx / .yyyy / ...
+constexpr uint32_t SrcTempSel(uint32_t c) { return 0x0010000A | (c << 4); }             // r#.x / .y / .z / .w
 constexpr uint32_t DstOutputComp(uint32_t c) { return 0x00102002 | ((1u << c) << 4); }  // o#.x / .y / .z / .w
 constexpr uint32_t DstTempComp(uint32_t c) { return 0x00100002 | ((1u << c) << 4); }    // r#.x / .y / .z / .w
 
@@ -56,9 +71,12 @@ uint32_t InstrLength(const uint32_t* t, size_t avail) {
 
 struct Walker {
     uint32_t posReg = 0, tempReg = 0, rewritten = 0;
+    // Reads of input register instanceReg go to instanceTemp (instanceTemp 0: none; temp 0 is never the patch's).
+    uint32_t instanceReg = 0, instanceTemp = 0;
     bool error = false;
 
-    // Returns the operand length in tokens; rewrites writes to the position output to the temp register.
+    // Returns the operand length in tokens; rewrites writes to the position output and reads of the instance number to
+    // temp registers.
     size_t Operand(uint32_t* t, size_t avail) {
         if (avail == 0) return Fail();
         const uint32_t tok = t[0];
@@ -78,6 +96,15 @@ struct Walker {
                 t[0] = (tok & ~(0xFFu << 12)) | (kOperandTemp << 12);
                 t[n] = tempReg;
                 ++rewritten;
+            }
+            return n + 1;
+        }
+        if (type == kOperandInput && dim == 1 && instanceTemp) {
+            if (((tok >> 22) & 7) != 0) return Fail();  // relatively indexed input: not handled
+            if (n >= avail) return Fail();
+            if (t[n] == instanceReg) {
+                t[0] = (tok & ~(0xFFu << 12)) | (kOperandTemp << 12);
+                t[n] = instanceTemp;
             }
             return n + 1;
         }
@@ -117,6 +144,10 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
                    MvrVsPatchInfo* info, std::string* err) {
     if (opt.extraViews < 1 || opt.extraViews > 3) return SetErr(err, "extraViews must be 1..3"), false;
     if (opt.cbSlot > 13) return SetErr(err, "cbSlot must be 0..13"), false;
+    const bool instanced = opt.api == MvrApi::Instanced;
+    if (instanced && (opt.clip || opt.view0))
+        return SetErr(err, "Instanced takes no clip distances and no view 0 transform"), false;
+    if (instanced && opt.extraViews == 2) return SetErr(err, "Instanced takes 1 or 3 extra views"), false;
     std::vector<Chunk> chunks;
     if (!Parse(code, size, chunks, err)) return false;
     Chunk* shex = Find(chunks, FourCC('S', 'H', 'E', 'X'));
@@ -124,6 +155,8 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     Chunk* osgn = Find(chunks, FourCC('O', 'S', 'G', 'N'));
     if (!shex) return SetErr(err, "no SHEX/SHDR chunk"), false;
     if (!osgn) return SetErr(err, "no OSGN chunk (OSG1/OSG5 not supported)"), false;
+    Chunk* isgn = instanced ? Find(chunks, FourCC('I', 'S', 'G', 'N')) : nullptr;
+    if (instanced && !isgn) return SetErr(err, "no ISGN chunk (ISG1 not supported)"), false;
 
     // Output signature: find the position register and append the extra views after the last output register.
     std::vector<SigElement> sig;
@@ -140,16 +173,19 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
         if (e.name.rfind("NV_", 0) == 0) return SetErr(err, "shader already has NV outputs"), false;
         if (opt.clip && (e.systemValue == kNameClipDistance || e.systemValue == kNameCullDistance))
             return SetErr(err, "shader already has clip or cull distance outputs"), false;
+        if (instanced && (e.systemValue == kNameRenderTargetArrayIndex || e.systemValue == kNameViewportArrayIndex))
+            return SetErr(err, "shader already writes the render target array or viewport index"), false;
         maxReg = std::max(maxReg, e.reg);
     }
     if (!havePos) return SetErr(err, "no SV_Position output"), false;
     // New registers in the order the HLSL MVR shaders get them: view 0 outputs (clip distance) first, then per view.
     inf.firstNewOutputReg = maxReg + 1;
     inf.clipReg = opt.clip ? inf.firstNewOutputReg : 0;
-    inf.viewPositionReg = inf.firstNewOutputReg + (opt.clip ? 1 : 0);
+    inf.viewPositionReg = instanced ? 0 : inf.firstNewOutputReg + (opt.clip ? 1 : 0);
     inf.viewClipReg = opt.clip ? inf.viewPositionReg + opt.extraViews : 0;
     const uint32_t newRegs = opt.extraViews * (opt.clip ? 2 : 1) + (opt.clip ? 1 : 0);
-    if (inf.firstNewOutputReg + newRegs > 32) return SetErr(err, "no free output registers"), false;
+    if (instanced ? maxReg >= kSliceReg : inf.firstNewOutputReg + newRegs > 32)
+        return SetErr(err, "no free output registers"), false;
     auto addElement = [&](const std::string& name, uint32_t sv, uint32_t reg) {
         SigElement e;
         e.name = name;
@@ -161,7 +197,43 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
         sig.push_back(e);
     };
     if (opt.clip) addElement("SV_ClipDistance", kNameClipDistance, inf.clipReg);
-    for (uint32_t v = 1; v <= opt.extraViews; ++v)
+    std::vector<SigElement> inputs;
+    uint32_t instanceReg = 0;
+    bool ownInstance = false;  // the shader has SV_InstanceID already
+    if (instanced) {
+        auto addUint = [&](const char* name, uint32_t sv, uint32_t reg) {
+            addElement(name, sv, reg);
+            sig.back().componentType = kTypeUint32;
+            sig.back().mask = 0x1;
+            sig.back().rwMask = 0xE;
+        };
+        addUint("SV_RenderTargetArrayIndex", kNameRenderTargetArrayIndex, kSliceReg);
+        addUint("SV_ViewportArrayIndex", kNameViewportArrayIndex, kViewportReg);
+        addUint(kViewSemantic, kNameUndefined, kViewReg);
+        if (!ReadSignature(*isgn, inputs, err)) return false;
+        for (const auto& e : inputs) {
+            if (e.systemValue == kNameInstanceId) {
+                ownInstance = true;
+                instanceReg = e.reg;
+            } else if (!ownInstance) {
+                instanceReg = std::max(instanceReg, e.reg + 1);
+            }
+        }
+        for (const auto& e : inputs)
+            if (ownInstance && e.reg == instanceReg && e.systemValue != kNameInstanceId)
+                return SetErr(err, "SV_InstanceID shares its register"), false;
+        if (instanceReg >= 32) return SetErr(err, "no free input register"), false;
+        if (!ownInstance) {
+            SigElement e;
+            e.name = "SV_InstanceID";
+            e.systemValue = kNameInstanceId;
+            e.componentType = kTypeUint32;
+            e.reg = instanceReg;
+            e.mask = e.rwMask = 0x1;
+            inputs.push_back(e);
+        }
+    }
+    for (uint32_t v = 1; v <= opt.extraViews && !instanced; ++v)
         addElement(MvrPositionSemantic(v), kNameUndefined, inf.viewPositionReg + v - 1);
     if (opt.clip)
         for (uint32_t v = 1; v <= opt.extraViews; ++v)
@@ -173,10 +245,11 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     memcpy(in.data(), shex->data.data(), shex->data.size());
     if ((in[0] >> 16) != kVertexShader) return SetErr(err, "not a vertex shader"), false;
     if (in[1] != in.size()) return SetErr(err, "program length does not match the chunk"), false;
+    if (instanced && ((in[0] >> 4) & 0xF) < 5) return SetErr(err, "shader model below 5"), false;  // no register 31
 
     // Pass 1: declarations (insertion points, temp count, constant buffer slot in use).
-    size_t lastCb = 0, lastOutput = 0, globalFlagsEnd = 2, tempsAt = 0, firstInstr = 0;
-    bool haveTemps = false;
+    size_t lastCb = 0, firstOutput = 0, lastOutput = 0, globalFlagsEnd = 2, tempsAt = 0, firstInstr = 0;
+    bool haveTemps = false, instanceDeclared = false;
     for (size_t pc = 2; pc < in.size();) {
         const uint32_t op = Opcode(in[pc]);
         const uint32_t len = InstrLength(&in[pc], in.size() - pc);
@@ -190,7 +263,10 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             if (in[pc + 2] == opt.cbSlot) return SetErr(err, kSlotUsed), false;
             lastCb = pc + len;
         } else if (op == kOpDclOutput || op == kOpDclOutputSgv || op == kOpDclOutputSiv) {
+            if (!firstOutput) firstOutput = pc;
             lastOutput = pc + len;
+        } else if (op == kOpDclInputSgv && len >= 4 && in[pc + 3] == kNameInstanceId) {
+            instanceDeclared = true;
         } else if (op == kOpDclTemps) {
             haveTemps = true;
             tempsAt = pc;
@@ -203,16 +279,27 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     if (!firstInstr) return SetErr(err, "no instructions"), false;
     if (!lastOutput) return SetErr(err, "no output declarations"), false;
     if (!haveTemps) inf.tempReg = 0;
-    inf.scratchReg = opt.view0 ? inf.tempReg + 1 : 0;
-    const uint32_t newTemps = opt.view0 ? 3 : 1;
+    inf.scratchReg = opt.view0 || instanced ? inf.tempReg + 1 : 0;
+    const uint32_t newTemps = instanced ? (ownInstance ? 5 : 4) : opt.view0 ? 3 : 1;
     const size_t cbInsert = lastCb ? lastCb : globalFlagsEnd;
+    // The instance number the shader itself gets: i.y = the key; i.x = i.y ? v_instance.x / views : v_instance.x.
+    const uint32_t ownTemp = ownInstance ? inf.tempReg + 4 : 0;
+    const std::vector<uint32_t> prologue = {
+        kOpIeq | (8u << 24), DstTempComp(1), ownTemp, kSrcCbX, opt.cbSlot, opt.ViewKeyRow(), kSrcImm1, kMvrVsMagic,
+        kOpUshr | (7u << 24), kDstTempX, ownTemp, kSrcInputX, instanceReg, kSrcImm1, opt.extraViews > 1 ? 2u : 1u,
+        kOpMovc | (9u << 24), kDstTempX, ownTemp, SrcTempSel(1), ownTemp, SrcTempSel(0), ownTemp, kSrcInputX, instanceReg};
 
     const uint32_t rows = MvrVsPatchOptions::RowsPerView(opt.clip);
     const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, opt.cbSlot, opt.Rows()};
     std::vector<uint32_t> outDecls;
     if (opt.clip)  // dcl_output_siv o#.xyzw, clip_distance
         outDecls.insert(outDecls.end(), {kOpDclOutputSiv | (4u << 24), kDstOutputXyzw, inf.clipReg, kNameClipDistance});
-    for (uint32_t v = 0; v < opt.extraViews; ++v)
+    if (instanced)
+        outDecls.insert(outDecls.end(),
+                        {kOpDclOutputSiv | (4u << 24), DstOutputComp(0), kSliceReg, kNameRenderTargetArrayIndex,
+                         kOpDclOutputSiv | (4u << 24), DstOutputComp(0), kViewportReg, kNameViewportArrayIndex,
+                         kOpDclOutput | (3u << 24), DstOutputComp(0), kViewReg});
+    for (uint32_t v = 0; v < opt.extraViews && !instanced; ++v)
         outDecls.insert(outDecls.end(), {kOpDclOutput | (3u << 24), kDstOutputXyzw, inf.viewPositionReg + v});
     if (opt.clip)
         for (uint32_t v = 0; v < opt.extraViews; ++v)
@@ -223,7 +310,30 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             epilogue.insert(epilogue.end(), {kOpDp4 | (8u << 24), temp ? DstTempComp(c) : DstOutputComp(c), dstReg,
                                              kSrcCbXyzw, opt.cbSlot, firstRow + c, kSrcTempXyzw, inf.tempReg});
     };
-    if (opt.view0) {
+    if (instanced) {
+        // s: scratch, g: the view (.x), the key (.y), whether it is view v (.z) and the slice (.w), p: the view's position.
+        const uint32_t s = inf.scratchReg, g = s + 1, p = s + 2, key = opt.ViewKeyRow();
+        auto add = [&](std::initializer_list<uint32_t> t) { epilogue.insert(epilogue.end(), t); };
+        // ieq g.y, cb[K].x, l(magic); and g.x, v_instance.x, l(views - 1); and g.x, g.x, g.y; mov g.w, l(0); mov p, t
+        add({kOpIeq | (8u << 24), DstTempComp(1), g, kSrcCbX, opt.cbSlot, key, kSrcImm1, kMvrVsMagic});
+        add({kOpAnd | (7u << 24), kDstTempX, g, kSrcInputX, instanceReg, kSrcImm1, opt.extraViews});
+        add({kOpAnd | (7u << 24), kDstTempX, g, SrcTempSel(0), g, SrcTempSel(1), g});
+        add({kOpMov | (5u << 24), DstTempComp(3), g, kSrcImm1, 0});
+        add({kOpMov | (5u << 24), kDstTempXyzw, p, kSrcTempXyzw, inf.tempReg});
+        for (uint32_t v = 0; v < opt.extraViews; ++v) {
+            const uint32_t gate = opt.extraViews > 1 ? 2 : 0;
+            if (gate) add({kOpIeq | (7u << 24), DstTempComp(2), g, SrcTempSel(0), g, kSrcImm1, v + 1});
+            // movc g.w, g.gate, cb[K].yzw[v], g.w; dp4 s.c, cb[M_v + c], t; movc p, g.gate, s, p
+            add({kOpMovc | (10u << 24), DstTempComp(3), g, SrcTempSel(gate), g, SrcCbSel(v + 1), opt.cbSlot, key,
+                 SrcTempSel(3), g});
+            dp4Rows(s, rows * v, true);
+            add({kOpMovc | (9u << 24), kDstTempXyzw, p, SrcTempRep(gate), g, kSrcTempXyzw, s, kSrcTempXyzw, p});
+        }
+        add({kOpMov | (5u << 24), kDstOutputXyzw, inf.positionReg, kSrcTempXyzw, p});
+        add({kOpMov | (5u << 24), DstOutputComp(0), kSliceReg, SrcTempSel(3), g});
+        add({kOpMov | (5u << 24), DstOutputComp(0), kViewportReg, SrcTempSel(0), g});
+        add({kOpMov | (5u << 24), DstOutputComp(0), kViewReg, SrcTempSel(0), g});
+    } else if (opt.view0) {
         // ieq g.x, cb[K].x, l(magic); dp4 s.c, cb[M_0 + c], t; movc o_pos.xyzw, g.xxxx, s.xyzw, t.xyzw
         const uint32_t s = inf.scratchReg, g = inf.scratchReg + 1, m0 = opt.View0Row();
         epilogue.insert(epilogue.end(), {kOpIeq | (8u << 24), kDstTempX, g, kSrcCbX, opt.cbSlot, opt.View0KeyRow(),
@@ -244,7 +354,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             epilogue.insert(epilogue.end(), {kOpMov | (8u << 24), kDstOutputXyzw, inf.clipReg, kSrcImm4, kFloatOne,
                                              kFloatOne, kFloatOne, kFloatOne});
     }
-    for (uint32_t v = 0; v < opt.extraViews; ++v) {
+    for (uint32_t v = 0; v < opt.extraViews && !instanced; ++v) {
         dp4Rows(inf.viewPositionReg + v, rows * v);
         if (opt.clip) dp4Rows(inf.viewClipReg + v, rows * v + 4);
     }
@@ -253,13 +363,18 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     Walker w;
     w.posReg = inf.positionReg;
     w.tempReg = inf.tempReg;
+    w.instanceReg = instanceReg;
+    w.instanceTemp = ownTemp;
     std::vector<uint32_t> res(in.begin(), in.begin() + 2);
     for (size_t pc = 2; pc < in.size();) {
         if (pc == cbInsert) res.insert(res.end(), cbDecl, cbDecl + 4);
+        if (pc == firstOutput && instanced && !instanceDeclared)  // dcl_input_sgv v#.x, instance_id
+            res.insert(res.end(), {kOpDclInputSgv | (4u << 24), kDstInputX, instanceReg, kNameInstanceId});
         if (pc == lastOutput) {
             res.insert(res.end(), outDecls.begin(), outDecls.end());
             if (!haveTemps) res.insert(res.end(), {kOpDclTemps | (2u << 24), newTemps});
         }
+        if (pc == firstInstr && ownTemp) res.insert(res.end(), prologue.begin(), prologue.end());
         const uint32_t op = Opcode(in[pc]);
         const uint32_t len = InstrLength(&in[pc], in.size() - pc);
         if (len == 0 || pc + len > in.size()) return SetErr(err, "bad instruction length"), false;
@@ -290,6 +405,22 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     shex->data.resize(res.size() * 4);
     memcpy(shex->data.data(), res.data(), shex->data.size());
     *osgn = WriteSignature(osgn->fourcc, sig);
+    if (instanced) {
+        *isgn = WriteSignature(isgn->fourcc, inputs);
+        Chunk* sfi = Find(chunks, FourCC('S', 'F', 'I', '0'));
+        if (!sfi) {  // the last use of shex, osgn and isgn is above: a new chunk moves the others
+            Chunk c;
+            c.fourcc = FourCC('S', 'F', 'I', '0');
+            c.data.resize(8);
+            chunks.push_back(c);
+            sfi = &chunks.back();
+        }
+        if (sfi->data.size() < 4) return SetErr(err, "bad SFI0 chunk"), false;
+        uint32_t flags = 0;
+        memcpy(&flags, sfi->data.data(), 4);
+        flags |= kFeatureSliceFromAnyShader;
+        memcpy(sfi->data.data(), &flags, 4);
+    }
     out = Build(chunks);
     if (info) *info = inf;
     return true;

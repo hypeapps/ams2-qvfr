@@ -10,6 +10,9 @@ You get a sharp image where you look and render far fewer pixels, so you have he
 
 On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it can use AMD FSR.
 
+**This tool will always be free and open source, with no subscriptions, memberships or donations.
+You can support the project by testing and providing logs.**
+
 ## Install
 
 1. Download `ams2-qvfr-<version>.zip` of the latest release from
@@ -46,7 +49,7 @@ to change them.
 
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
-- **Settings** has quad views on or off, the VR API, eye tracking, NVIDIA Multi-View Rendering,
+- **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
   [frame generation](#frame-generation) and the debug options. Eye tracking includes the time the focus waits when the
   tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.

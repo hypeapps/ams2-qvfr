@@ -39,6 +39,7 @@
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
+#include "smoke_device.h"
 #include "sun_fx.h"
 
 using Microsoft::WRL::ComPtr;
@@ -727,6 +728,8 @@ void MakeStartMs() {
 
 
 // Slice `slice` of a multisampled texture, its samples side by side (kMs * width x height texels).
+// Read the depth before the color: after a draw into single-sample targets the AMD driver copies a cleared multisampled
+// depth with one value for all samples of a pixel.
 std::vector<uint64_t> ReadMs(ID3D11Texture2D* t, UINT slice = 0) {
     std::vector<uint64_t> none;
     D3D11_TEXTURE2D_DESC d{};
@@ -846,11 +849,11 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         g_msMode = k;
         restore(g_msGame);
         DrawForwardMs(g_s.game, g_msGame);
-        DrawForwardMs(g_s.focus, g_msFocus);
-        refOC[k] = ReadMs(g_msGame.color.Get());
         refOD[k] = ReadMs(g_msGame.depth.Get());
-        refFC[k] = ReadMs(g_msFocus.color.Get());
+        refOC[k] = ReadMs(g_msGame.color.Get());
+        DrawForwardMs(g_s.focus, g_msFocus);
         refFD[k] = ReadMs(g_msFocus.depth.Get());
+        refFC[k] = ReadMs(g_msFocus.color.Get());
     }
     memcpy(g_vtPhase3Ms, g_vtPhase3, sizeof(g_vtPhase3Ms));
     g_vtPhase3Ms[0x48 / 8] = (void*)&OuterExecuteMs;
@@ -872,10 +875,10 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         if (run[k].ran) RunTask(t);
         qvfr::mvrpass::AfterTask((uint8_t*)&t);
         run[k].lv = qvfr::mvrpass::TestLiveGet();
-        run[k].outerC = ReadMs(g_msGame.color.Get());
         run[k].outerD = ReadMs(g_msGame.depth.Get());
-        run[k].focusC = ReadMs(g_msFocus.color.Get());
+        run[k].outerC = ReadMs(g_msGame.color.Get());
         run[k].focusD = ReadMs(g_msFocus.depth.Get());
+        run[k].focusC = ReadMs(g_msFocus.color.Get());
         qvfr::mvrpass::TestEnd();
         qvfr::mvrpass::TestNative(nullptr, nullptr);
     }
@@ -946,12 +949,12 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
                 qvfr::mvrpass::AfterTask((uint8_t*)&t);
                 (eye ? m.r : m.l) = qvfr::mvrpass::TestLiveGet();
             }
-            m.outerC = ReadMs(g_msGame.color.Get());
             m.outerD = ReadMs(g_msGame.depth.Get());
-            m.s1C = corner(ReadMs(g_msGame.color.Get(), 1));
+            m.outerC = ReadMs(g_msGame.color.Get());
             m.s1D = corner(ReadMs(g_msGame.depth.Get(), 1));
-            m.s2C = corner(ReadMs(g_msGame.color.Get(), 2));
+            m.s1C = corner(ReadMs(g_msGame.color.Get(), 1));
             m.s2D = corner(ReadMs(g_msGame.depth.Get(), 2));
+            m.s2C = corner(ReadMs(g_msGame.color.Get(), 2));
             qvfr::mvrpass::TestEnd();
             qvfr::mvrpass::TestNative(nullptr, nullptr);
         }
@@ -1006,8 +1009,8 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
             g_msMode = k + 1;
             startOc(plainOc);
             DrawForwardMs(*oc, plainOc);  // outer's reference: its own pass (no pass of the module runs)
-            m.refC = ReadMs(plainOc.color.Get());
             m.refD = ReadMs(plainOc.depth.Get());
+            m.refC = ReadMs(plainOc.color.Get());
             if (allR) ctx->ClearRenderTargetView(allR.Get(), kFocusColor);  // slices 1 and 2 start stale
             if (allD) ctx->ClearDepthStencilView(allD.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
             startOc(cornerArr);  // the engine's kind of view: slice 0
@@ -1055,12 +1058,12 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
             g_msOuter = nullptr;
             g_msVpExtra = 0;
             g_msVpRaw = false;
-            m.s0C = cornerOf(ReadMs(cornerArr.color.Get(), 0), kFW, oc->w, oc->h);
             m.s0D = cornerOf(ReadMs(cornerArr.depth.Get(), 0), kFW, oc->w, oc->h);
-            m.s1C = ReadMs(cornerArr.color.Get(), 1);
+            m.s0C = cornerOf(ReadMs(cornerArr.color.Get(), 0), kFW, oc->w, oc->h);
             m.s1D = ReadMs(cornerArr.depth.Get(), 1);
-            m.s2C = ReadMs(cornerArr.color.Get(), 2);
+            m.s1C = ReadMs(cornerArr.color.Get(), 1);
             m.s2D = ReadMs(cornerArr.depth.Get(), 2);
+            m.s2C = ReadMs(cornerArr.color.Get(), 2);
             qvfr::mvrpass::TestEnd();
             qvfr::mvrpass::TestNative(nullptr, nullptr);
             qvfr::mvrpass::TestOriginal(nullptr);
@@ -1221,23 +1224,18 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
 int RunMvrForward() {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
-    const bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                                        D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &dev,
-                                                        nullptr, &ctx));
-    if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-                                                D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
-        printf("D3D11CreateDevice failed\n");
-        return 1;
-    }
+    bool debugLayer = false;
+    if (!OpenSmokeDevice(dev, ctx, debugLayer)) return 1;
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::sunfx::TestInstall(dev.Get(), ctx.Get()) || !qvfr::mvrvs::TestInstall(dev.Get())) {
-        printf("MVR forward: the hooks could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
+        printf("MVR forward: the hooks could not be installed: SKIPPED\n");
         return 0;
     }
-    if (!qvfr::mvrvs::DeviceHasMvr(dev.Get())) {
-        printf("MVR forward: no Multi-View Rendering on this GPU: SKIPPED\n");
-        return 0;
+    if (qvfr::mvrvs::DeviceApi(dev.Get()) != SmokeApi()) {
+        printf("MVR forward: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
+                                              : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
+        return g_smokeInstancing ? 1 : 0;
     }
     if (!qvfr::mvrps::TestInstall()) {
         printf("MVR forward: FAIL (the PS module could not be installed)\n");
@@ -2121,11 +2119,13 @@ int RunMvrForward() {
     for (uint64_t v : cfH) cHalf += v != 0;
     for (uint64_t v : cfHD) cHalfD += AsFloat(v) != 1.0f;
     const int fpx = (int)(kFW * kFH);
+    // By instancing outer is drawn as without the module: exact, so its velocity pass needs no conservative copy.
+    const bool ovOk = g_smokeInstancing ? !ovSwap && cOuterMax == 0 && cOuterDMax == 0 : ovSwap && ovDiff == 0;
     const bool cornerOk = cornerMade && clv.passes == 1 && clv.ok == 1 && crefC.size() == (size_t)opx &&
                           ccC.size() == (size_t)opx && cfC.size() == (size_t)fpx && cOuterC * 100 <= opx &&
                           cOuterD * 100 <= opx && cCovered > fpx / 3 && cFC * 100 <= fpx && cFD * 100 <= fpx &&
                           cfH.size() == (size_t)(kFW / 2) * (kFH / 2) && cHalf == 0 && cHalfD == 0 &&
-                          clv.otherClears == 2 && clv.otherClearMisses == 0 && cTwins == 4 && ovSwap && ovDiff == 0 &&
+                          clv.otherClears == 2 && clv.otherClearMisses == 0 && cTwins == 4 && ovOk &&
                           ovPlain;
     // The quarter draw: outer as its own pass, focus as its own pass, and it drew there (focus differs from the run
     // without it).
@@ -2267,7 +2267,8 @@ int RunMvrForward() {
             auto* msg = (D3D11_MESSAGE*)buf.data();
             if (FAILED(info->GetMessage(i, msg, &size)) || msg->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
             const std::string text(msg->pDescription, strnlen(msg->pDescription, msg->DescriptionByteLength));
-            if (text.find("(SV_RenderTargetArrayIndex,0) as input, but it is not provided") != std::string::npos) {
+            if (text.find("(SV_RenderTargetArrayIndex,0) as input, but it is not provided") != std::string::npos ||
+                text.find("(QVFR_VIEW,0) as input, but it is not provided") != std::string::npos) {
                 ++expected;
                 continue;
             }

@@ -709,8 +709,13 @@ void BindModel(Rml::Context* ctx) {
                    const Rml::String p = v.Get<Rml::String>();
                    if ((p == "openxr") != g.s.openxr) Set("runtime", "path", p);
                });
-    // --- Rendering: NVIDIA Multi-View Rendering ([mvr], docs/mvr.md).
-    toggle("mvr", [] { return g.s.mvr; }, [](bool on) { Set("mvr", "mode", on ? "mvr" : "off"); });
+    // --- Rendering: Multi-View Rendering ([mvr], docs/mvr.md).
+    toggle("mvr", [] { return g.s.mvr; }, [](bool on) {
+        static std::string last = "mvr";  // a tester's mode=instancing comes back with the switch
+        const std::string now = g.ini.GetOr("mvr", "mode", "mvr");
+        if (now != "off") last = now;
+        Set("mvr", "mode", on ? last : "off");
+    });
     rs("rs_mvr", [](const Settings& a, const Settings& b) { return a.mvr != b.mvr; });
     // --- Frame generation ([framegen]): live, but it starts with the game.
     rs("rs_framegen", [](const Settings& a, const Settings& b) { return a.framegen == "off" && b.framegen != "off"; });
@@ -835,6 +840,10 @@ void BindModel(Rml::Context* ctx) {
         const std::string d = detected("DLAA");
         v = g.s.upscaler == "dlss" && (d.rfind("off: NVIDIA NGX", 0) == 0 || d.rfind("off: DLSS not available", 0) == 0 ||
                                        d.rfind("off: DLSS needs a newer", 0) == 0);
+    });
+    // The proxy's line when the graphics card has neither NVIDIA Multi-View Rendering nor what instancing needs.
+    c.BindFunc("mvr_refused", [detected](Rml::Variant& v) {
+        v = detected("Multi-View Rendering").rfind("off: not supported", 0) == 0;
     });
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
         v = detected("Game TAA").rfind("off", 0) == 0;

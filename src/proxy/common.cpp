@@ -440,7 +440,8 @@ Config ReadConfig(const fs::path& ini) {
     c.shotClones = IniInt(ini, L"debug", L"shot_clones", 0) != 0;
     const std::string mvr = IniString(ini, L"mvr", L"mode", L"mvr");
     c.mvr = mvr != "off";
-    if (mvr != "off" && mvr != "mvr") Log("Settings: unknown [mvr] mode=\"%s\", using mvr", mvr.c_str());
+    c.mvrInstancing = mvr == "instancing";
+    if (mvr != "off" && mvr != "mvr" && !c.mvrInstancing) Log("Settings: unknown [mvr] mode=\"%s\", using mvr", mvr.c_str());
     c.mvrVsPatch = c.mvr && IniInt(ini, L"debug", L"mvr_vs_patch", 1) != 0;
     c.mvrVsView0 = IniInt(ini, L"debug", L"mvr_vs_view0", 1) != 0;
     c.mvrPsPatch = c.mvr && IniInt(ini, L"debug", L"mvr_ps_patch", 1) != 0;
@@ -816,7 +817,7 @@ bool ReloadConfig(bool force) {
         c.dlaaOuterRenderScale = n.dlaaOuterRenderScale;
         c.dlaaFocusRenderScale = n.dlaaFocusRenderScale;
     }
-    need(n.mvr != c.mvr, "[mvr] mode");
+    need(n.mvr != c.mvr || n.mvrInstancing != c.mvrInstancing, "[mvr] mode");
     need(n.mvrVsPatch != c.mvrVsPatch, "[debug] mvr_vs_patch");
     need(n.mvrVsView0 != c.mvrVsView0, "[debug] mvr_vs_view0");
     need(n.mvrPsPatch != c.mvrPsPatch, "[debug] mvr_ps_patch");

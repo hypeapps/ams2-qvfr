@@ -50,6 +50,9 @@ struct MvrPsPatchOptions {
     std::vector<std::string> screenTextures = {"globalTexture0", "globalTexture1", "globalTexture2", "globalTexture3",
                                                "globalTexture4"};
     uint32_t viewReg = 0;  // input register of SV_RenderTargetArrayIndex; 0 = the one after the last input
+    // With vertex shaders patched for MvrApi::Instanced: the view number is their output kViewSemantic in kViewReg
+    // (viewReg does not count) instead of SV_RenderTargetArrayIndex. Row 2.x turns it on as well.
+    bool viewInput = false;
     // B20 K4: screen size constants (cbuffer variables by name from the reflection chunk, each a float4 at a register
     // start): in the extra view constant i comes from row 3 + i (the extra view's own screen size, so a clamp of a
     // texel to the size - 1 does not cut the focus image in the corner layout). viewportPixelDimensions is the size
@@ -94,6 +97,10 @@ constexpr const char* kTexSlotUsed = "texture slot for the extra view already us
 
 MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOptions& opt, std::vector<uint8_t>& out,
                                MvrPsPatchInfo* info, std::string* err);
+
+// A pixel shader of the module that reads the view number from SV_RenderTargetArrayIndex (a uint in a register of its own),
+// made to read it from the vertex shader patched for MvrApi::Instanced: kViewSemantic in kViewReg.
+bool ViewFromVertexShader(const void* code, size_t size, std::vector<uint8_t>& out, std::string* err);
 
 // The size of a multisampled texture as the shader sees it (any shader model 4/5 pixel shader). In MVR's corner layout
 // (outer smaller than the game's size) outer's multisampled targets are slice 0 of arrays of the game's size with

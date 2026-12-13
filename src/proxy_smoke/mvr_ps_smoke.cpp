@@ -24,6 +24,7 @@
 #include "mvr_ps.h"
 #include "mvr_ps_patch.h"
 #include "mvr_vs.h"
+#include "smoke_device.h"
 #include "sun_fx.h"
 
 using Microsoft::WRL::ComPtr;
@@ -94,23 +95,18 @@ const char* KindName(qvfr::mvrps::Kind k) {
 int RunMvrPs() {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
-    const bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                                        D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &dev,
-                                                        nullptr, &ctx));
-    if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-                                                D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
-        printf("D3D11CreateDevice failed\n");
-        return 1;
-    }
+    bool debugLayer = false;
+    if (!OpenSmokeDevice(dev, ctx, debugLayer)) return 1;
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::sunfx::TestInstall(dev.Get(), ctx.Get()) || !qvfr::mvrvs::TestInstall(dev.Get())) {
-        printf("MVR PS: the hooks could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
+        printf("MVR PS: the hooks could not be installed: SKIPPED\n");
         return 0;
     }
-    if (!qvfr::mvrvs::DeviceHasMvr(dev.Get())) {
-        printf("MVR PS: no Multi-View Rendering on this GPU: SKIPPED\n");
-        return 0;
+    if (qvfr::mvrvs::DeviceApi(dev.Get()) != SmokeApi()) {
+        printf("MVR PS: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
+                                              : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
+        return g_smokeInstancing ? 1 : 0;
     }
     if (!qvfr::mvrps::TestInstall()) {
         printf("MVR PS: FAIL (the module could not be installed)\n");
@@ -244,7 +240,8 @@ int RunMvrPs() {
             auto* msg = (D3D11_MESSAGE*)buf.data();
             if (FAILED(info->GetMessage(i, msg, &size)) || msg->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
             const std::string text(msg->pDescription, strnlen(msg->pDescription, msg->DescriptionByteLength));
-            if (text.find("(SV_RenderTargetArrayIndex,0) as input, but it is not provided") != std::string::npos) {
+            if (text.find("(SV_RenderTargetArrayIndex,0) as input, but it is not provided") != std::string::npos ||
+                text.find("(QVFR_VIEW,0) as input, but it is not provided") != std::string::npos) {
                 ++expected;
                 continue;
             }

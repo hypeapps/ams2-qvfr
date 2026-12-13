@@ -183,7 +183,7 @@ int RunPanel() {
                 r.caption = caption;
                 return r;
             };
-            v.rows.push_back(row(R::Toggle, "NVIDIA Multi-View Rendering", "ON", -1, true,
+            v.rows.push_back(row(R::Toggle, "Multi-View Rendering (MVR)", "ON", -1, true,
                                  "The outer view draws the scene of its sharp area in the same pass. Saves CPU time "
                                  "every frame. Turns back on only in a game started with it"));
             v.rows.push_back(row(R::Toggle, "DLSS or FSR", "ON", -1, true,

@@ -783,7 +783,7 @@ void DrawIndexedTail(void* p) {
         Protect("DrawIndexed", [&] {
             a = OnDraw(c, g, [&] {
                 hookprof::Orig o;
-                o_drawIndexed(c, count, start, base);
+                if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
             });
         });
     }
@@ -792,7 +792,7 @@ void DrawIndexedTail(void* p) {
         const int bonnet = BonnetBefore(c, &keep);
         {
             hookprof::Orig o;
-            o_drawIndexed(c, count, start, base);
+            if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
         }
         if (bonnet >= 0) BonnetAfter(c, bonnet, keep);
     }
@@ -841,7 +841,7 @@ void DrawTail(void* p) {
         Protect("Draw", [&] {
             a = OnDraw(c, g, [&] {
                 hookprof::Orig o;
-                o_draw(c, count, start);
+                if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
             });
         });
     }
@@ -850,7 +850,7 @@ void DrawTail(void* p) {
         const int bonnet = BonnetBefore(c, &keep);
         {
             hookprof::Orig o;
-            o_draw(c, count, start);
+            if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
         }
         if (bonnet >= 0) BonnetAfter(c, bonnet, keep);
     }
