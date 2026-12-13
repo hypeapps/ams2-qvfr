@@ -18,6 +18,8 @@ namespace qvfr::dlaa {
 
 // All functions guard themselves (SEH); call them outside Guarded.
 void Install();       // VR_Init: engine hooks (only on the supported exe with [dlaa] mode=dlaa)
+// Without DLAA: only the engine hooks behind FrameJitter and the TAA camera (framegen_source.h).
+void InstallCapture();
 void OnFrameStart();  // WaitGetPoses entry (render thread): hotkey, live settings, frame counter
 // Quad eye groups (render thread): 0 outer L, 1 outer R, 2 focus L, 3 focus R; each gets its own DLSS history.
 void BeginGroup(int group);

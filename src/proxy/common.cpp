@@ -296,6 +296,20 @@ Config ReadConfig(const fs::path& ini) {
     c.fpsHud.position = hud::PositionOf(IniString(ini, L"fps_hud", L"position", L"bottom").c_str());
     c.fpsHud.gazeFade = IniInt(ini, L"fps_hud", L"gaze_fade", 0) != 0;
     c.fpsHud = hud::Sanitize(c.fpsHud);
+    const std::string framegen = IniString(ini, L"framegen", L"mode", L"off");
+    c.framegenMode = framegen == "auto"     ? FramegenMode::Auto
+                     : framegen == "2x"     ? FramegenMode::TwoX
+                     : framegen == "repeat" ? FramegenMode::Repeat
+                                            : FramegenMode::Off;
+    c.framegenBelowPercent = std::clamp(IniInt(ini, L"framegen", L"auto_below_percent", c.framegenBelowPercent), 50, 98);
+    c.framegenHeadroomPercent =
+        std::clamp(IniInt(ini, L"framegen", L"auto_headroom_percent", c.framegenHeadroomPercent), 10, 50);
+    c.framegenFlow = IniInt(ini, L"framegen", L"optical_flow", 1) != 0;
+    if (c.framegenMode != FramegenMode::Off)
+        Log("Settings: [framegen] mode=%s, auto_below_percent=%d, auto_headroom_percent=%d, optical_flow=%d", framegen.c_str(),
+            c.framegenBelowPercent, c.framegenHeadroomPercent, c.framegenFlow);
+    else if (framegen != "off")
+        Log("Settings: unknown [framegen] mode=\"%s\", using off", framegen.c_str());
     c.wrap = IniInt(ini, L"proxy", L"wrap", 1) != 0;
     c.firstCalls = IniInt(ini, L"log", L"first_calls", c.firstCalls);
     c.statsIntervalS = IniInt(ini, L"log", L"stats_interval_s", c.statsIntervalS);
@@ -414,6 +428,10 @@ Config ReadConfig(const fs::path& ini) {
     c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
+    c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
+    c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
+    c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
+    c.framegenCaptureKey = IniInt(ini, L"debug", L"framegen_capture_key", 0);
     c.clonesMapCache = IniInt(ini, L"debug", L"clones_map_cache", 1) != 0;
     c.mvrBindSkip = IniInt(ini, L"debug", L"mvr_bind_skip", 1) != 0;
     c.mvrStateTrack = std::clamp(IniInt(ini, L"debug", L"mvr_state_track", 1), 0, 2);
@@ -561,7 +579,8 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaFsrVersion = IniInt(ini, L"dlaa", L"fsr_version", c.dlaaFsrVersion) == 3 ? 3 : 0;
     c.dlaaFsrSharpness = std::clamp(IniFloat(ini, L"dlaa", L"fsr_sharpness", c.dlaaFsrSharpness), 0.0f, 1.0f);
     c.dlaaFsrNear = std::clamp(IniFloat(ini, L"dlaa", L"fsr_near", c.dlaaFsrNear), 1e-4f, 10.0f);
-    c.dlaaFsrFar = std::clamp(IniFloat(ini, L"dlaa", L"fsr_far", c.dlaaFsrFar), 100.0f, 1e7f);
+    c.dlaaFsrFar = IniFloat(ini, L"dlaa", L"fsr_far", c.dlaaFsrFar);
+    c.dlaaFsrFar = c.dlaaFsrFar > 0 ? std::clamp(c.dlaaFsrFar, 100.0f, 1e7f) : 0.0f;
     if (c.dlaa)
         Log("Settings: [dlaa] upscaler=%s fsr_version=%d fsr_sharpness=%.2f fsr_near=%g fsr_far=%g", c.dlaaUpscaler ? "fsr" : "dlss",
             c.dlaaFsrVersion, c.dlaaFsrSharpness, c.dlaaFsrNear, c.dlaaFsrFar);
@@ -664,6 +683,7 @@ struct TestScenario {
     void (*apply)(Config&);
     const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
+#ifdef QVFR_DIAG_BUILD
 // The beta tester's run: modules off one after another; the first step where a problem goes away points at the module.
 // A switch that cannot take effect (no DLSS: dlss_game_taa) is logged as not set and the rest of the step applies.
 const TestScenario kTestScenarios[] = {
@@ -676,10 +696,30 @@ const TestScenario kTestScenarios[] = {
     {"outer only (no focus)", [](Config&) {},
      "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0,outer_only=1"},
 };
+#else
+const TestScenario kTestScenarios[] = {
+    {"frame generation 2x", [](Config& c) { c.framegenMode = FramegenMode::TwoX; }},
+    {"2x as before: no head move, not sharp",
+     [](Config& c) {
+         c.framegenMode = FramegenMode::TwoX;
+         c.framegenHead = c.framegenSharp = false;
+     }},
+    {"2x without the head move",
+     [](Config& c) {
+         c.framegenMode = FramegenMode::TwoX;
+         c.framegenHead = false;
+     }},
+    {"frame generation off", [](Config& c) { c.framegenMode = FramegenMode::Off; }},
+};
+#endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
-// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
-// while the table holds only step 0).
-void RestoreTestFields(Config& /*c*/, const Config& /*ini*/) {}
+// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
+void RestoreTestFields(Config& c, const Config& ini) {
+    c.framegenMode = ini.framegenMode;
+    c.framegenFlow = ini.framegenFlow;
+    c.framegenHead = ini.framegenHead;
+    c.framegenSharp = ini.framegenSharp;
+}
 
 void NoteIniTime() {
     WIN32_FILE_ATTRIBUTE_DATA a{};
@@ -896,6 +936,8 @@ bool ReloadConfig(bool force) {
     c.taaMotionFixKey = n.taaMotionFixKey;
     c.taskProfile = n.taskProfile;
     c.hookProfile = n.hookProfile;
+    c.framegenInputs = n.framegenInputs;
+    c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;
     c.mvrBindSkip = n.mvrBindSkip;
     c.mvrStateTrack = n.mvrStateTrack;
@@ -917,6 +959,12 @@ bool ReloadConfig(bool force) {
     c.mvrForwardDepthKey = n.mvrForwardDepthKey;
     c.testKeyMod = n.testKeyMod;
     c.testKey = n.testKey;
+    c.framegenMode = n.framegenMode;
+    c.framegenBelowPercent = n.framegenBelowPercent;
+    c.framegenHeadroomPercent = n.framegenHeadroomPercent;
+    c.framegenFlow = n.framegenFlow;
+    c.framegenHead = n.framegenHead;
+    c.framegenSharp = n.framegenSharp;
     c.mvrVelocity = n.mvrVelocity;
     c.mvrVelocityKey = n.mvrVelocityKey;
     c.mvrVelocitySkip = n.mvrVelocitySkip;

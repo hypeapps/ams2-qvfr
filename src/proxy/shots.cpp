@@ -66,6 +66,7 @@ const Pair* g_pairs = nullptr;
 int g_pairCount = 0;
 ComPtr<ID3D11Texture2D> g_staging[kMaxImages];
 D3D11_TEXTURE2D_DESC g_desc[kMaxImages];
+bool g_reversedDepth[kMaxImages] = {};
 
 bool Supported(DXGI_FORMAT f) {
     switch (f) {
@@ -75,6 +76,7 @@ bool Supported(DXGI_FORMAT f) {
         case DXGI_FORMAT_R11G11B10_FLOAT:
         case DXGI_FORMAT_R16G16B16A16_TYPELESS: case DXGI_FORMAT_R16G16B16A16_FLOAT:
         case DXGI_FORMAT_R16_TYPELESS: case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R16_UNORM:
+        case DXGI_FORMAT_R16G16_FLOAT:
         case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT:
         case DXGI_FORMAT_R8_TYPELESS: case DXGI_FORMAT_R8_UNORM:
             return true;
@@ -133,8 +135,19 @@ void PutGray(float v, uint8_t* dst, Values& st) {
 
 // One mapped row into 8-bit RGB. The bytes are stored as the game wrote them (sRGB-encoded for the Submit textures),
 // so the PNG shows what the compositor gets.
-void ConvertRow(DXGI_FORMAT f, const uint8_t* src, uint8_t* dst, UINT w, Values& st) {
+void ConvertRow(DXGI_FORMAT f, bool reversedDepth, const uint8_t* src, uint8_t* dst, UINT w, Values& st) {
     switch (f) {
+        case DXGI_FORMAT_R16G16_FLOAT:
+            for (UINT x = 0; x < w; ++x, src += 4, dst += 3) {
+                uint16_t h[2];
+                memcpy(h, src, 4);
+                const float c[2] = {Half(h[0]), Half(h[1])};
+                st.Add(c, 2);
+                for (int i = 0; i < 2; ++i)
+                    dst[i] = std::isfinite(c[i]) ? (uint8_t)std::lround(127.5f + 127.5f * c[i] / (8 + std::fabs(c[i]))) : 255;
+                dst[2] = 128;
+            }
+            break;
         case DXGI_FORMAT_R11G11B10_FLOAT:
             for (UINT x = 0; x < w; ++x, src += 4, dst += 3) {
                 uint32_t v;
@@ -169,6 +182,12 @@ void ConvertRow(DXGI_FORMAT f, const uint8_t* src, uint8_t* dst, UINT w, Values&
             for (UINT x = 0; x < w; ++x, src += 4, dst += 3) {
                 float v;
                 memcpy(&v, src, 4);
+                if (reversedDepth) {
+                    st.Add(&v, 1);
+                    const float k = v > 0 ? (std::log2(v) + 16) / 12.2f : 0;
+                    dst[0] = dst[1] = dst[2] = (uint8_t)std::clamp((int)std::lround(255.0f * k), 0, 255);
+                    continue;
+                }
                 PutGray(v, dst, st);
             }
             break;
@@ -380,7 +399,7 @@ bool Begin(const char* const* names, int count, const Pair* pairs, int pairCount
 
 bool Active() { return g_active; }
 
-bool Grab(ID3D11DeviceContext* ctx, ID3D11Resource* src, int index, UINT slice) {
+bool Grab(ID3D11DeviceContext* ctx, ID3D11Resource* src, int index, UINT slice, bool reversedDepth) {
     if (!g_active || !ctx || !src || index < 0 || index >= g_count || g_staging[index]) return false;
     ComPtr<ID3D11Texture2D> tex;
     if (FAILED(src->QueryInterface(IID_PPV_ARGS(&tex)))) return false;
@@ -410,6 +429,7 @@ bool Grab(ID3D11DeviceContext* ctx, ID3D11Resource* src, int index, UINT slice) 
         return false;
     }
     g_desc[index] = s;
+    g_reversedDepth[index] = reversedDepth;
     if (whole)
         ctx->CopyResource(g_staging[index].Get(), src);
     else
@@ -445,7 +465,7 @@ void End(ID3D11DeviceContext* ctx) {
         img.rgb.resize((size_t)d.Width * d.Height * 3);
         Values st;
         for (UINT y = 0; y < d.Height; ++y)
-            ConvertRow(d.Format, (const uint8_t*)m.pData + (size_t)y * m.RowPitch, img.rgb.data() + (size_t)y * d.Width * 3,
+            ConvertRow(d.Format, g_reversedDepth[i], (const uint8_t*)m.pData + (size_t)y * m.RowPitch, img.rgb.data() + (size_t)y * d.Width * 3,
                        d.Width, st);
         ctx->Unmap(g_staging[i].Get(), 0);
         if (st.counted)

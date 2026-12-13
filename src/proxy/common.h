@@ -34,6 +34,8 @@ const char* ExpModeName(ExpMode m);
 // quad: extra eye groups in the engine render the focus views (M4.2+); the game renders at the focus size (M4.3+).
 enum class QuadMode { Off, Probe, Quad };
 const char* QuadModeName(QuadMode m);
+enum class FramegenMode { Off, Auto, TwoX, Repeat };  // [framegen] mode
+inline constexpr const char* kFramegenModeNames[] = {"off", "auto", "2x", "repeat"};
 
 // The diagnostic build for beta testers (CMake QVFR_DIAG_BUILD, CI's manual run): the test hotkey is on by default.
 #ifdef QVFR_DIAG_BUILD
@@ -166,6 +168,10 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
+    // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
+    bool framegenInputs = false;
+    // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).
+    int framegenCaptureKey = 0;
     // O1: binds whose views all map to themselves skip the clones' lock (clones.h SetMapCache).
     bool clonesMapCache = true;
     // O1: an MVR draw binds its t21..t26 only when they changed (mvr_pass.h SetBindSkip).
@@ -244,6 +250,19 @@ struct Config {
     // mvr_forward_depth_key; testers: VK_PRIOR) cycles them.
     int mvrForwardDepth = 3;
     int mvrForwardDepthKey = 0;
+    // Live: frame generation on the OpenXR path (framegen.h). [framegen] mode: off, auto, 2x; repeat for developers.
+    // Automatic: 2x below belowPercent of the refresh, the full rate again with headroomPercent more (framegen_auto.h).
+    FramegenMode framegenMode = FramegenMode::Off;
+    int framegenBelowPercent = 95;
+    int framegenHeadroomPercent = 25;
+    // Live: the motion of what the game gives no vectors for, from the optical flow unit of NVIDIA's cards
+    // (framegen_flow.h).
+    bool framegenFlow = true;
+    // Live, [debug] framegen_head, framegen_sharp: the generated frames drawn from the eyes' place then; read sharp.
+    bool framegenHead = true, framegenSharp = true;
+    bool FramegenWarps() const { return framegenMode == FramegenMode::Auto || framegenMode == FramegenMode::TwoX; }
+    // Automatic goes by the GPU times also without [timing] gpu.
+    bool GpuTimes() const { return gpuTiming || framegenMode == FramegenMode::Auto; }
     // [debug] test_modifier + test_key (testers, live): one hotkey steps through the scenarios of the current in-game
     // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is). The
     // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry.
@@ -337,9 +356,10 @@ struct Config {
     int dlaaFsrVersion = 0;           // [dlaa] fsr_version (a change needs a restart): 0 the newest the runtime offers, 3 the newest FSR 3.x
     float dlaaFsrSharpness = 0.0f;    // [dlaa] fsr_sharpness (live): FSR's own sharpening, 0 = off .. 1
     // FSR's depth: the game's linear depth (view z / far) as reversed depth with an infinite far plane,
-    // near / (linear * far); FSR then reads view z in metres. fsr_near and fsr_far in metres (live).
+    // near / (linear * far); FSR then reads view z in metres. In metres (live); fsr_far 0: the game's far plane of the
+    // same frame (far_plane.h).
     float dlaaFsrNear = 0.015f;
-    float dlaaFsrFar = 50000.0f;
+    float dlaaFsrFar = 0.0f;
     int dlaaPreset = 0;               // DLSS render preset hint for DLAA: 0 = DLSS default, 10 = J, 11 = K, ...
     int dlaaOuterPreset = 6;          // quad views: outer_preset (F when absent) and focus_preset (preset when absent), live
     int dlaaFocusPreset = 0;

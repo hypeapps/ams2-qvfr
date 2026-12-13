@@ -26,7 +26,7 @@ void Rel(T*& p) {
 
 // The views the document binds; each compares, so only what changed is dirtied. The arrays keep a fixed length
 // (unused entries "gone", not shown): RmlUi reads past a shorter array while it takes the elements of a longer one away.
-constexpr size_t kRowSlots = 28, kOptionSlots = 5, kTabSlots = 4, kStatSlots = 6, kKeySlots = 3;
+constexpr size_t kRowSlots = 28, kOptionSlots = 5, kTabSlots = 5, kStatSlots = 6, kKeySlots = 3;
 
 struct OptView {
     Rml::String name, num, bar = "0%";  // num and bar: a tile's

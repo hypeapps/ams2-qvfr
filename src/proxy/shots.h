@@ -28,7 +28,9 @@ bool Active();  // between Begin and End
 // R10G10B10A2 images are saved as they are; HDR and single-channel formats (R11G11B10, RGBA16F, R16, R32, R8) are
 // mapped to 8 bits (color x / (1 + x) with gamma 2.2, one channel clamped to 0..1, NaN and infinity magenta) and get a
 // line with their value range and the NaN count. `slice`: the array slice of a texture array (mip 0).
-bool Grab(ID3D11DeviceContext* ctx, ID3D11Resource* src, int index, UINT slice = 0);
+// R16G16F is shown as motion vectors in pixels: red and green from 0 (left, up) over 0.5 (still) to 1.
+// `reversedDepth`: an R32 depth near / distance (near 0.015 m) on a log scale, from white at 0.2 m to black beyond 1 km.
+bool Grab(ID3D11DeviceContext* ctx, ID3D11Resource* src, int index, UINT slice = 0, bool reversedDepth = false);
 // At least one frame after the grabs: maps the copies and hands them to the worker thread. Images that were not
 // grabbed are listed in the log.
 void End(ID3D11DeviceContext* ctx);

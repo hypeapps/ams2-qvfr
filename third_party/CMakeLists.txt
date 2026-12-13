@@ -42,3 +42,8 @@ add_subdirectory(rmlui-6.3 EXCLUDE_FROM_ALL)
 add_library(nvapi INTERFACE)
 target_include_directories(nvapi INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/nvapi-r615)
 target_link_libraries(nvapi INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/nvapi-r615/amd64/nvapi64.lib)
+
+# NVIDIA Optical Flow 5.0 (MIT): headers only (src/proxy/framegen_flow.cpp; the driver's nvofapi64.dll is loaded at run
+# time).
+add_library(nvof INTERFACE)
+target_include_directories(nvof SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/nvof-5.0)

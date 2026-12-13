@@ -20,6 +20,8 @@ struct Sample {
 struct Snapshot {
     bool measuring = true;  // no full second since the overlay opened
     double hz = 0;          // the headset's refresh rate
+    double shownFps = -1;        // with frame generation: the refreshes that showed something new
+    int framesPerGameFrame = 1;  // 2 with frame generation: the game's budget is that many refreshes
     double fps = 0;         // the last second
     double avgFps = -1;     // since the overlay opened
     int64_t dropped = -1;   // frames the runtime showed again since the overlay opened

@@ -5,8 +5,12 @@
 //   RunOpenXrPath: [runtime] path=openxr with the Valve DLL standing in for OpenComposite: the backend path, the
 //                 process environment for the loader (layer path and name; the runtime untouched) and the shipped
 //                 layer manifest.
+//   RunXrFramegen: the proxy DLL with [framegen] mode=repeat as an OpenXR API layer over a fake runtime with swapchains
+//                 (framegen_fake_d3d.h), with OpenComposite's session restart in the middle.
 
 #include "xr_smoke.h"
+
+#include "framegen_fake_d3d.h"
 
 #include <windows.h>
 
@@ -44,7 +48,7 @@ struct Fake {
     bool attachHadOurs = false;
     int syncs = 0, syncsWithOurs = 0;
     bool lastSyncHadOurs = false;
-    int locates = 0, waits = 0, endFrames = 0, spaces = 0;
+    int locates = 0, waits = 0, beginFrames = 0, endFrames = 0, spaces = 0;
     XrActionSet ourSet = XR_NULL_HANDLE;  // the set named "ams2qvfr-gaze"
     bool reversedAxis = false;  // the gaze pose with +Z forward, as Pimax's SteamVR driver reports it
     bool localOnly = false;     // the gaze can be located only against LOCAL
@@ -218,6 +222,11 @@ XrResult XRAPI_CALL FWaitFrame(XrSession, const XrFrameWaitInfo*, XrFrameState* 
     return XR_SUCCESS;
 }
 
+XrResult XRAPI_CALL FBeginFrame(XrSession, const XrFrameBeginInfo*) {
+    ++g_f.beginFrames;
+    return XR_SUCCESS;
+}
+
 XrResult XRAPI_CALL FEndFrame(XrSession, const XrFrameEndInfo*) {
     ++g_f.endFrames;
     return XR_SUCCESS;
@@ -250,6 +259,7 @@ XrResult XRAPI_CALL FGipa(XrInstance, const char* name, PFN_xrVoidFunction* fn) 
         {"xrGetActionStatePose", (PFN_xrVoidFunction)FGetActionStatePose},
         {"xrLocateSpace", (PFN_xrVoidFunction)FLocateSpace},
         {"xrWaitFrame", (PFN_xrVoidFunction)FWaitFrame},
+        {"xrBeginFrame", (PFN_xrVoidFunction)FBeginFrame},
         {"xrEndFrame", (PFN_xrVoidFunction)FEndFrame},
         {"xrPollEvent", (PFN_xrVoidFunction)FPollEvent},
     };
@@ -373,6 +383,7 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
     auto attach = Fn<PFN_xrAttachSessionActionSets>(gipa, inst, "xrAttachSessionActionSets");
     auto sync = Fn<PFN_xrSyncActions>(gipa, inst, "xrSyncActions");
     auto waitFrame = Fn<PFN_xrWaitFrame>(gipa, inst, "xrWaitFrame");
+    auto beginFrame = Fn<PFN_xrBeginFrame>(gipa, inst, "xrBeginFrame");
     auto endFrame = Fn<PFN_xrEndFrame>(gipa, inst, "xrEndFrame");
     auto getSystem = Fn<PFN_xrGetSystem>(gipa, inst, "xrGetSystem");
     auto createActionSet = Fn<PFN_xrCreateActionSet>(gipa, inst, "xrCreateActionSet");
@@ -447,12 +458,16 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
         XrFrameEndInfo fe{XR_TYPE_FRAME_END_INFO};
         fe.layerCount = 2;
         fe.layers = layers;
+        const int waits0 = g_f.waits, begins0 = g_f.beginFrames, ends0 = g_f.endFrames;
         for (int i = 0; i < 5; ++i) {
             XrFrameState st{XR_TYPE_FRAME_STATE};
             sync(s, &si);
             waitFrame(s, nullptr, &st);
+            beginFrame(s, nullptr);
             endFrame(s, &fe);
         }
+        Check(g_f.waits - waits0 == 5 && g_f.beginFrames - begins0 == 5 && g_f.endFrames - ends0 == 5,
+              "frame generation off (the default): the runtime got the application's 5 frames and no other");
         Check(g_f.syncs - syncs0 == 5 && g_f.syncsWithOurs - withOurs0 == 5,
               "the application's 5 xrSyncActions carried the gaze set, no extra sync");
         Check(g_f.locates - locates0 == (g_f.localOnly ? 15 : 5), "the gaze was located after each of the 5 xrWaitFrame");
@@ -492,6 +507,207 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
     Check(log.find("2 layers: projection2 quad") != std::string::npos, "the log has the frame layer layout");
     Check(log.find("the layer syncs itself") != std::string::npos, "the log names the layer's own sync");
     printf("%s (%d failures)\n", g_failures ? "OpenXR layer test FAILED" : "OpenXR layer test OK", g_failures);
+    return g_failures ? 1 : 0;
+}
+
+namespace {
+
+XrResult XRAPI_CALL GEndSession(XrSession) {
+    g_fakeXr->frames.EndSession();
+    return XR_SUCCESS;
+}
+XrResult XRAPI_CALL GDestroySession(XrSession s) {
+    g_fakeXr->frames.EndSession();
+    g_fakeXr->DestroySession();
+    return FDestroySession(s);
+}
+
+XrResult XRAPI_CALL GGipa(XrInstance instance, const char* name, PFN_xrVoidFunction* fn) {
+    static const std::map<std::string, PFN_xrVoidFunction> table = {
+        {"xrCreateSession", (PFN_xrVoidFunction)FakeXrCreateSession},
+        {"xrWaitFrame", (PFN_xrVoidFunction)FakeXrWait},
+        {"xrBeginFrame", (PFN_xrVoidFunction)FakeXrBegin},
+        {"xrEndFrame", (PFN_xrVoidFunction)FakeXrEnd},
+        {"xrEndSession", (PFN_xrVoidFunction)GEndSession},
+        {"xrDestroySession", (PFN_xrVoidFunction)GDestroySession},
+        {"xrCreateSwapchain", (PFN_xrVoidFunction)FakeXrCreateSwapchain},
+        {"xrDestroySwapchain", (PFN_xrVoidFunction)FakeXrDestroySwapchain},
+        {"xrEnumerateSwapchainImages", (PFN_xrVoidFunction)FakeXrImages},
+        {"xrAcquireSwapchainImage", (PFN_xrVoidFunction)FakeXrAcquire},
+        {"xrWaitSwapchainImage", (PFN_xrVoidFunction)FakeXrWaitImage},
+        {"xrReleaseSwapchainImage", (PFN_xrVoidFunction)FakeXrRelease},
+    };
+    const auto it = table.find(name);
+    if (it == table.end()) return FGipa(instance, name, fn);
+    *fn = it->second;
+    return XR_SUCCESS;
+}
+
+}  // namespace
+
+int RunXrFramegen(const fs::path& dll, const fs::path& home) {
+    printf("Frame generation through the proxy DLL's OpenXR layer (%ls)\n", dll.c_str());
+    if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
+        fputs("[runtime]\npath=openvr\n[framegen]\nmode=repeat\n[log]\nwarning_box=0\nstats_interval_s=60\n", f);
+        fclose(f);
+    }
+    HMODULE m = LoadLibraryW(dll.c_str());
+    auto negotiate = m ? (PFN_xrNegotiateLoaderApiLayerInterface)GetProcAddress(m, "xrNegotiateLoaderApiLayerInterface")
+                       : nullptr;
+    // The first OpenVR call reads the settings.
+    auto errDesc = m ? (const char*(VR_CALLTYPE*)(int))GetProcAddress(m, "VR_GetVRInitErrorAsEnglishDescription") : nullptr;
+    Check(negotiate && errDesc, "the proxy loads");
+    if (!negotiate || !errDesc) return 1;
+    errDesc(0);
+
+    Microsoft::WRL::ComPtr<ID3D11Device> dev;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
+    Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr,
+                                      &ctx)), "a WARP device for the game");
+    if (!dev) return 1;
+    FakeXr& xr = *(g_fakeXr = new FakeXr(FakeFrames::kPeriod));
+    FakeFrames& rt = xr.frames;
+    XrNegotiateLoaderInfo li{XR_LOADER_INTERFACE_STRUCT_LOADER_INFO, XR_LOADER_INFO_STRUCT_VERSION,
+                             sizeof(XrNegotiateLoaderInfo)};
+    li.minInterfaceVersion = 1;
+    li.maxInterfaceVersion = XR_CURRENT_LOADER_API_LAYER_VERSION;
+    li.minApiVersion = XR_MAKE_VERSION(1, 0, 0);
+    li.maxApiVersion = XR_MAKE_VERSION(1, 0x3ff, 0xfff);
+    XrNegotiateApiLayerRequest req{XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST, XR_API_LAYER_INFO_STRUCT_VERSION,
+                                   sizeof(XrNegotiateApiLayerRequest)};
+    XrApiLayerNextInfo next{XR_LOADER_INTERFACE_STRUCT_API_LAYER_NEXT_INFO, XR_API_LAYER_NEXT_INFO_STRUCT_VERSION,
+                            sizeof(XrApiLayerNextInfo)};
+    strcpy_s(next.layerName, "XR_APILAYER_AMS2QVFR_eye_gaze");
+    next.nextGetInstanceProcAddr = GGipa;
+    next.nextCreateApiLayerInstance = FCreateApiLayerInstance;
+    XrApiLayerCreateInfo lci{XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO, XR_API_LAYER_CREATE_INFO_STRUCT_VERSION,
+                             sizeof(XrApiLayerCreateInfo)};
+    lci.nextInfo = &next;
+    XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+    strcpy_s(ci.applicationInfo.applicationName, "smoke (as OpenComposite)");
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    XrInstance inst = XR_NULL_HANDLE;
+    const bool created = negotiate(&li, "XR_APILAYER_AMS2QVFR_eye_gaze", &req) == XR_SUCCESS &&
+                         req.createApiLayerInstance(&ci, &lci, &inst) == XR_SUCCESS;
+    Check(created, "an instance through the layer");
+    if (!created) return 1;
+    auto gipa = req.getInstanceProcAddr;
+    auto createSession = Fn<PFN_xrCreateSession>(gipa, inst, "xrCreateSession");
+    auto beginSession = Fn<PFN_xrBeginSession>(gipa, inst, "xrBeginSession");
+    auto endSession = Fn<PFN_xrEndSession>(gipa, inst, "xrEndSession");
+    auto destroySession = Fn<PFN_xrDestroySession>(gipa, inst, "xrDestroySession");
+    auto destroyInstance = Fn<PFN_xrDestroyInstance>(gipa, inst, "xrDestroyInstance");
+    auto createSwapchain = Fn<PFN_xrCreateSwapchain>(gipa, inst, "xrCreateSwapchain");
+    auto destroySwapchain = Fn<PFN_xrDestroySwapchain>(gipa, inst, "xrDestroySwapchain");
+    auto images = Fn<PFN_xrEnumerateSwapchainImages>(gipa, inst, "xrEnumerateSwapchainImages");
+    auto acquire = Fn<PFN_xrAcquireSwapchainImage>(gipa, inst, "xrAcquireSwapchainImage");
+    auto waitImage = Fn<PFN_xrWaitSwapchainImage>(gipa, inst, "xrWaitSwapchainImage");
+    auto release = Fn<PFN_xrReleaseSwapchainImage>(gipa, inst, "xrReleaseSwapchainImage");
+    auto waitFrame = Fn<PFN_xrWaitFrame>(gipa, inst, "xrWaitFrame");
+    auto beginFrame = Fn<PFN_xrBeginFrame>(gipa, inst, "xrBeginFrame");
+    auto endFrame = Fn<PFN_xrEndFrame>(gipa, inst, "xrEndFrame");
+
+    FakeGame game;
+    int errors = 0;
+    XrSession s = XR_NULL_HANDLE;
+    auto begin = [&] {
+        XrFrameState st{XR_TYPE_FRAME_STATE};
+        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+        const XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
+        errors += XR_FAILED(waitFrame(s, &wi, &st)) + XR_FAILED(beginFrame(s, &bi));
+        game.Next(st.predictedDisplayTime);
+    };
+    auto draw = [&](XrSwapchain h) {
+        uint32_t i = 0;
+        const XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+        errors += XR_FAILED(acquire(h, nullptr, &i)) + (waitImage(h, &wi) != XR_SUCCESS) + XR_FAILED(release(h, nullptr));
+    };
+    auto chain = [&](uint32_t size) {
+        XrSwapchainCreateInfo i{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        i.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+        i.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        i.sampleCount = i.faceCount = i.arraySize = i.mipCount = 1;
+        i.width = i.height = size;
+        XrSwapchain h = XR_NULL_HANDLE;
+        errors += XR_FAILED(createSwapchain(s, &i, &h));
+        uint32_t n = 0;
+        errors += XR_FAILED(images(h, 0, &n, nullptr));
+        std::vector<XrSwapchainImageD3D11KHR> im(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        errors += XR_FAILED(images(h, n, &n, (XrSwapchainImageBaseHeader*)im.data()));
+        for (auto& t : im) {
+            Microsoft::WRL::ComPtr<ID3D11Device> of;
+            t.texture->GetDevice(&of);
+            errors += of != dev;
+        }
+        return h;
+    };
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            begin();
+            draw(game.views[0].subImage.swapchain);
+            Work(8);
+            errors += XR_FAILED(endFrame(s, &game.info));
+        }
+    };
+    XrGraphicsBindingD3D11KHR binding{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+    binding.device = dev.Get();
+    XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
+    sci.next = &binding;
+    const XrSessionBeginInfo sbi{XR_TYPE_SESSION_BEGIN_INFO};
+    auto start = [&] {
+        errors += XR_FAILED(createSession(inst, &sci, &s)) + XR_FAILED(beginSession(s, &sbi));
+    };
+    // OpenComposite's first session: a frame begun, then the restart on the game's first Submit.
+    start();
+    begin();
+    endSession(s);
+    destroySession(s);
+    start();
+    const bool own = xr.dev && xr.dev != dev;
+    for (auto& v : game.views) {
+        v.subImage.swapchain = &v == game.views ? chain(64) : game.views[0].subImage.swapchain;
+        v.subImage.imageRect.extent = {64, 64};
+    }
+    game.quad.subImage.swapchain = chain(32);
+    game.quad.subImage.imageRect.extent = {32, 32};
+    draw(game.quad.subImage.swapchain);
+    frames(10);
+    size_t from = 0;
+    auto shown = [&] {
+        std::lock_guard lock(xr.m);
+        return xr.shown.size();
+    };
+    from = shown();
+    frames(60);
+    bool same = false;
+    const int repeats = rt.Repeats(same), taken = (int)(shown() - from);
+    Check(rt.violations == 0 && errors == 0 && xr.chainErrors == 0,
+          "the runtime saw wait, begin, end in order; no call of the game failed");
+    Check(own && repeats >= 50 && taken >= 112 && taken <= 126,
+          ("the session on a device of the layer's: " + std::to_string(taken) + " frames sent for 60 of the game, " +
+           std::to_string(repeats) + " of all shown twice").c_str());
+    const XrSwapchain old = game.quad.subImage.swapchain;
+    game.quad.subImage.swapchain = chain(32);
+    draw(game.quad.subImage.swapchain);
+    destroySwapchain(old);
+    const bool kept = xr.destroyed == 0;
+    frames(10);
+    Check(kept && xr.destroyed == 1 && xr.chainErrors == 0,
+          "a swapchain of the shown frame destroyed: it goes once another frame is shown");
+    begin();
+    endSession(s);
+    destroySession(s);
+    Check(rt.violations == 0, "the session ended with a frame begun: no wait of the layer's was left in the runtime");
+    destroyInstance(inst);
+    const std::string log = ReadNewestLog(home / L"logs");
+    Check(log.find("Frame generation: on, 2x") != std::string::npos &&
+              log.find("Frame generation: the session runs on a device of its own") != std::string::npos,
+          "the log has the device and the start");
+    Check(log.find("Frame generation, 2x, ") != std::string::npos &&
+              log.find("Frame generation, the presenter: ") != std::string::npos && log.find("ERROR") == std::string::npos,
+          "... the counters and times at the session's end, no ERROR");
+    printf("%s (%d failures)\n", g_failures ? "Frame generation layer test FAILED" : "Frame generation layer test OK",
+           g_failures);
     return g_failures ? 1 : 0;
 }
 

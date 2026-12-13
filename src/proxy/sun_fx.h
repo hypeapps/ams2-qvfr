@@ -42,6 +42,9 @@ using DrawReplaceFn = bool (*)(ID3D11DeviceContext* c, UINT count);
 using InsideFn = bool (*)();
 using AfterFn = void (*)(ID3D11DeviceContext* c);
 bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside, AfterFn after);
+// Sees every Draw and DrawIndexed DLSS did not replace, before it runs (framegen_source.h); null: no calls.
+using DrawWatchFn = void (*)(ID3D11DeviceContext* c, UINT count);
+void SetDrawWatch(DrawWatchFn watch);
 
 // MVR pixel shader patch (mvr_ps.h): one hook per D3D11 function, so the game's pixel shaders made through this module's
 // CreatePixelShader hook go through create(..., original, caller) instead of the original function (`caller`: the

@@ -49,9 +49,9 @@ to change them.
 
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
-- **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR), the focus position and
-  the debug options. Eye tracking includes the time the focus waits when the tracker loses your eyes, and a switch that
-  shows your gaze and the focus edges in the game.
+- **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
+  [frame generation](#frame-generation) and the debug options. Eye tracking includes the time the focus waits when the
+  tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
@@ -138,6 +138,32 @@ same modes as DLSS, and the same image data from the game.
 - **Sharpening.** FSR has its own sharpening, off by default. With FSR, its slider shows on the **DLSS and FSR** page and
   on the **Rendering** tab in the headset.  
 
+## Frame generation
+
+The mod can show a picture of its own between every two frames of the game. The game then renders 36 of the headset's 72
+frames per second, and the headset still gets 72. It is for PCs that cannot hold the headset's refresh rate.
+
+- **Experimental, and off by default.** A generated frame is a guess, so the image never looks as good as the full frame
+  rate of the game itself. If your PC holds the refresh rate, leave it off. Fences, cables and other thin things can break
+  up, and fast things in the mirrors and on the displays can double.
+- **Requirements.** Quad views, OpenXR as the VR API, and **TAA on and MSAA off** in the game. It works with the game's own
+  TAA, with DLSS and with FSR. With MSAA the game gives no motion, so nothing is generated. It does not run together with
+  the frame generation of VectorXR or Sim-QVFR.
+- **Turn it on.** On the **Settings** page of the settings app, or on the **Frame generation** tab in the headset (right
+  Ctrl + F2), then restart the game. In a game started with it you can switch between the modes, and to off, while you
+  drive.
+  - **Automatic** generates frames only while the game falls below the share of the refresh rate you set, and goes back
+    when the game can hold it again.
+  - **2x** always generates them.
+- **In menus and while loading** nothing is generated, and the game runs at its own rate.
+- **NVIDIA optical flow** finds the motion of what the game gives none for, such as fences and the stickers on the
+  windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
+- **Performance overlay.** The tile shows both rates, for example 36→72.
+- **Cost.** At 6036 x 5060 pixels per eye on an RTX 5090, a generated frame takes about 1.5 ms of GPU time and about 700 MB
+  of video memory, less at lower resolutions. Off in `qvfr.ini` at the game's start, it takes nothing.
+- **What it cannot change.** The game still reads the steering wheel 36 times per second. If your PC holds the refresh rate,
+  the game's own frames feel better: use **Automatic** or leave it off.
+
 ## Settings in the headset overlay
 
 **Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. The arrow keys
@@ -146,7 +172,7 @@ choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** ta
 ## Performance overlay
 
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against
-the headset's refresh rate in green, yellow or red. The full overlay adds the average and the dropped frames since the
+the headset's refresh rate in green, yellow or red. With frame generation it shows the game's rate and the one you get. The full overlay adds the average and the dropped frames since the
 overlay opened, the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
 GPU's temperature and clock (NVIDIA), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
@@ -160,7 +186,8 @@ The minimal one shows the frame rate and the GPU and CPU frame times, each with 
 - MSAA or TAA in the game. MSAA has had the most testing. With TAA, the focus views keep their own TAA history.
 - For DLSS: an NVIDIA RTX graphics card, and TAA on and MSAA off in the game.
 - For AMD FSR: a DirectX 12 graphics card, and TAA on and MSAA off in the game.
-- For DLSS5: the same, and NVIDIA's model `nvngx_dlssnr.dll`, which the mod does not include.
+- For frame generation: the OpenXR path, quad views, and TAA on and MSAA off in the game.
+- For DLSS5: the same as for DLSS, and NVIDIA's model `nvngx_dlssnr.dll`, which the mod does not include.
 
 ## Compatibility notes
 

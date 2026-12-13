@@ -148,6 +148,10 @@ Settings Read(const IniFile& ini) {
     s.nrOuterStep = (int)Clamp((float)(int)(1.0f / outerRes + 0.5f), 1, 4);
     s.nrOuterArea = Clamp(ParseFloat(ini.GetOr("nr", "outer_area", ""), 1.0f), 0.5f, 1);
     s.nrOuterSeparate = ini.GetOr("nr", "outer_atlas", "shared") == "separate";
+    s.framegen = ini.GetOr("framegen", "mode", "off");
+    if (s.framegen != "auto" && s.framegen != "2x") s.framegen = "off";
+    s.framegenBelow = (int)Clamp((float)ParseInt(ini.GetOr("framegen", "auto_below_percent", ""), 95), 50, 98);
+    s.framegenFlow = ParseInt(ini.GetOr("framegen", "optical_flow", ""), 1) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);
@@ -250,6 +254,7 @@ const std::vector<KeyRef>& RestartKeys() {
         {"quad", "horizontal_fixed_section", "focus width without eye tracking"},
         {"quad", "vertical_fixed_section", "focus height without eye tracking"},
         {"mvr", "mode", "Multi-View Rendering (MVR) on/off"},
+        {"framegen", "mode", "frame generation"},
         {"dlaa", "mode", "DLSS or FSR"},
         {"dlaa", "render_scale", "DLSS or FSR mode"},
         {"dlaa", "outer_render_scale", "DLSS or FSR mode of the periphery"},
@@ -265,10 +270,13 @@ bool LiveDlssModes(const Settings& start) { return start.dlss && (start.quad || 
 
 std::vector<std::string> ChangedRestartKeys(const IniFile& before, const IniFile& now) {
     std::vector<std::string> out;
+    // Frame generation starts with the game; the rest of its settings, also off, are live.
+    const bool framegenWaits = Read(before).framegen == "off" && Read(now).framegen != "off";
     // With the DLSS modes live, only turning DLSS off waits for a restart.
     const bool liveModes = LiveDlssModes(Read(before));
     const bool dlssOn = Read(now).dlss;
     for (const KeyRef& k : RestartKeys()) {
+        if (!strcmp(k.section, "framegen") && !framegenWaits) continue;
         if (liveModes && !strcmp(k.section, "dlaa") && (strcmp(k.key, "mode") || dlssOn)) continue;
         std::string a, b;
         before.Get(k.section, k.key, a);

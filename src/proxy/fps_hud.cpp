@@ -192,14 +192,14 @@ std::wstring Of(double used, double total) {
     return b;
 }
 
-// The frame rate's tile: its colour against the headset's refresh rate (95% and more, 75% and more, less; grey while
-// measuring) and dark or light text that reads on it.
+// The frame rate's tile: its colour against the headset's refresh rate (95% and more, 75% and more, less; with frame
+// generation against the share the game renders; grey while measuring) and dark or light text that reads on it.
 struct TileColors {
     COLORREF back, number, sub;
 };
 TileColors Tile(const perf::Snapshot& v) {
     if (v.measuring || v.fps <= 0 || v.hz <= 0) return {RGB(96, 96, 96), kWhite, RGB(220, 220, 224)};
-    const double ratio = v.fps / v.hz;
+    const double ratio = v.fps * v.framesPerGameFrame / v.hz;
     if (ratio >= 0.95) return {kGood, RGB(11, 42, 18), RGB(19, 70, 31)};
     if (ratio >= 0.75) return {kWarn, RGB(58, 44, 0), RGB(92, 70, 0)};
     return {kBad, kWhite, RGB(255, 214, 207)};
@@ -265,7 +265,10 @@ void Graph(Canvas& c, int x, int y, int w, int h, const std::vector<perf::Sample
 int Header(Canvas& c, const perf::Snapshot& v, bool minimal) {
     // The frame rate's tile at the left edge: the number, and "FPS" over the refresh rate next to it.
     const TileColors t = Tile(v);
-    const std::wstring fps = v.measuring || v.fps <= 0 ? L"--" : F(L"%.0f", v.fps);
+    // With frame generation the game's frames, then what the headset gets.
+    const std::wstring fps = v.measuring || v.fps <= 0 ? L"--"
+                             : v.shownFps > 0          ? F(L"%.0f", v.fps) + L"\u2192" + F(L"%.0f", v.shownFps)
+                                                       : F(L"%.0f", v.fps);
     const std::wstring hz = v.hz > 0 ? F(L"/ %.0f Hz", v.hz) : L"";
     const int numW = c.Width(fps, c.tile), subW = (std::max)(c.Width(L"FPS", c.tileLabel), c.Width(hz, c.unit));
     const int tileW = kPad + numW + 8 + subW + 18;
@@ -275,7 +278,7 @@ int Header(Canvas& c, const perf::Snapshot& v, bool minimal) {
         std::wstring value, unit;
         float perf::Sample::* field;
     };
-    const double budget = v.hz > 0 ? 1000.0 / v.hz : 0;
+    const double budget = v.hz > 0 ? 1000.0 * v.framesPerGameFrame / v.hz : 0;
     auto time = [&](const wchar_t* label, double ms, bool off, float perf::Sample::* field) {
         if (off) return Time{label, L"off", L"", nullptr};
         if (ms < 0) return Time{label, L"--", L"ms", field};
@@ -354,7 +357,7 @@ void Cores(Canvas& c, int x, int y, const std::vector<float>& cores) {
 }
 
 int Details(Canvas& c, const perf::Snapshot& v) {
-    const double budget = v.hz > 0 ? 1000.0 / v.hz : 0;
+    const double budget = v.hz > 0 ? 1000.0 * v.framesPerGameFrame / v.hz : 0;
     const int top = (int)kCompactHeight + 10;
     const int gx = kPad, cx = kPad + kColW + kGap, gr = gx + kColW, cr = cx + kColW;
     int y = Column(c, gx, top, L"GPU", v.gpuMs, v.gpuTimingOff, v, &perf::Sample::gpuMs, budget);

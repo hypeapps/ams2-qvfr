@@ -228,6 +228,25 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(e).upscaler == "dlss" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is DLSS, sharpening up to 1");
     }
     {
+        // Frame generation: off without its section and for the developers' mode, its percentage in range, live but for the
+        // first time on.
+        IniFile d = ini;
+        Expect(Read(d).framegen == "off" && Read(d).framegenBelow == 95 && Read(d).framegenFlow, "frame generation is off");
+        d.Set("framegen", "mode", "auto");
+        d.Set("framegen", "auto_below_percent", "10");
+        d.Set("framegen", "optical_flow", "0");
+        Expect(Read(d).framegen == "auto" && Read(d).framegenBelow == 50 && !Read(d).framegenFlow &&
+                   ChangedRestartKeys(ini, d) == std::vector<std::string>{"frame generation"},
+               "turned on: it needs a restart");
+        IniFile on = d;
+        on.Set("framegen", "mode", "2x");
+        on.Set("framegen", "auto_below_percent", "80");
+        Expect(ChangedRestartKeys(d, on).empty() && ChangedRestartKeys(d, ini).empty(),
+               "started with it on: its settings and off need none");
+        d.Set("framegen", "mode", "repeat");
+        Expect(Read(d).framegen == "off", "the developers' mode shows as off");
+    }
+    {
         // The DLSS options of the DLSS page, in quad views.
         IniFile d = ini;
         WriteDlss(d, true);

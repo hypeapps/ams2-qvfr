@@ -12,6 +12,7 @@
 #include "clones.h"
 #include "common.h"
 #include "dxbc.h"
+#include "far_plane.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
@@ -60,6 +61,7 @@ DrawFn o_draw = nullptr;
 void* g_target[4] = {};  // hooked functions: CreatePixelShader, PSSetShader, DrawIndexed, Draw
 bool g_installed = false;
 std::atomic<DrawReplaceFn> g_drawReplace{nullptr};  // DLAA in quad mode (SetDrawReplace)
+std::atomic<DrawWatchFn> g_drawWatch{nullptr};      // frame generation inputs (SetDrawWatch)
 std::atomic<InsideFn> g_drawInside{nullptr};
 std::atomic<AfterFn> g_drawAfter{nullptr};
 
@@ -751,15 +753,24 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT st
     DrawIndexedTail(&args);
 }
 
+// The far plane comes from outer L's camera velocity pass (far_plane.h).
+void NoteFarPlane(ID3D11DeviceContext* c, UINT count) {
+    if (count <= 6 && farplane::Wanted() && g_group.load(std::memory_order_relaxed) == 0 &&
+        c == g_imm.load(std::memory_order_relaxed))
+        farplane::OnDraw(c);
+}
+
 void DrawIndexedTail(void* p) {
     const IndexedArgs& args = *static_cast<IndexedArgs*>(p);
     ID3D11DeviceContext* c = args.c;
     const UINT count = args.count, start = args.start;
     const INT base = args.base;
+    NoteFarPlane(c, count);
     if (const DrawReplaceFn replace = g_drawReplace.load(std::memory_order_relaxed)) {
         hookprof::SubScope sp(hookprof::SDlss);
         if (replace(c, count)) return;  // DLSS replaced the game's TAA resolve
     }
+    if (const DrawWatchFn watch = g_drawWatch.load(std::memory_order_relaxed)) watch(c, count);
     bool taaFix;
     {
         hookprof::SubScope sp(hookprof::STaaDraw);
@@ -816,6 +827,8 @@ void DrawTail(void* p) {
     const PlainArgs& args = *static_cast<PlainArgs*>(p);
     ID3D11DeviceContext* c = args.c;
     const UINT count = args.count, start = args.start;
+    NoteFarPlane(c, count);
+    if (const DrawWatchFn watch = g_drawWatch.load(std::memory_order_relaxed)) watch(c, count);
     bool taaFix;
     {
         hookprof::SubScope sp(hookprof::STaaDraw);
@@ -930,6 +943,8 @@ bool Install() {
     g_installed = ok;
     return ok;
 }
+
+void SetDrawWatch(DrawWatchFn watch) { g_drawWatch = watch; }
 
 bool SetCreatePsFilter(CreatePsFilterFn create) {
     if (!g_installed) return false;

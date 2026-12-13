@@ -54,6 +54,18 @@
 //                                     of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
+//   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
+//                                     a WARP device (framegen_warp_smoke.cpp)
+//   --framegen-replay <file> [out]    without SteamVR and without the proxy DLL: the frames of a capture ([debug]
+//                                     framegen_capture_key) through the warp again, against the next frames; BMP files
+//                                     (framegen_replay.cpp)
+//   --framegen-bench                  the warp's GPU time at a headset's eye size, on the system's GPU
+//   --framegen-inputs                 without SteamVR and without the proxy DLL: the frame generation inputs (vectors,
+//                                     depth, jitter, freshness) and their check against images on a WARP device
+//                                     (framegen_inputs_smoke.cpp)
+//   --far-plane                       without SteamVR and without the proxy DLL: the game's far plane from its camera
+//                                     velocity pass and FSR's depth in metres (CSFsrDepth) on a WARP device
+//                                     (far_plane_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
@@ -73,6 +85,10 @@
 //   --xr-gaze-layers                  without SteamVR: which implicit OpenXR layers move below ours (test manifests)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
+//   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
+//                                     proxy DLL's layer against fake runtimes (framegen_smoke.cpp)
+//   --framegen-headset <loader> <csv> <s> {off|2x|auto <cpu ms> <gpu ms>}...   on the headset's OpenXR runtime, with a
+//                                     made-up game (framegen_headset.cpp)
 //   --openxr-path                     [runtime] path=openxr with the Valve DLL as the backend: loader environment,
 //                                     layer manifest, backend path (needs no SteamVR running)
 //   --openxr                          [runtime] path=openxr for the other modes (with --scene: the scene through
@@ -116,6 +132,12 @@ int RunMvrForward();  // mvr_forward_smoke.cpp
 int RunTaaFix();  // taa_fix_smoke.cpp
 int RunJitterSeq();  // jitter_seq_smoke.cpp
 int RunMvrMotion();  // mvr_motion_smoke.cpp
+int RunFramegenInputs();  // framegen_inputs_smoke.cpp
+int RunFramegenWarp();  // framegen_warp_smoke.cpp
+int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
+int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
+int RunFramegenBench();
+int RunFarPlane();  // far_plane_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -2864,6 +2886,16 @@ int RunDlssModes(const fs::path& home) {
     qvfr::ReloadConfig(true);
     expect(qvfr::Cfg().dlaaUpscaler == 1 && qvfr::IniCfg().dlaaUpscaler == 1 && !lc::AnySet(),
            "saved: the upscaler and the sharpening in the ini, live");
+    lc::Set(LK::FramegenMode, (int)qvfr::FramegenMode::Auto);
+    lc::Set(LK::FramegenFlow, 0);
+    expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Auto && !qvfr::Cfg().framegenFlow &&
+               lc::IniText(LK::FramegenMode, (int)qvfr::FramegenMode::TwoX) == "2x" && lc::IniText(LK::FramegenBelow, 80) == "80" &&
+               !strcmp(lc::Section(LK::FramegenMode), "framegen") && !strcmp(lc::IniKey(LK::FramegenFlow), "optical_flow"),
+           "frame generation picked in the panel");
+    lc::Clear(LK::FramegenMode);
+    lc::Clear(LK::FramegenFlow);
+    expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Off && qvfr::Cfg().framegenFlow && !lc::AnySet(),
+           "... and put back to the ini");
     lc::Set(LK::FocusRenderScale, 100);
     expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
     lc::ClearAll();
@@ -2915,6 +2947,8 @@ int main(int argc, char** argv) {
     bool mvrPassTest = false;
     bool mvrForwardTest = false;
     bool xrLayerTest = false;
+    bool framegenTest = false;
+    int headsetArgs = 0;  // --framegen-headset: its first argument
     bool openxrPathTest = false;
     bool xrGazeLayersTest = false;
     bool openxr = false;
@@ -2947,6 +2981,12 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--taa-fix")) return RunTaaFix();
         else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
+        else if (!strcmp(argv[i], "--framegen-inputs")) return RunFramegenInputs();
+        else if (!strcmp(argv[i], "--framegen-warp")) return RunFramegenWarp();
+        else if (!strcmp(argv[i], "--framegen-replay") && i + 1 < argc)
+            return RunFramegenReplay(argv[i + 1], i + 2 < argc ? argv[i + 2] : nullptr);
+        else if (!strcmp(argv[i], "--framegen-bench")) return RunFramegenBench();
+        else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
@@ -2967,6 +3007,11 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--hook-profile")) hookProfile = true;
         else if (!strcmp(argv[i], "--sequence") && hasValue(i)) sequence = argv[++i];
         else if (!strcmp(argv[i], "--xr-layer")) xrLayerTest = true;
+        else if (!strcmp(argv[i], "--framegen")) framegenTest = true;
+        else if (!strcmp(argv[i], "--framegen-headset")) {
+            headsetArgs = i + 1;
+            break;
+        }
         else if (!strcmp(argv[i], "--openxr-path")) openxrPathTest = true;
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
@@ -3019,6 +3064,11 @@ int main(int argc, char** argv) {
     if (mvrPsTest) return profiled(RunMvrPs);
     if (mvrPassTest) return profiled(RunMvrPass);
     if (mvrForwardTest) return profiled(RunMvrForward);
+    if (headsetArgs) return RunFramegenHeadset(argc - headsetArgs, argv + headsetArgs);
+    if (framegenTest) {
+        const int r = RunFramegen();
+        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", home) | r;
+    }
     if (xrLayerTest) return RunXrLayer(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (openxrPathTest) return RunOpenXrPath(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (xrGazeLayersTest) return RunXrGazeLayers(home);

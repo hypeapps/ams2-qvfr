@@ -78,6 +78,7 @@ struct State {
 
 Pipeline g_p;
 Output g_out[2];
+Composed g_last[2];  // image null: taken, or nothing drawn
 CachedSrv g_srv[kSrvCache];
 int g_srvNext = 0;
 ID3D11Texture2D* g_scratch[2][2] = {};  // [eye][outer, focus]: copies of sources without shader resource binding
@@ -129,6 +130,7 @@ DXGI_FORMAT ViewFormat(DXGI_FORMAT f) {
 }
 
 void ReleaseOutputs() {
+    for (Composed& l : g_last) l = Composed{};
     for (Output& o : g_out) {
         SafeRelease(o.rtv);
         SafeRelease(o.tex);
@@ -188,6 +190,7 @@ bool EnsurePipeline(ID3D11Device* dev) {
 
 bool EnsureOutput(int eye, const Layout& l, DXGI_FORMAT fmt) {
     Output& o = g_out[eye];
+    g_last[eye] = Composed{};
     if (o.tex && (o.desc.Width != l.gridW || o.desc.Height != l.gridH || o.desc.Format != fmt)) {
         SafeRelease(o.rtv);
         SafeRelease(o.tex);
@@ -421,6 +424,7 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
         if (shownW > 0 && shownH > 0) imgcheck::Frame(ctx, eye, srv[0], srv[1], ViewFormat(od.Format), w);
     }
     Restore(ctx, g_state);
+    g_last[eye] = {o.tex, l};
     if (!o.logged) {
         o.logged = true;
         char edge[96];
@@ -436,6 +440,12 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
             (fd.BindFlags & D3D11_BIND_SHADER_RESOURCE) ? "yes" : "no", (void*)o.tex, l.x0, l.y0, l.marginPx, edge);
     }
     return o.tex;
+}
+
+bool TakeLast(int eye, Composed& out) {
+    out = g_last[eye];
+    g_last[eye] = Composed{};
+    return out.image != nullptr;
 }
 
 void Release() {

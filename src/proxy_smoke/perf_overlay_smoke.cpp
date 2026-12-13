@@ -2,7 +2,8 @@
 // game, from synthetic values. Both layouts must have their size, the top bar, the frame rate's colour and, with the
 // columns, the graphs' green, yellow and red bars and the zone above the budget; the picture must change with the
 // values, and the overlay must face the eyes, leaning by its tilt. With QVFR_PERF_BMP=<prefix> the pictures are saved as
-// <prefix>_full.bmp, _minimal.bmp, _measuring.bmp, _slow.bmp and _slow_minimal.bmp.
+// <prefix>_full.bmp, _minimal.bmp, _measuring.bmp, _slow.bmp, _slow_minimal.bmp, _framegen.bmp and
+// _framegen_minimal.bmp.
 #include <windows.h>
 
 #include <chrono>
@@ -162,6 +163,17 @@ int RunPerfOverlay() {
         printf("Perf overlay: FAIL no picture while measuring\n");
         ++fails;
     }
+    // Frame generation: the game at half the refresh is on its budget (green), the tile has both rates.
+    qvfr::perf::Snapshot fg = v;
+    fg.fps = 45;
+    fg.shownFps = 90;
+    fg.framesPerGameFrame = 2;
+    uint32_t wFg = 0, hFg = 0, wFgMin = 0, hFgMin = 0;
+    const std::vector<uint32_t> f = qvfr::hud::Render(fg, full, wFg, hFg), fMin = qvfr::hud::Render(fg, minimal, wFgMin, hFgMin);
+    if (f[(size_t)wFg * 30 + 8] != Rgba(47, 217, 79) || wFgMin <= wMin || wFgMin >= kWidth) {
+        printf("Perf overlay: FAIL frame generation's tile (minimal %u px wide, %u without)\n", wFgMin, wMin);
+        ++fails;
+    }
     // fpsVR's head-locked overlay (0.45 m ahead, 0.20 m down, face 15 degrees up) is PoseAt(0, -24, -9).
     {
         const qvfr::hud::Pose p = qvfr::hud::PoseAt(0, -24, -9);
@@ -226,7 +238,9 @@ int RunPerfOverlay() {
         const bool ok = SaveBmp(sp + "_full.bmp", a, wFull, hFull) && SaveBmp(sp + "_minimal.bmp", b, wMin, hMin) &&
                         SaveBmp(sp + "_measuring.bmp", e, wEmpty, hEmpty) &&
                         SaveBmp(sp + "_slow.bmp", d, wNoDlss, hNoDlss) &&
-                        SaveBmp(sp + "_slow_minimal.bmp", c, wSlow, hSlow);
+                        SaveBmp(sp + "_slow_minimal.bmp", c, wSlow, hSlow) &&
+                        SaveBmp(sp + "_framegen.bmp", f, wFg, hFg) &&
+                        SaveBmp(sp + "_framegen_minimal.bmp", fMin, wFgMin, hFgMin);
         printf("Perf overlay: pictures %s %s_*.bmp\n", ok ? "saved to" : "NOT saved to", prefix);
     }
     printf("Perf overlay: %s\n", fails ? "FAIL" : "OK");

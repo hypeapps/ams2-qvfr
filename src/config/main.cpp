@@ -717,6 +717,17 @@ void BindModel(Rml::Context* ctx) {
         Set("mvr", "mode", on ? last : "off");
     });
     rs("rs_mvr", [](const Settings& a, const Settings& b) { return a.mvr != b.mvr; });
+    // --- Frame generation ([framegen]): live, but it starts with the game.
+    rs("rs_framegen", [](const Settings& a, const Settings& b) { return a.framegen == "off" && b.framegen != "off"; });
+    c.BindFunc("framegen", [](Rml::Variant& v) { v = Rml::String(g.s.framegen); }, [](const Rml::Variant& v) {
+        const Rml::String m = v.Get<Rml::String>();
+        if (m != g.s.framegen) Set("framegen", "mode", m);
+    });
+    c.BindFunc("framegen_below", [](Rml::Variant& v) { v = g.s.framegenBelow; }, [](const Rml::Variant& v) {
+        const int n = std::clamp((int)std::lround(VarFloat(v)), 50, 98);
+        if (n != g.s.framegenBelow) Set("framegen", "auto_below_percent", std::to_string(n));
+    });
+    toggle("framegen_flow", [] { return g.s.framegenFlow; }, [](bool on) { Set("framegen", "optical_flow", on ? "1" : "0"); });
     // --- Rendering: NVIDIA DLSS ([dlaa], docs/dlaa.md). The DLL row on the Files page depends on it. DLSS5 runs on
     // DLSS's motion vectors and depth, so DLSS off turns it off too and DLSS5 on turns DLSS on.
     toggle("dlss", [] { return g.s.dlss; }, [](bool on) {

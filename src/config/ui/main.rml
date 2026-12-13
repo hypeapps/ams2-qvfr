@@ -194,32 +194,12 @@
                             <div class="switch"><input type="checkbox" data-checked="gaze_overlay"/><div class="knob"/></div>
                         </div>
                     </div>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="chead"><span class="ctitle">Rendering</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="banner gaze-warn" data-if="mvr &amp;&amp; mvr_refused">
-                        <span class="banner-title">Multi-View Rendering (MVR) could not start ({{ log_when }}).</span>
-                        The graphics card does not support it. Quad views work without it, with more CPU time per frame.
-                    </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Multi-View Rendering (MVR) <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
-                            <div class="desc">The outer view of each eye draws the scene of its sharp area in the same pass, which saves CPU time every frame.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="mvr"/><div class="knob"/></div>
+                            <div class="name">Focus position</div>
+                            <div class="desc">Horizontal: + moves the focus of both eyes away from the nose. Vertical: + moves it up</div>
                         </div>
                     </div>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="chead"><span class="ctitle">Focus position</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="cintro">Horizontal: + moves the focus of both eyes away from the nose. Vertical: + moves it up.</div>
                     <div class="panels">
                         <div class="panel">
                             <div class="name">With eye tracking</div>
@@ -248,6 +228,75 @@
                                 <div class="slider"><div class="rail"><div class="fill" data-style-width="((fixed_offset_y + 50) / 100 * 100) + '%'"/></div><input type="range" min="-50" max="50" step="1" data-value="fixed_offset_y"/></div>
                                 <div class="value"><span class="num">{{ fixed_offset_y }}</span><span class="unit">%</span></div>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Rendering</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="banner gaze-warn" data-if="mvr &amp;&amp; mvr_refused">
+                        <span class="banner-title">Multi-View Rendering (MVR) could not start ({{ log_when }}).</span>
+                        The graphics card does not support it. Quad views work without it, with more CPU time per frame.
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Multi-View Rendering (MVR) <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
+                            <div class="desc">The outer view of each eye draws the scene of its sharp area in the same pass, which saves CPU time every frame.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="mvr"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Frame generation</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; path == 'openvr'">
+                        <span class="banner-title">Frame generation works only with OpenXR.</span>
+                        Choose OpenXR as the VR API above and restart the game.
+                    </div>
+                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; !quad">
+                        <span class="banner-title">Frame generation needs quad views.</span>
+                        Turn them on above and restart the game.
+                    </div>
+                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; game_taa_off">
+                        <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
+                        Frame generation needs TAA: choose it in the game's graphics options. It does not run with MSAA.
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Generated frames <span class="tag" data-if="rs_framegen">Game restart needed</span></div>
+                            <div class="desc">A picture of the mod's own between two frames of the game, so 36 become 72. Experimental: for PCs that cannot hold the refresh rate. Fences and cables can break up</div>
+                        </div>
+                        <div class="control">
+                            <div class="seg">
+                                <button data-class-on="framegen == 'off'" data-event-click="framegen = 'off'">Off</button>
+                                <button data-class-on="framegen == 'auto'" data-event-click="framegen = 'auto'">Automatic</button>
+                                <button data-class-on="framegen == '2x'" data-event-click="framegen = '2x'">2x</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="framegen == 'auto'">
+                        <div class="label">
+                            <div class="name">Turn on below</div>
+                            <div class="desc">Share of the headset's refresh rate the game has to fall under</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="((framegen_below - 50) / 48 * 100) + '%'"/></div><input type="range" min="50" max="98" step="1" data-value="framegen_below"/></div>
+                            <div class="value"><span class="num">{{ framegen_below }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="framegen != 'off'">
+                        <div class="label">
+                            <div class="name">NVIDIA optical flow</div>
+                            <div class="desc">Finds the motion of fences and windscreen stickers, which the game gives none for. NVIDIA RTX only</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="framegen_flow"/><div class="knob"/></div>
                         </div>
                     </div>
                 </div>
