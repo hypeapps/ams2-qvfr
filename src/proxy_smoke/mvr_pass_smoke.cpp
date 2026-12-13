@@ -36,8 +36,6 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
-#include <nvapi.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -49,6 +47,8 @@
 #include "hooks.h"
 #include "mvr_pass.h"
 #include "mvr_vs.h"
+#include "smoke_device.h"
+#include "sun_fx.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -57,9 +57,8 @@ namespace {
 const char kHlsl[] = R"(
 cbuffer Cam : register(b0) { row_major float4x4 proj; };
 struct VsOut { float4 pos : SV_Position; float3 vp : VIEWPOS; };
-VsOut VS(uint id : SV_VertexID) {
+VsOut Corner(uint q, uint k) {
     const float2 c[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1)};
-    uint q = id / 6, k = id % 6;
     uint qx = q % 6, qy = q / 6;
     float z = 2.0 + (float)((qx + 2 * qy) % 3) * 0.75 + c[k].x * 0.3;  // tilted: a depth slope for the bias check
     float2 t = float2(-1.2, -1.0) + (float2(qx, qy) + c[k] * 0.9) * 0.4;
@@ -68,6 +67,12 @@ VsOut VS(uint id : SV_VertexID) {
     o.pos = mul(float4(o.vp, 1), proj);
     return o;
 }
+VsOut VS(uint id : SV_VertexID) { return Corner(id / 6, id % 6); }
+// The quad's number from the draw's own instance number (from 0 in every draw) and from per-instance data (from the
+// draw's first instance): both views must get the same ones.
+VsOut VSInst(uint id : SV_VertexID, uint inst : SV_InstanceID, uint quad : QUAD) {
+    return Corner((quad + inst + 10 * (quad / 10)) / 2, id % 6);
+}
 struct PsOut { float4 color : SV_Target0; float lin : SV_Target1; };
 PsOut PS(VsOut i) {
     PsOut o;
@@ -75,13 +80,21 @@ PsOut PS(VsOut i) {
     o.lin = i.vp.z;
     return o;
 }
-struct ClipOut { float4 pos : SV_Position; float3 vp : VIEWPOS; float4 clip : SV_ClipDistance0; };
+// What the patch refuses: clip distances of its own, by instancing an array slice of its own.
+#ifdef INSTANCING
+#define OWN uint own : SV_RenderTargetArrayIndex
+#define OWN_VALUE 0
+#else
+#define OWN float4 own : SV_ClipDistance0
+#define OWN_VALUE float4(1, 1, 1, 1)
+#endif
+struct ClipOut { float4 pos : SV_Position; float3 vp : VIEWPOS; OWN; };
 ClipOut VSClip(uint id : SV_VertexID) {
     float2 uv = float2(id & 1, id >> 1);
     ClipOut o;
     o.pos = float4(lerp(-0.2, 0.2, uv.x), lerp(0.2, -0.2, uv.y), 0.0, 1);
     o.vp = float3(0, 0, 0);
-    o.clip = float4(1, 1, 1, 1);
+    o.own = OWN_VALUE;
     return o;
 }
 cbuffer Own3 : register(b3) { float4 own; };
@@ -124,7 +137,8 @@ constexpr uint32_t kMagenta = 0xFFFF00FFu;
 
 ComPtr<ID3DBlob> Compile(const char* entry, const char* target) {
     ComPtr<ID3DBlob> code, err;
-    if (FAILED(D3DCompile(kHlsl, sizeof(kHlsl) - 1, "mvr_pass_smoke", nullptr, nullptr, entry, target,
+    const D3D_SHADER_MACRO inst[] = {{"INSTANCING", "1"}, {}};
+    if (FAILED(D3DCompile(kHlsl, sizeof(kHlsl) - 1, "mvr_pass_smoke", g_smokeInstancing ? inst : nullptr, nullptr, entry, target,
                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
         printf("D3DCompile %s: %s\n", entry, err ? (const char*)err->GetBufferPointer() : "?");
         return nullptr;
@@ -168,7 +182,9 @@ struct Targets {
 struct Scene {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
-    ComPtr<ID3D11VertexShader> vs, vsClip, vsFull, vsSlot3;
+    ComPtr<ID3D11VertexShader> vs, vsClip, vsFull, vsSlot3, vsInst;
+    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11Buffer> quadIds, indices;
     ComPtr<ID3D11PixelShader> ps, psMagenta, psMask;
     ComPtr<ID3D11Buffer> camOuter, camFocus;
     Targets game, focus;  // the game's (outer size) and the fake focus clones
@@ -246,6 +262,10 @@ void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
         if (v) v->Release();
     if (dsv) dsv->Release();
     if (!g_bindFirst) BindG(t);
+    // As the game: a viewport at its full size first, then the target's before the first draw.
+    const D3D11_VIEWPORT full{0, 0, (float)kW, (float)kH, 0, 1};
+    c->VSSetShader(g_s.vsClip.Get(), nullptr, 0);
+    c->RSSetViewports(1, &full);
     D3D11_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1};
     c->RSSetViewports(1, &vp);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -256,7 +276,16 @@ void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
     c->VSSetConstantBuffers(0, 4, cbs);
     c->VSSetShader(g_s.vs.Get(), nullptr, 0);
     c->PSSetShader(g_s.ps.Get(), nullptr, 0);
-    c->Draw(kQuads * 6, 0);
+    // The grid: ten quads by one draw, ten by an instanced one and ten by an indexed instanced one.
+    c->Draw(10 * 6, 0);
+    const UINT stride = 4, offset = 0;
+    c->IASetInputLayout(g_s.layout.Get());
+    c->IASetVertexBuffers(0, 1, g_s.quadIds.GetAddressOf(), &stride, &offset);
+    c->IASetIndexBuffer(g_s.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+    c->VSSetShader(g_s.vsInst.Get(), nullptr, 0);
+    c->DrawInstanced(6, 10, 0, 10);
+    c->DrawIndexedInstanced(6, kQuads - 20, 0, 0, 20);
+    c->IASetInputLayout(nullptr);
     if (!magenta) return;
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     c->VSSetShader(g_slotVs ? g_s.vsSlot3.Get() : g_s.vsClip.Get(), nullptr, 0);
@@ -536,25 +565,22 @@ struct CornerRun {
 int RunMvrPass() {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
-    const bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                                        D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &dev,
-                                                        nullptr, &ctx));
-    if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
-                                                D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
-        printf("D3D11CreateDevice failed\n");
-        return 1;
-    }
+    bool debugLayer = false;
+    if (!OpenSmokeDevice(dev, ctx, debugLayer)) return 1;
     ComPtr<ID3D11InfoQueue> info;
     if (debugLayer) dev.As(&info);
     if (!qvfr::mvrvs::TestInstall(dev.Get())) {
         printf("MVR pass: the VS hook could not be installed or NVAPI is not available (not NVIDIA?): SKIPPED\n");
         return 0;
     }
-    NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};
-    q.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
-    if (NvAPI_D3D_QueryMultiViewSupport(dev.Get(), &q) != NVAPI_OK || !q.bMultiViewSupported) {
+    if (qvfr::mvrvs::DeviceApi(dev.Get()) == qvfr::mvrvs::Api::None) {
         printf("MVR pass: no Multi-View Rendering on this GPU: SKIPPED\n");
         return 0;
+    }
+    // By instancing the plain draws get their second view in the sun effects module's hooks.
+    if (g_smokeInstancing && !qvfr::sunfx::TestInstall(dev.Get(), ctx.Get())) {
+        printf("MVR pass: FAIL (the draw hooks could not be installed)\n");
+        return 1;
     }
     g_s.dev = dev.Get();
     g_s.ctx = ctx.Get();
@@ -562,8 +588,8 @@ int RunMvrPass() {
     ComPtr<ID3DBlob> vsCode = Compile("VS", "vs_5_0"), clipCode = Compile("VSClip", "vs_5_0"),
                      fullCode = Compile("VSFull", "vs_5_0"), psCode = Compile("PS", "ps_5_0"),
                      magCode = Compile("PSMagenta", "ps_5_0"), maskCode = Compile("PSMask", "ps_5_0"),
-                     slot3Code = Compile("VSSlot3", "vs_5_0");
-    if (!vsCode || !clipCode || !fullCode || !psCode || !magCode || !maskCode || !slot3Code) return 1;
+                     slot3Code = Compile("VSSlot3", "vs_5_0"), instCode = Compile("VSInst", "vs_5_0");
+    if (!vsCode || !clipCode || !fullCode || !psCode || !magCode || !maskCode || !slot3Code || !instCode) return 1;
     qvfr::mvrvs::TestSetEnabled(true);
     auto vsMake = [&](ID3DBlob* b, ComPtr<ID3D11VertexShader>& out) {
         return SUCCEEDED(dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &out));
@@ -573,11 +599,24 @@ int RunMvrPass() {
     };
     bool made = vsMake(vsCode.Get(), g_s.vs) && vsMake(clipCode.Get(), g_s.vsClip) && vsMake(fullCode.Get(), g_s.vsFull) &&
                 psMake(psCode.Get(), g_s.ps) && psMake(magCode.Get(), g_s.psMagenta) && psMake(maskCode.Get(), g_s.psMask) &&
-                vsMake(slot3Code.Get(), g_s.vsSlot3);
+                vsMake(slot3Code.Get(), g_s.vsSlot3) && vsMake(instCode.Get(), g_s.vsInst);
+    {
+        const D3D11_INPUT_ELEMENT_DESC el{"QUAD", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1};
+        UINT ids[kQuads];
+        for (UINT i = 0; i < kQuads; ++i) ids[i] = i;
+        const uint16_t idx[6] = {0, 1, 2, 3, 4, 5};
+        const D3D11_BUFFER_DESC vb{sizeof(ids), D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, 0, 0};
+        const D3D11_BUFFER_DESC ib{sizeof(idx), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
+        const D3D11_SUBRESOURCE_DATA vd{ids, 0, 0}, id{idx, 0, 0};
+        made = made &&
+               SUCCEEDED(dev->CreateInputLayout(&el, 1, instCode->GetBufferPointer(), instCode->GetBufferSize(),
+                                                &g_s.layout)) &&
+               SUCCEEDED(dev->CreateBuffer(&vb, &vd, &g_s.quadIds)) && SUCCEEDED(dev->CreateBuffer(&ib, &id, &g_s.indices));
+    }
     const bool slotMarked = !qvfr::mvrvs::IsPatched(g_s.vsSlot3.Get()) && qvfr::mvrvs::SlotClash(g_s.vsSlot3.Get()) &&
                             !qvfr::mvrvs::SlotClash(g_s.vsClip.Get()) && !qvfr::mvrvs::SlotClash(g_s.vs.Get()) &&
                             qvfr::mvrvs::TestGet().slotClash == 1;
-    const bool vsPatched = qvfr::mvrvs::IsPatched(g_s.vs.Get()) && !qvfr::mvrvs::IsPatched(g_s.vsClip.Get()) &&
+    const bool vsPatched = qvfr::mvrvs::IsPatched(g_s.vs.Get()) && qvfr::mvrvs::IsPatched(g_s.vsInst.Get()) && !qvfr::mvrvs::IsPatched(g_s.vsClip.Get()) &&
                            qvfr::mvrvs::IsPatched(g_s.vsFull.Get());
 
     const double sx = 2 / (kX1 - kX0), ox = -(kX1 + kX0) / (kX1 - kX0);
@@ -1320,8 +1359,11 @@ int RunMvrPass() {
         }
     }
 
-    const bool countsOk = vsPatched && !outerSkip && st.passes == 1 && st.stashValid && st.stashed == 3 &&
-                          st.masks == 1 && st.mapFailures == 0 && st.patchedSets >= 1 && st.plainSets == 1 &&
+    // The grid's three draws, two of them with per-instance data.
+    const bool instOk = st.inst == g_smokeInstancing && st.viewDraws == (g_smokeInstancing ? 3u : 0u) &&
+                        st.twinDraws == (g_smokeInstancing ? 2u : 0u);
+    const bool countsOk = vsPatched && instOk && !outerSkip && st.passes == 1 && st.stashValid && st.stashed == 3 &&
+                          st.masks == 1 && st.mapFailures == 0 && st.patchedSets >= 1 && st.plainSets == 2 &&
                           st.cbRebinds == 1 && st.copiedBack == 3 && st.viewsFailures == 0 && st.jitterKnown &&
                           !st.faulted && buildSkip && focusSkip && buildRuns1 == 0 && focusRuns1 == 0 &&
                           focusFinish == 2 && st2.fills == 1 && st2.failures == 0 && st2.focusSkipped == 2;
@@ -1458,7 +1500,7 @@ int RunMvrPass() {
         const int kPx = (int)(r.fw * r.fh), kOPx = (int)(r.ow * r.oh);
         const bool one = kRead && kSt.corner && kSt.sr == r.sr && kSt.sw == r.sw && kSt.sh == r.sh &&
                          kSt.stashValid && kSt.stashed == 3 && kSt.masks == 1 && kSt.mapFailures == 0 &&
-                         kSt.oddViewports == 0 && kSt.copiedBack == 3 && kSt.plainSets == 1 && kSt.native == 0 &&
+                         kSt.oddViewports == 0 && kSt.copiedBack == 3 && kSt.plainSets == 2 && kSt.native == 0 &&
                          r.skipBuild && r.skipFocus && r.st2.fills == 1 && r.st2.failures == 0 && kOBig * 200 <= kOPx &&
                          kOL * 100 <= kOPx && kOD * 200 <= kOPx && kOMMax < 0.01 && kMag > 0 && kMag == kMagRef &&
                          kCov > kPx / 2 && kBig * 200 <= kPx && kLOff * 100 <= kPx && kDOff * 200 <= kPx &&

@@ -266,6 +266,7 @@ struct Gpu {
     ComPtr<ID3D11Buffer> psRowsCb;  // B9c: the patched pixel shaders' rows (S and O, UV scale, magic) in PS slot 3
     uint32_t depthCbData[8] = {};  // in depthCb: bias steps, slope scale (float bits), corner width, height, dilate
     bool failed = false;
+    mvrvs::Api api = mvrvs::Api::None;  // how the device draws the second view
 };
 Gpu g_g;
 
@@ -323,6 +324,7 @@ bool EnsureGpu(ID3D11DeviceContext* c) {
     const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, &init, &g.depthCb);
     memset(g.depthCbData, 0, sizeof(g.depthCbData));
+    g.api = mvrvs::DeviceApi(g.dev.Get());
     if (FAILED(hr)) {
         Log("MVR G-buffer: ERROR: the module's D3D11 objects could not be made (0x%08lX); off for this device",
             (unsigned long)hr);
@@ -608,6 +610,14 @@ struct Pass {
     int jitterTries = 0;
     float jit[2] = {};
     float rows[mvrvs::kCbRows][4] = {};  // VS slot 3 (mvr_vs.h); view 0's key row stays zero (off) until B20 K2
+    // By instancing: VS slot 3 gets view 1's map to its whole clip space (window: sx, ox, sy, oy with the jitter) and the
+    // key row with its slice (keySlice: as uploaded); rows above still give the PS rows. Viewport 1 is view 1's corner,
+    // set before a two-view draw after each change that may move the viewports (vpCheck).
+    bool inst = false;
+    float window[4] = {};
+    NvU32 keySlice = 0;
+    UINT otherCw = 0, otherCh = 0;  // corner layout: the size of focus's clones of the targets of another size
+    unsigned viewDraws = 0, keyOffDraws = 0, twinDraws = 0, lostDraws = 0;
     NvU32 views = 1;
     ID3D11Buffer* slot3 = nullptr;  // the game's binding of VS slot 3 (referenced)
     UINT slot3First = 0, slot3Num = 0;
@@ -672,7 +682,7 @@ struct Pass {
 };
 Pass g_p;
 // The module's rows with view 0's key are in VS slot 3 now (the MVR part of a pass in the corner layout).
-bool CornerKeyBound() { return t_pass && g_p.corner; }
+bool CornerKeyBound() { return t_pass && g_p.corner && !g_p.inst; }
 // B20 K5a: viewport sizes compared within half a pixel (the clones' viewport fix scales 2117 to 1996.0001).
 bool Near(float a, float b) { return std::fabs(a - b) < 0.5f; }
 // A viewport at (0, 0) of fw x fh times k (1, 1/2 or 1/4; the game's rounding down or up of each axis) becomes tw x th
@@ -776,6 +786,9 @@ struct Stats {
     uint64_t corner[2] = {}, oddViewports = 0;  // B20 K2: passes in the corner layout per eye
     uint64_t vpFixes[2] = {};  // B20 K5a: viewports set to the slices' before a draw (G-buffer, forward)
     uint64_t sr[2] = {};  // S2.2: passes at DLSS SR's render sizes per eye
+    // By instancing (G-buffer, forward): passes, draws with doubled instances, of them with a doubled input layout,
+    // draws with instances of their own and one view, draws whose instances could not be doubled.
+    uint64_t instPasses[2] = {}, viewDraws[2] = {}, twinDraws[2] = {}, keyOffDraws[2] = {}, lostDraws[2] = {};
 };
 Stats g_st, g_tot;
 std::string g_lastFail;  // the latest pass failure (logged once per text)
@@ -1118,7 +1131,27 @@ void FwdRefused(const char* why) {
 // Test (smoke) snapshot of the latest pass.
 TestState g_test;
 
+// VS slot 3 of the pass (FillM, SetRows; by instancing also a change of view 1's slice).
+void UploadRows(ID3D11DeviceContext* c) {
+    Pass& p = g_p;
+    Internal in;
+    if (!p.inst) {
+        c->UpdateSubresource(g_g.rowsCb.Get(), 0, nullptr, p.rows, 0, 0);
+        return;
+    }
+    const float* w = p.window;
+    float r[mvrvs::kCbRows][4] = {{w[0], 0, 0, w[1]}, {0, w[2], 0, w[3]}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+    const uint32_t key[2] = {dxbc::kMvrVsMagic, p.viewSlice};
+    memcpy(r[mvrvs::kCbInstKeyRow], key, sizeof(key));
+    c->UpdateSubresource(g_g.rowsCb.Get(), 0, nullptr, r, 0, 0);
+    p.keySlice = p.viewSlice;
+}
+
 bool SetViews(ID3D11DeviceContext* c, NvU32 views) {
+    if (g_p.inst) {  // the draws double their instances (DrawViews); a single instance is view 0 anyway
+        if (views > 1 && g_p.mFilled && g_p.keySlice != g_p.viewSlice) UploadRows(c);
+        return true;
+    }
     NV_MULTIVIEW_PARAMS p = {};
     p.version = NV_MULTIVIEW_PARAMS_VER;
     p.numViews = views;
@@ -1187,6 +1220,12 @@ void Fail(const char* where, unsigned long code) {
     t_step = nullptr;
     g_on = false;
     if (t_pass && Imm()) SetViews(Imm(), 1);
+    if (t_pass && Imm() && g_p.inst)  // the key must not meet the game's own instanced draws
+        Guard([] {
+            t_internal = true;
+            ID3D11Buffer* none = nullptr;
+            Imm()->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &none);
+        });
     t_pass = false;
     t_internal = false;
     g_test.faulted = true;
@@ -1587,6 +1626,8 @@ void BuildRows(Pass& p, const Win& win) {
     // A target of another size (Pass::other): view 1 fills its focus clone's corner of it.
     const double a = p.otherA ? p.otherA : (double)p.fw / p.sw, b = p.otherB ? p.otherB : (double)p.fh / p.sh;
     const double sx = win.sx, sy = win.sy;
+    const float window[4] = {(float)sx, (float)ox, (float)sy, (float)oy};
+    memcpy(p.window, window, sizeof(window));
     const float rows[8][4] = {
         {(float)(a * sx), 0, 0, (float)(a * ox + a - 1)},
         {0, (float)(b * sy), 0, (float)(b * oy + 1 - b)},
@@ -1600,7 +1641,7 @@ void BuildRows(Pass& p, const Win& win) {
     memcpy(p.rows, rows, sizeof(rows));
     float(*v0)[4] = p.rows + mvrvs::kCbView0Row;
     memset(v0, 0, sizeof(float) * 4 * (mvrvs::kCbRows - mvrvs::kCbView0Row));
-    if (!p.corner) return;  // the key stays zero: view 0 as drawn
+    if (!p.corner || p.inst) return;  // the key stays zero: view 0 as drawn
     const double a0 = (double)p.w / p.sw, b0 = (double)p.h / p.sh;
     const float rows0[8][4] = {
         {(float)a0, 0, 0, (float)(a0 - 1)},
@@ -1653,8 +1694,8 @@ void FillM(ID3D11DeviceContext* c) {
     p.jitterKnown = known;
     if (known) memcpy(p.jit, j, sizeof(j));
     BuildRows(p, g_win[p.eye]);
+    UploadRows(c);
     Internal in;
-    c->UpdateSubresource(g_g.rowsCb.Get(), 0, nullptr, p.rows, 0, 0);
     if (p.forward || g_gbufPsOn) {
         float r[dxbc::kMvrPsRows][4];
         PsRows(p, r);
@@ -2388,6 +2429,14 @@ void CompositeDraw(ID3D11DeviceContext* c, const mvrps::Info& info) {
 // patched or not needing it), else one; a patched PS gets the rows in slot 3 and focus's copies of its screen textures.
 bool SwitchOther(ID3D11DeviceContext* c);  // below
 
+// By instancing the view number is an output of the patched VS: behind another VS a patched PS must not see the rows'
+// magic value (the input is undefined there).
+void DropPsRows(ID3D11DeviceContext* c) {
+    if (DrawCb3(c) != g_g.psRowsCb.Get()) return;
+    Internal in;
+    c->PSSetConstantBuffers(mvrps::kCbSlot, 1, &g_p.psSlot3);
+}
+
 void ForwardDraw(ID3D11DeviceContext* c) {
     Pass& p = g_p;
     if (p.paused && p.otherCand && !p.failed) SwitchOther(c);
@@ -2396,6 +2445,7 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         ++p.draws;
         ++p.plainDraws;
         if (p.views != 1 && SetViews(c, 1)) p.views = 1;
+        if (p.inst && !p.vsPatched) DropPsRows(c);
         if (p.diag) DiagDraw(c, "forward (paused)", -1);
         return;
     }
@@ -2447,6 +2497,7 @@ void ForwardDraw(ID3D11DeviceContext* c) {
         }
         BindTex(c, 0, mvrps::kTextures, tex);
     }
+    if (p.inst && !p.vsPatched) DropPsRows(c);
     if (!p.vsPatched)
         ++p.vsPlainDraws;
     else if (!psOk)
@@ -2465,7 +2516,10 @@ void ForwardDraw(ID3D11DeviceContext* c) {
 // With one view the patched PS draw as the original whatever slot 3 holds.
 void GbufDraw(ID3D11DeviceContext* c) {
     Pass& p = g_p;
-    if (p.views != 2) return;
+    if (p.views != 2) {
+        if (p.inst && p.gbufPsBound) DropPsRows(c);
+        return;
+    }
     mvrps::Info info;
     {
         ID3D11PixelShader* ps = DrawPs(c);
@@ -2884,6 +2938,7 @@ void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp) {
 }
 
 void SetPassViewport(ID3D11DeviceContext* c, bool slices);
+void DropViewport1(ID3D11DeviceContext* c);
 
 // The game's state as before the MVR part: its viewport, one view, its slot 3 and PS slots, its targets (rebind).
 // Each step can run again (a fault's recovery after a part of it ran).
@@ -2893,6 +2948,7 @@ void RestoreGame(ID3D11DeviceContext* c, bool rebind) {
     t_pass = false;
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
+    if (p.inst) DropViewport1(c);
     RestoreSlot3(c);
     if (p.forward || p.gbufPsBound) RestorePsSlots(c);
     if (rebind) {
@@ -2952,10 +3008,12 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     // drawn by default; a farther depth thins out the crowd in the stands, B9d run 3, and in the game
                     // outer's stands changed with K4's conservative copy). Mode 3: outer's velocity pass gets a
                     // conservative copy (g_velOut).
-                    const bool fwd = p.forward, stash = !fwd || g_fwdDepth == 2, bias = stash || g_fwdDepth == 1;
+                    // By instancing view 0 is drawn as the game draws it: exact.
+                    const bool fwd = p.forward, stash = !p.inst && (!fwd || g_fwdDepth == 2),
+                               bias = !p.inst && (stash || g_fwdDepth == 1);
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
-                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other) OuterVelocityDepth(c, cp);
+                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other && !p.inst) OuterVelocityDepth(c, cp);
                 } else {
                     BackColor(c, cp);
                 }
@@ -2971,6 +3029,11 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
     for (Stats* st : {&g_st, &g_tot}) {
         st->nativeT[p.forward] += p.nativeUsed;
         st->copiedT[p.forward] += p.copiedBack;
+        st->instPasses[p.forward] += p.inst;
+        st->viewDraws[p.forward] += p.viewDraws;
+        st->twinDraws[p.forward] += p.twinDraws;
+        st->keyOffDraws[p.forward] += p.keyOffDraws;
+        st->lostDraws[p.forward] += p.lostDraws;
     }
     if (spans) gpu::SpanEnd(p.eye ? gpu::CopyBackR : gpu::CopyBackL);
     t_step = "the extract of slice 1";
@@ -2978,6 +3041,7 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
     if (p.mapFailures) PassFailed(p, "a target could not be mapped to a copy");
     if (p.viewsFailures) PassFailed(p, "SetMultiViewMode failed");
     if (p.cbGame) PassFailed(p, "the game bound VS slot 3");
+    if (p.lostDraws) PassFailed(p, "an indirect draw (its instances cannot be doubled)");
     if (p.oddViewports) PassFailed(p, "a viewport of another size in the corner layout");
     if (!p.failed) {
         if (p.forward) {
@@ -3054,6 +3118,8 @@ ComPtr<ID3D11Resource> MainOf(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11
     return r;
 }
 
+void NoteLayout(ID3D11DeviceContext* c);  // below
+
 // The MVR part of outer's pass starts on `main` (the depth of the first targets): null, or why the pass runs plain.
 // The caller binds the targets after it, through the detour.
 const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_t* task, double t0, bool forward,
@@ -3117,6 +3183,8 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     p.fh = cd.Height;
     p.corner = corner;
     p.sr = SrScene();
+    p.inst = g_g.api == mvrvs::Api::Instanced;
+    p.vpCheck = p.inst;
     p.sw = corner ? std::max(md.Width, cd.Width) : md.Width;
     p.sh = corner ? std::max(md.Height, cd.Height) : md.Height;
     p.t0 = t0;
@@ -3148,7 +3216,10 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     // The forward pass picks the views at each draw (its PS counts too).
     if (!forward && patched && SetViews(c, 2)) p.views = 2;
     t_pass = true;
-    if (corner) {  // B20 K2: the slices' viewport while a patched VS draws
+    if (p.inst) {
+        NoteLayout(c);
+        SetPassViewport(c, true);
+    } else if (corner) {  // B20 K2: the slices' viewport while a patched VS draws
         p.vpOuter = !patched;
         if (patched) SetPassViewport(c, true);
     }
@@ -3160,6 +3231,16 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
 // hook, which notes the engine's request (MapViewports leaves it as it is now).
 void SetPassViewport(ID3D11DeviceContext* c, bool slices) {
     Pass& p = g_p;
+    if (p.inst) {  // view 0 keeps the game's: only its share of outer's size is noted
+        if (!slices) return;
+        p.vpCheck = true;
+        D3D11_VIEWPORT v{};
+        UINT one = 1;
+        c->RSGetViewports(&one, &v);
+        float k = 1;
+        if (p.corner && one && MapScaled(v, p.w, p.h, p.w, p.h, &k)) p.vpScale = k;
+        return;
+    }
     D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
     UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
     c->RSGetViewports(&n, vp);
@@ -3179,12 +3260,92 @@ void SetPassViewport(ID3D11DeviceContext* c, bool slices) {
     c->RSSetViewports(n, vp);
 }
 
+// By instancing, after the pass: viewport 0 alone, as the game sets it.
+void DropViewport1(ID3D11DeviceContext* c) {
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    c->RSGetViewports(&n, vp);
+    if (n < 2) return;
+    Internal in;
+    clones::RawScope raw;
+    c->RSSetViewports(1, vp);
+}
+
+void LogViewportFix(const char* where, UINT n, const D3D11_VIEWPORT* vp);  // below
+
+// By instancing, before a draw with two views once after each change that may move the viewports: viewport 0 is the
+// game's, viewport 1 the same part of focus's corner. In the corner layout one left at the slices', the game's or outer's
+// view size is set to outer's; a draw at another one gives no image of focus (the pass fails).
+void SetViewViewports(ID3D11DeviceContext* c, const char* where) {
+    Pass& p = g_p;
+    if (!p.vpCheck || p.paused) return;
+    p.vpCheck = false;
+    D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+    UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    c->RSGetViewports(&n, vp);
+    if (!n) return;
+    D3D11_VIEWPORT v0 = vp[0], v1 = v0;
+    bool mapped = false;
+    if (p.corner) {
+        float k = 1;
+        mapped = MapScaled(v1, p.w, p.h, p.fw, p.fh, &k);
+        if (!mapped && (MapScaled(v0, p.sw, p.sh, p.w, p.h, &k) || (g_sz.gw && MapScaled(v0, g_sz.gw, g_sz.gh, p.w, p.h, &k)) ||
+                        (g_sz.ow && MapScaled(v0, g_sz.ow, g_sz.oh, p.w, p.h, &k)))) {
+            LogViewportFix(where, n, vp);
+            v1 = v0;
+            mapped = MapScaled(v1, p.w, p.h, p.fw, p.fh, &k);
+        }
+        if (!mapped) {
+            ++p.oddViewports;
+            Guard([&] { LogOddViewport(c, v0, nullptr); });
+        }
+        if (mapped) p.vpScale = k;
+        if (p.other) {
+            if (mapped && k == 1) {  // a full-size viewport would draw past the smaller target
+                ++p.oddViewports;
+                Guard([&] { LogOddViewport(c, v0, nullptr); });
+            }
+            v1.Width = (float)p.otherCw;
+            v1.Height = (float)p.otherCh;
+        }
+    }
+    if (!mapped) {  // focus's share of the viewport the game set
+        const auto share = [](float v, double s) {
+            const double x = v * s, whole = std::round(x);
+            return (float)(std::fabs(x - whole) < 1e-3 ? whole : x);
+        };
+        v1.Width = share(v0.Width, p.otherA ? p.otherA : (double)p.fw / p.w);
+        v1.Height = share(v0.Height, p.otherB ? p.otherB : (double)p.fh / p.h);
+    }
+    const D3D11_VIEWPORT both[2] = {v0, v1};
+    if (n == 2 && !memcmp(both, vp, sizeof(both))) return;
+    Internal in;
+    clones::RawScope raw;
+    c->RSSetViewports(2, both);
+}
+
 // B20 K5a: before a draw with two views in the corner layout, once after each change that may move the viewport: the
 // slices' viewport, else set (a viewport left at outer's size draws view 0 squeezed by M_0 and view 1 cut off).
 std::string g_vpFixLog;
 int g_vpFixLogs = 0;
+void LogViewportFix(const char* where, UINT n, const D3D11_VIEWPORT* vp) {
+    Pass& p = g_p;
+    ++p.vpFixes;
+    char b[256];
+    snprintf(b, sizeof(b), "%s pass of outer %s at a %s draw: %u viewports, the first %.4f x %.4f at (%.1f, %.1f)",
+             p.forward ? "forward" : "G-buffer", kEye[p.eye < 0 ? 0 : p.eye & 1], where, n, n ? vp[0].Width : 0.0f,
+             n ? vp[0].Height : 0.0f, n ? vp[0].TopLeftX : 0.0f, n ? vp[0].TopLeftY : 0.0f);
+    if (g_vpFixLogs < 12 && g_vpFixLog != b) {
+        ++g_vpFixLogs;
+        g_vpFixLog = b;
+        const uint32_t w = p.inst ? p.w : p.sw, h = p.inst ? p.h : p.sh;
+        Log("MVR G-buffer: B20 corner layout: the %s; set to the %s %u x %u (outer %u x %u)", b,
+            p.inst ? "outer's" : "slices'", w, h, p.w, p.h);
+    }
+}
 void CheckPassViewport(ID3D11DeviceContext* c, const char* where) {
     Pass& p = g_p;
+    if (p.inst) return SetViewViewports(c, where);
     if (!p.vpCheck || !p.corner || p.vpOuter || p.paused) return;
     p.vpCheck = false;
     D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
@@ -3199,17 +3360,7 @@ void CheckPassViewport(ID3D11DeviceContext* c, const char* where) {
             return;
         }
     }
-    ++p.vpFixes;
-    char b[256];
-    snprintf(b, sizeof(b), "%s pass of outer %s at a %s draw: %u viewports, the first %.4f x %.4f at (%.1f, %.1f)",
-             p.forward ? "forward" : "G-buffer", kEye[p.eye < 0 ? 0 : p.eye & 1], where, n, n ? vp[0].Width : 0.0f,
-             n ? vp[0].Height : 0.0f, n ? vp[0].TopLeftX : 0.0f, n ? vp[0].TopLeftY : 0.0f);
-    if (g_vpFixLogs < 12 && g_vpFixLog != b) {
-        ++g_vpFixLogs;
-        g_vpFixLog = b;
-        Log("MVR G-buffer: B20 corner layout: the %s; set to the slices' %u x %u (outer %u x %u)", b, p.sw, p.sh, p.w,
-            p.h);
-    }
+    LogViewportFix(where, n, vp);
     if (p.other) {  // a target of another size: only its share maps (a full-slice viewport would draw past it)
         D3D11_VIEWPORT v = n ? vp[0] : D3D11_VIEWPORT{};
         float k = 1;
@@ -3263,12 +3414,14 @@ void DiagDraw(ID3D11DeviceContext* c, const char* what, int psKind) {
     Pass& p = g_p;
     if (!p.diag) return;
     ++p.diagSeen;
-    D3D11_VIEWPORT vp{};
-    UINT n = 1;
-    c->RSGetViewports(&n, &vp);
+    D3D11_VIEWPORT both[2] = {};
+    UINT n = p.inst ? 2 : 1;
+    c->RSGetViewports(&n, both);
+    const D3D11_VIEWPORT& vp = both[0];
+    const float ew = (float)(p.inst ? p.w : p.sw), eh = (float)(p.inst ? p.h : p.sh);
     // the first 8 draws, then (run 4 of 2026-11-16: part of view 1 cut at outer's width) every draw whose viewport is
     // not the slices' (up to 40 per pass)
-    const bool slices = n && vp.TopLeftX == 0 && vp.TopLeftY == 0 && vp.Width == (float)p.sw && vp.Height == (float)p.sh;
+    const bool slices = n && vp.TopLeftX == 0 && vp.TopLeftY == 0 && vp.Width == ew && vp.Height == eh;
     if (p.diagDraws >= 8 && (slices || p.diagOdd >= 40)) return;
     if (p.diagDraws >= 8) ++p.diagOdd;
     ++p.diagDraws;
@@ -3298,9 +3451,9 @@ void DiagDraw(ID3D11DeviceContext* c, const char* what, int psKind) {
     if (rtv) rtv->Release();
     if (dsv) dsv->Release();
     Log("MVR diag:   %s draw %u (of the pass %u): views %u, vs patched %d, ps kind %d, vpOuter %d, paused %d, vpCheck %d, vp %.4f x %.4f "
-        "at (%.1f, %.1f) (%u), scissor %s %ld,%ld..%ld,%ld, %s",
+        "at (%.1f, %.1f) (%u, view 1's %.1f x %.1f), scissor %s %ld,%ld..%ld,%ld, %s",
         what, p.diagDraws, p.diagSeen, (unsigned)p.views, (int)p.vsPatched, psKind, (int)p.vpOuter, (int)p.paused,
-        (int)p.vpCheck, vp.Width, vp.Height, vp.TopLeftX, vp.TopLeftY, n, rd.ScissorEnable ? "on" : "off",
+        (int)p.vpCheck, vp.Width, vp.Height, vp.TopLeftX, vp.TopLeftY, n, both[1].Width, both[1].Height, rd.ScissorEnable ? "on" : "off",
         sc.left, sc.top, sc.right, sc.bottom, t);
 }
 
@@ -3331,6 +3484,8 @@ void PassBegin(uint8_t* task, int e, bool forward, bool live = false) {
     if (!win.valid || win.frame != g_frame) return PassRefused(forward, live, e, "no focus window in outer's pass");
     ID3D11DeviceContext* c = Imm();
     if (!c || !EnsureGpu(c)) return PassRefused(forward, live, e, "no D3D11 objects");
+    if (g_g.api == mvrvs::Api::None)
+        return PassRefused(forward, live, e, "the graphics card has no second view in this [mvr] mode");
     ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* ds = nullptr;
     c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, &ds);
@@ -3524,6 +3679,9 @@ void PassEnd(ID3D11DeviceContext* c) {
     t.corner = p.corner;
     t.sr = p.sr;
     t.oddViewports = p.oddViewports;
+    t.inst = p.inst;
+    t.viewDraws = p.viewDraws;
+    t.twinDraws = p.twinDraws;
     t.sw = p.sw;
     t.sh = p.sh;
     memcpy(t.rows[0], p.rows[0], sizeof(t.rows[0]));
@@ -4672,6 +4830,9 @@ DrawIndexedInstancedFn o_dii = nullptr;
 DrawInstancedFn o_di = nullptr;
 DrawAutoFn o_da = nullptr;
 DrawIndirectFn o_diii = nullptr, o_dii2 = nullptr;
+using IaSetLayoutFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11InputLayout*);
+IaSetLayoutFn o_iaLayout = nullptr;
+ID3D11InputLayout* g_layout = nullptr;  // bound on the immediate context (by instancing; only compared and bound again)
 bool g_d3dHooked = false;
 
 bool InPass(ID3D11DeviceContext* c) { return t_pass && !t_internal && c == Imm(); }
@@ -4695,7 +4856,7 @@ void OnVs(ID3D11DeviceContext* c, ID3D11VertexShader* vs) {
             }
             // B20 K4: in the corner layout an unpatched VS draws view 0 at outer's viewport (not while paused at
             // targets of another size, whose viewports stay the game's; the bind that ends the pause sets it).
-            if (p.corner && !p.paused && p.vpOuter == p.vsPatched) {
+            if (p.corner && !p.inst && !p.paused && p.vpOuter == p.vsPatched) {
                 p.vpOuter = !p.vsPatched;
                 SetPassViewport(c, p.vsPatched);
             }
@@ -4727,7 +4888,7 @@ void OnVs(ID3D11DeviceContext* c, ID3D11VertexShader* vs) {
             }
         }
         if (want != p.views && SetViews(c, want)) p.views = want;
-        if (p.corner && p.vpOuter == patched) {  // B20 K2: an unpatched VS draws view 0 at outer's viewport
+        if (p.corner && !p.inst && p.vpOuter == patched) {  // B20 K2: an unpatched VS draws view 0 at outer's viewport
             p.vpOuter = !patched;
             SetPassViewport(c, patched);
         }
@@ -4805,6 +4966,41 @@ void STDMETHODCALLTYPE D_PSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num,
     clones::OnPsConstantBuffers(c, start, num);
 }
 
+// By instancing: the input layout bound now (the hook keeps it from here).
+void NoteLayout(ID3D11DeviceContext* c) {
+    c->IAGetInputLayout(&g_layout);
+    if (g_layout) g_layout->Release();
+}
+void STDMETHODCALLTYPE D_IASetInputLayout(ID3D11DeviceContext* c, ID3D11InputLayout* il) {
+    o_iaLayout(c, il);
+    if (c == Imm()) g_layout = il;
+}
+
+// By instancing, the draw about to go out in an MVR pass: with two views its instances are doubled, with an input layout
+// for it when the layout has per-instance data.
+bool InstPass(ID3D11DeviceContext* c) { return t_pass && !t_internal && g_p.inst && c == Imm(); }
+template <class F>
+void WithTwoViews(ID3D11DeviceContext* c, F&& draw) {
+    ++g_p.viewDraws;
+    ID3D11InputLayout* const own = g_layout;
+    ID3D11InputLayout* const twin = mvrvs::DoubledLayout(own);
+    if (twin) {
+        ++g_p.twinDraws;
+        o_iaLayout(c, twin);
+    }
+    draw();
+    if (twin) o_iaLayout(c, own);
+}
+// A draw with instances of its own but one view: without the key the patched VS draws them all as view 0.
+template <class F>
+void WithoutKey(ID3D11DeviceContext* c, F&& draw) {
+    ++g_p.keyOffDraws;
+    ID3D11Buffer *none = nullptr, *cb = g_g.rowsCb.Get();
+    o_vsCb(c, mvrvs::kCbSlot, 1, &none);
+    draw();
+    o_vsCb(c, mvrvs::kCbSlot, 1, &cb);
+}
+
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, INT e, UINT f) {
     hookprof::Scope prof(hookprof::KDraw);
     // S2.2: sr_cb's instanced draws come through here when both are in (one hook per function).
@@ -4813,6 +5009,8 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
     if (SkipDraw(c)) return;
     BeforeDraw(c);
     hookprof::Orig orig;
+    if (InstPass(c) && g_p.views == 2) return WithTwoViews(c, [&] { o_dii(c, a, b * 2, d, e, f); });
+    if (InstPass(c) && b > 1) return WithoutKey(c, [&] { o_dii(c, a, b, d, e, f); });
     o_dii(c, a, b, d, e, f);
 }
 void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, UINT e) {
@@ -4822,6 +5020,8 @@ void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, U
     if (SkipDraw(c)) return;
     BeforeDraw(c);
     hookprof::Orig orig;
+    if (InstPass(c) && g_p.views == 2) return WithTwoViews(c, [&] { o_di(c, a, b * 2, d, e); });
+    if (InstPass(c) && b > 1) return WithoutKey(c, [&] { o_di(c, a, b, d, e); });
     o_di(c, a, b, d, e);
 }
 void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) {
@@ -4829,6 +5029,7 @@ void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) {
     if (SkipDraw(c)) return;
     BeforeDraw(c);
     hookprof::Orig orig;
+    if (InstPass(c) && g_p.views == 2) ++g_p.lostDraws;
     o_da(c);
 }
 void STDMETHODCALLTYPE D_DrawIndexedInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) {
@@ -4836,6 +5037,10 @@ void STDMETHODCALLTYPE D_DrawIndexedInstancedIndirect(ID3D11DeviceContext* c, ID
     if (SkipDraw(c)) return;
     BeforeDraw(c);
     hookprof::Orig orig;
+    if (InstPass(c)) {
+        if (g_p.views == 2) ++g_p.lostDraws;
+        return WithoutKey(c, [&] { o_diii(c, b, o); });
+    }
     o_diii(c, b, o);
 }
 void STDMETHODCALLTYPE D_DrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) {
@@ -4843,6 +5048,10 @@ void STDMETHODCALLTYPE D_DrawInstancedIndirect(ID3D11DeviceContext* c, ID3D11Buf
     if (SkipDraw(c)) return;
     BeforeDraw(c);
     hookprof::Orig orig;
+    if (InstPass(c)) {
+        if (g_p.views == 2) ++g_p.lostDraws;
+        return WithoutKey(c, [&] { o_dii2(c, b, o); });
+    }
     o_dii2(c, b, o);
 }
 
@@ -4942,6 +5151,13 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
             "counts) %s, PSSetConstantBuffers %s, PSSetConstantBuffers1 %s",
             a ? "ok" : "FAILED", b ? "ok" : "FAILED", b1 ? "ok" : c1 ? "FAILED" : "(no ID3D11DeviceContext1)",
             d && e && f && g && h ? "ok" : "FAILED", p ? "ok" : "FAILED", p1 ? "ok" : c1 ? "FAILED" : "(none)");
+        if (Cfg().mvrInstancing) {
+            const bool il = hooks::CreateAt(vt[17], (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
+            if (!il || !d || !e || !f || !g || !h) {
+                g_on = false;
+                Log("MVR G-buffer: off (a draw hook is missing: a draw could keep its own instance count)");
+            }
+        }
         if (!a || !b || (c1 && !b1)) {
             g_on = false;
             Log("MVR G-buffer: off (a VS hook is missing: MVR could reach a VS without view 1, or slot 3 a game "
@@ -5861,8 +6077,9 @@ void SetRows(ID3D11DeviceContext* c, double a, double b, UINT tw = 0, UINT th = 
     p.otherB = b;
     memcpy(p.otherJit, jit, sizeof(jit));
     BuildRows(p, g_win[p.eye]);
+    UploadRows(c);
+    if (p.inst) p.vpCheck = true;
     Internal in;
-    c->UpdateSubresource(g_g.rowsCb.Get(), 0, nullptr, p.rows, 0, 0);
     if (p.forward) {
         float r[dxbc::kMvrPsRows][4];
         PsRows(p, r);
@@ -5934,6 +6151,8 @@ const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSten
         p.otherTh = th;
         p.otherAw = std::max((UINT)o.Width, cw);
         p.otherAh = std::max((UINT)o.Height, ch);
+        p.otherCw = cw;
+        p.otherCh = ch;
     }
     return nullptr;
 }
@@ -6004,7 +6223,9 @@ bool SwitchOther(ID3D11DeviceContext* c) {
     p.other = true;
     ++p.otherMaps;
     OtherRows(c, tw, th, cw, ch);
-    if (p.corner) {  // the viewport the game set while paused: the slices' share
+    if (p.inst) {
+        SetPassViewport(c, true);
+    } else if (p.corner) {  // the viewport the game set while paused: the slices' share
         p.vpOuter = !p.vsPatched;
         if (p.vsPatched) SetPassViewport(c, true);
     }
@@ -6125,7 +6346,9 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             p.paused = false;
             // B20 K4: the corner layout again: the viewports the game set while paused at outer's size become the
             // slices' (a patched VS draws; MapViewports left them as they were).
-            if (p.corner) {
+            if (p.inst) {
+                SetPassViewport(c, true);
+            } else if (p.corner) {
                 p.vpOuter = !p.vsPatched;
                 if (p.vsPatched) SetPassViewport(c, true);
             }
@@ -6383,6 +6606,17 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
 
 void AfterDraw(ID3D11DeviceContext*) {}
 
+bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base) {
+    if (!InstPass(c) || g_p.views != 2) return false;
+    WithTwoViews(c, [&] {
+        if (indexed)
+            o_dii(c, count, 2, start, base, 0);
+        else
+            o_di(c, count, 2, start, 0);
+    });
+    return true;
+}
+
 // B11: the linear depth among the PS shader resources of the velocity pass's first draw (its camera motion pass reads
 // it): an R32 float view of a plain w x h texture, or (B20 K5b: a G-buffer color as focus's slice of the engine's
 // three-slice array; run 2 of 2026-11-16 found none) a view of one slice of such an array (`slice`). Null when none or
@@ -6594,6 +6828,15 @@ void LogStats(bool totals) {
         (unsigned long long)s.corner[1], (unsigned long long)s.oddViewports, (unsigned long long)s.vpFixes[0],
         (unsigned long long)s.vpFixes[1], g_scene.ow, g_scene.oh, g_scene.fw,
         g_scene.fh, (unsigned long long)s.sr[0], (unsigned long long)s.sr[1]);
+    if (s.instPasses[0] || s.instPasses[1])
+        Log("MVR instancing%s: G-buffer %llu / forward %llu passes; draws with both views %llu / %llu (with a doubled "
+            "input layout %llu / %llu), one view with instances of their own %llu / %llu, indirect without view 1 %llu / "
+            "%llu",
+            totals ? " (session)" : "", (unsigned long long)s.instPasses[0], (unsigned long long)s.instPasses[1],
+            (unsigned long long)s.viewDraws[0], (unsigned long long)s.viewDraws[1], (unsigned long long)s.twinDraws[0],
+            (unsigned long long)s.twinDraws[1], (unsigned long long)s.keyOffDraws[0],
+            (unsigned long long)s.keyOffDraws[1], (unsigned long long)s.lostDraws[0],
+            (unsigned long long)s.lostDraws[1]);
     if (g_early || s.earlyRuns[0] || s.earlyRuns[1] || !s.earlyReasons.empty()) {
         std::string er;
         for (const Reason& r : s.earlyReasons) {
@@ -6807,6 +7050,17 @@ void LogOddViewport(ID3D11DeviceContext* c, const D3D11_VIEWPORT& v, void* calle
 }
 
 bool MapViewports(ID3D11DeviceContext* c, UINT n, D3D11_VIEWPORT* vps, void* caller) {
+    if (t_pass && !t_internal && g_p.inst && vps && c == Imm()) {
+        // As they are: the game sets some that no draw uses (its full size before outer's), so the next draw with two
+        // views judges them and sets viewport 1 (SetViewViewports).
+        Pass& p = g_p;
+        p.vpCheck = true;
+        if (!p.corner || p.paused || !n) return false;
+        D3D11_VIEWPORT v = vps[0];
+        float k = 1;
+        p.vpScale = MapScaled(v, p.w, p.h, p.w, p.h, &k) ? k : 1;
+        return false;
+    }
     // B20 K4: a forward pass paused at targets of another size (the 1/2 size f9) draws with the game's viewports.
     if (!t_pass || t_internal || !g_p.corner || g_p.vpOuter || g_p.paused || !vps || c != Imm()) return false;
     Pass& p = g_p;

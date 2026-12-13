@@ -461,14 +461,14 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         anyInput = true;
     }
     MvrPsPatchInfo inf;
-    inf.viewReg = opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
+    inf.viewReg = opt.viewInput ? kViewReg : opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
     if (inf.viewReg >= 32) return refuse("no free input register");
     for (const auto& e : sig)
         if (e.reg == inf.viewReg) return refuse("input register for the view number already used");
     {
         SigElement e;
-        e.name = "SV_RenderTargetArrayIndex";
-        e.systemValue = kNameRenderTargetArrayIndex;
+        e.name = opt.viewInput ? kViewSemantic : "SV_RenderTargetArrayIndex";
+        e.systemValue = opt.viewInput ? 0 : kNameRenderTargetArrayIndex;
         e.componentType = kTypeUint32;
         e.reg = inf.viewReg;
         e.mask = 0x1;
@@ -502,8 +502,11 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
 
     // New declarations.
     const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, opt.cbSlot, kMvrPsRows};
-    const uint32_t viewDecl[4] = {kOpDclInputPsSiv | (kInterpolationConstant << 11) | (4u << 24),
-                                  Dst(kOperandInput, 0x1), inf.viewReg, kNameRenderTargetArrayIndex};
+    // dcl_input_ps_siv constant v#.x, rendertarget_array_index; with viewInput dcl_input_ps constant v#.x
+    std::vector<uint32_t> viewDecl = {kOpDclInputPsSiv | (kInterpolationConstant << 11) | (4u << 24),
+                                      Dst(kOperandInput, 0x1), inf.viewReg, kNameRenderTargetArrayIndex};
+    if (opt.viewInput)
+        viewDecl = {kOpDclInputPs | (kInterpolationConstant << 11) | (3u << 24), Dst(kOperandInput, 0x1), inf.viewReg};
     std::vector<uint32_t> texDecls;
     for (uint32_t k = 0; k < opt.screenTextures.size(); ++k) {
         if (!(texMask & (1u << k))) continue;
@@ -570,7 +573,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
     for (size_t pc = 2; pc < in.size();) {
         if (pc == cbInsert) res.insert(res.end(), cbDecl, cbDecl + 4);
         if (pc == texInsert) res.insert(res.end(), texDecls.begin(), texDecls.end());
-        if (pc == viewInsert) res.insert(res.end(), viewDecl, viewDecl + 4);
+        if (pc == viewInsert) res.insert(res.end(), viewDecl.begin(), viewDecl.end());
         if (pc == firstInstr) {
             if (!haveTemps) res.insert(res.end(), {kOpDclTemps | (2u << 24), inf.temps});
             res.insert(res.end(), prologue.begin(), prologue.end());
@@ -665,6 +668,57 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
     out = Build(chunks);
     if (info) *info = inf;
     return R::Patched;
+}
+
+bool ViewFromVertexShader(const void* code, size_t size, std::vector<uint8_t>& out, std::string* err) {
+    std::vector<Chunk> chunks;
+    if (!Parse(code, size, chunks, err)) return false;
+    Chunk* shex = Find(chunks, FourCC('S', 'H', 'E', 'X'));
+    Chunk* isgn = Find(chunks, FourCC('I', 'S', 'G', 'N'));
+    if (!shex || !isgn || shex->data.size() % 4 || shex->data.size() < 8) return SetErr(err, "no program or inputs"), false;
+    std::vector<SigElement> sig;
+    if (!ReadSignature(*isgn, sig, err)) return false;
+    SigElement* view = nullptr;
+    for (auto& e : sig) {
+        if (e.reg == kViewReg) return SetErr(err, "input register for the view number already used"), false;
+        if (e.systemValue == kNameRenderTargetArrayIndex) view = &e;
+    }
+    if (!view || view->mask != 1) return SetErr(err, "no SV_RenderTargetArrayIndex in a register's x"), false;
+    const uint32_t from = view->reg;
+    for (const auto& e : sig)
+        if (&e != view && e.reg == from) return SetErr(err, "the view number shares its register"), false;
+    view->name = kViewSemantic;
+    view->semanticIndex = 0;
+    view->systemValue = 0;
+    view->reg = kViewReg;
+
+    std::vector<uint32_t> in(shex->data.size() / 4), res;
+    memcpy(in.data(), shex->data.data(), shex->data.size());
+    res.assign(in.begin(), in.begin() + 2);
+    std::vector<Operand> ops;
+    for (size_t pc = 2; pc < in.size();) {
+        const uint32_t op = Opcode(in[pc]);
+        const uint32_t len = InstrLength(&in[pc], in.size() - pc);
+        if (len == 0 || pc + len > in.size()) return SetErr(err, "bad instruction length"), false;
+        std::vector<uint32_t> ins(in.begin() + pc, in.begin() + pc + len);
+        pc += len;
+        if (op == kOpDclInputPsSiv && len >= 4 && ins[2] == from) {  // dcl_input_ps constant v31.x
+            ins = {kOpDclInputPs | (kInterpolationConstant << 11) | (3u << 24), Dst(kOperandInput, 0x1), kViewReg};
+        } else if (op != kOpCustomData && !IsDeclaration(op)) {
+            OperandParser p;
+            if (!ParseInstruction(ins, ops, p) || p.relativeInput)
+                return SetErr(err, "cannot parse an instruction"), false;
+            for (const auto& [tokAt, idxAt] : p.inputs)
+                if (ins[idxAt] == from) ins[idxAt] = kViewReg;
+        }
+        res.insert(res.end(), ins.begin(), ins.end());
+    }
+    res[1] = static_cast<uint32_t>(res.size());
+    shex->data.resize(res.size() * 4);
+    memcpy(shex->data.data(), res.data(), shex->data.size());
+    *isgn = WriteSignature(isgn->fourcc, sig);
+    out = Build(chunks);
+    return true;
 }
 
 MvrPsPatchResult PatchPsMsDims(const void* code, size_t size, uint32_t cbSlot, std::vector<uint8_t>& out,

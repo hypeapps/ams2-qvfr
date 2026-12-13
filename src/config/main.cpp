@@ -710,7 +710,12 @@ void BindModel(Rml::Context* ctx) {
                    if ((p == "openxr") != g.s.openxr) Set("runtime", "path", p);
                });
     // --- Rendering: NVIDIA Multi-View Rendering ([mvr], docs/mvr.md).
-    toggle("mvr", [] { return g.s.mvr; }, [](bool on) { Set("mvr", "mode", on ? "mvr" : "off"); });
+    toggle("mvr", [] { return g.s.mvr; }, [](bool on) {
+        static std::string last = "mvr";  // the way the views are drawn (mvr, instancing) comes back with the switch
+        const std::string now = g.ini.GetOr("mvr", "mode", "mvr");
+        if (now != "off") last = now;
+        Set("mvr", "mode", on ? last : "off");
+    });
     rs("rs_mvr", [](const Settings& a, const Settings& b) { return a.mvr != b.mvr; });
     // --- Rendering: NVIDIA DLSS ([dlaa], docs/dlaa.md). The DLL row on the Files page depends on it. DLSS5 runs on
     // DLSS's motion vectors and depth, so DLSS off turns it off too and DLSS5 on turns DLSS on.

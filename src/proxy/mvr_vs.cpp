@@ -3,6 +3,7 @@
 #include <intrin.h>
 #include <psapi.h>
 
+#include <d3d11_3.h>
 #include <nvapi.h>
 
 #include <atomic>
@@ -24,11 +25,14 @@ namespace qvfr::mvrvs {
 
 namespace {
 
-constexpr int kSlotCreateVertexShader = 12;  // ID3D11Device vtable (d3d11.h order)
+constexpr int kSlotCreateInputLayout = 11, kSlotCreateVertexShader = 12;  // ID3D11Device vtable (d3d11.h order)
 
 using CreateVSFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*,
                                                ID3D11VertexShader**);
 CreateVSFn o_createVs = nullptr;
+using CreateILFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_INPUT_ELEMENT_DESC*, UINT, const void*, SIZE_T,
+                                               ID3D11InputLayout**);
+CreateILFn o_createIl = nullptr;
 void* g_target = nullptr;
 bool g_installed = false;
 std::atomic<bool> g_on{false};    // hook does its work (installed, not faulted; smoke test: TestSetEnabled)
@@ -44,8 +48,8 @@ thread_local bool t_inside = false;
 std::atomic<uint64_t> g_made{0};         // calls of the hook with bytecode and an output pointer
 std::atomic<uint64_t> g_patched{0};      // patched shaders the game got
 std::atomic<uint64_t> g_refused{0};      // PatchVsForMvr refused: the original shader
-std::atomic<uint64_t> g_nvFailed{0};     // NvAPI_D3D11_CreateVertexShaderEx failed: the original shader
-std::atomic<uint64_t> g_noMvr{0};        // a device without Multi-View support
+std::atomic<uint64_t> g_nvFailed{0};     // the patched shader could not be created: the original shader
+std::atomic<uint64_t> g_noMvr{0};        // a device without the support
 std::atomic<uint64_t> g_own{0};          // this DLL's shaders
 std::atomic<uint64_t> g_other{0};        // class linkage or no output pointer (validation call)
 std::atomic<uint64_t> g_beforeSubmit{0}; // patched before the first Submit
@@ -60,7 +64,7 @@ std::mutex g_m;  // reasons, devices, first/last times
 std::vector<std::pair<std::string, uint64_t>> g_reasons;
 struct DeviceInfo {
     ID3D11Device* dev;  // only compared
-    bool mvr;
+    Api api;
 };
 std::vector<DeviceInfo> g_devices;
 // Every shader made through the hook: patched or not, and its DXBC checksum (gate B7 counts the draws by it). A new
@@ -81,6 +85,12 @@ struct Memo {
 };
 constexpr size_t kMemo = 2048;
 Memo g_memo[kMemo];
+// Instanced: the twins of the input layouts with per-instance data (the twin is referenced; an entry is dropped when a
+// new layout gets the address of a released one).
+std::shared_mutex g_lm;
+std::unordered_map<void*, ID3D11InputLayout*> g_layouts;
+std::atomic<uint32_t> g_layoutCount{0};
+std::atomic<uint64_t> g_layoutFailed{0};
 
 std::string NvErr(NvAPI_Status s) {
     NvAPI_ShortString msg = {};
@@ -149,19 +159,41 @@ void Refuse(std::atomic<uint64_t>& counter, std::string reason, const void* code
 
 }  // namespace
 
-bool DeviceHasMvr(ID3D11Device* dev) {
-    if (!g_installed && !g_testing) return false;
+Api DeviceApi(ID3D11Device* dev) {
+    if (!g_installed && !g_testing) return Api::None;
     std::lock_guard lock(g_m);
     for (const DeviceInfo& d : g_devices)
-        if (d.dev == dev) return d.mvr;
-    NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};
-    q.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
-    const NvAPI_Status st = NvAPI_D3D_QueryMultiViewSupport(dev, &q);
-    const bool mvr = st == NVAPI_OK && q.bMultiViewSupported;
-    g_devices.push_back({dev, mvr});
-    Log("MVR VS patch: device %p: NvAPI_D3D_QueryMultiViewSupport %s, MultiView %u%s", (void*)dev, NvErr(st).c_str(),
-        (unsigned)q.bMultiViewSupported, mvr ? "; its vertex shaders get patched" : "; its vertex shaders stay as they are");
-    return mvr;
+        if (d.dev == dev) return d.api;
+    Api api = Api::None;
+    if (Cfg().mvrInstancing) {
+        D3D11_FEATURE_DATA_D3D11_OPTIONS3 o3{};
+        const HRESULT hr = dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &o3, sizeof(o3));
+        const bool ok = SUCCEEDED(hr) && o3.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer &&
+                        dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0;
+        if (ok) api = Api::Instanced;
+        Log("MVR VS patch: device %p: two views by instancing, array slice and viewport from the vertex shader %s "
+            "(0x%08lX)%s",
+            (void*)dev, ok ? "supported" : "NOT supported", (unsigned long)hr,
+            ok ? "; its vertex shaders get patched" : "; its vertex shaders stay as they are");
+    } else {
+        NV_QUERY_MULTIVIEW_SUPPORT_PARAMS q = {};
+        q.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
+        const NvAPI_Status st = NvAPI_D3D_QueryMultiViewSupport(dev, &q);
+        const bool mvr = st == NVAPI_OK && q.bMultiViewSupported;
+        if (mvr) api = Api::Nvapi;
+        Log("MVR VS patch: device %p: NvAPI_D3D_QueryMultiViewSupport %s, MultiView %u%s", (void*)dev, NvErr(st).c_str(),
+            (unsigned)q.bMultiViewSupported,
+            mvr ? "; its vertex shaders get patched" : "; its vertex shaders stay as they are");
+    }
+    g_devices.push_back({dev, api});
+    return api;
+}
+
+ID3D11InputLayout* DoubledLayout(ID3D11InputLayout* il) {
+    if (!il || !g_layoutCount.load(std::memory_order_acquire)) return nullptr;
+    std::shared_lock lock(g_lm);
+    auto it = g_layouts.find(il);
+    return it == g_layouts.end() ? nullptr : it->second;
 }
 
 namespace {
@@ -189,7 +221,8 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
         g_own.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
-    if (!DeviceHasMvr(dev)) {
+    const Api api = DeviceApi(dev);
+    if (api == Api::None) {
         g_noMvr.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
@@ -198,11 +231,14 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
     dxbc::MvrVsPatchOptions opt;
     opt.cbSlot = kCbSlot;
     opt.extraViews = 1;
-    opt.clip = true;
-    opt.view0 = Cfg().mvrVsView0;
+    const bool instanced = api == Api::Instanced;
+    opt.api = instanced ? dxbc::MvrApi::Instanced : dxbc::MvrApi::Nvapi;
+    opt.clip = !instanced;
+    opt.view0 = !instanced && Cfg().mvrVsView0;
     static_assert(dxbc::MvrVsPatchOptions::RowsPerView(true) == kCbView0Row &&
                       kCbView0Row + dxbc::MvrVsPatchOptions::View0Rows(true) == kCbRows,
                   "the slot 3 layout of mvr_vs.h");
+    static_assert(dxbc::MvrVsPatchOptions{}.ViewKeyRow() == kCbInstKeyRow, "the slot 3 layout of mvr_vs.h");
     std::vector<uint8_t> patched;
     dxbc::MvrVsPatchInfo info;
     std::string err;
@@ -214,23 +250,35 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
         Refuse(g_refused, err, code, len);
         return nullptr;
     }
-    NV_CUSTOM_SEMANTIC sem[2] = {};
-    sem[0].version = NV_CUSTOM_SEMANTIC_VERSION;
-    sem[0].NVCustomSemanticType = NV_POSITION_SEMANTIC;
-    strcpy_s(sem[0].NVCustomSemanticNameString, "NV_POSITION");
-    sem[1].version = NV_CUSTOM_SEMANTIC_VERSION;
-    sem[1].NVCustomSemanticType = NV_CLIP_DISTANCE_0_SEMANTIC;
-    strcpy_s(sem[1].NVCustomSemanticNameString, "NV_CLIP_DISTANCE_0");
-    NvAPI_D3D11_CREATE_VERTEX_SHADER_EX args = {};
-    args.version = NVAPI_D3D11_CREATEVERTEXSHADEREX_VERSION;
-    args.NumCustomSemantics = 2;
-    args.pCustomSemantics = sem;
     ID3D11VertexShader* vs = nullptr;
-    const NvAPI_Status st = NvAPI_D3D11_CreateVertexShaderEx(dev, patched.data(), patched.size(), nullptr, &args, &vs);
-    if (st != NVAPI_OK || !vs) {
-        if (vs) vs->Release();
-        Refuse(g_nvFailed, "NvAPI_D3D11_CreateVertexShaderEx " + NvErr(st), code, len);
-        return nullptr;
+    if (instanced) {
+        const HRESULT hr = o_createVs(dev, patched.data(), patched.size(), nullptr, &vs);
+        if (FAILED(hr) || !vs) {
+            if (vs) vs->Release();
+            char why[64];
+            snprintf(why, sizeof(why), "CreateVertexShader of the patched shader 0x%08lX", (unsigned long)hr);
+            Refuse(g_nvFailed, why, code, len);
+            return nullptr;
+        }
+    } else {
+        NV_CUSTOM_SEMANTIC sem[2] = {};
+        sem[0].version = NV_CUSTOM_SEMANTIC_VERSION;
+        sem[0].NVCustomSemanticType = NV_POSITION_SEMANTIC;
+        strcpy_s(sem[0].NVCustomSemanticNameString, "NV_POSITION");
+        sem[1].version = NV_CUSTOM_SEMANTIC_VERSION;
+        sem[1].NVCustomSemanticType = NV_CLIP_DISTANCE_0_SEMANTIC;
+        strcpy_s(sem[1].NVCustomSemanticNameString, "NV_CLIP_DISTANCE_0");
+        NvAPI_D3D11_CREATE_VERTEX_SHADER_EX args = {};
+        args.version = NVAPI_D3D11_CREATEVERTEXSHADEREX_VERSION;
+        args.NumCustomSemantics = 2;
+        args.pCustomSemantics = sem;
+        const NvAPI_Status st =
+            NvAPI_D3D11_CreateVertexShaderEx(dev, patched.data(), patched.size(), nullptr, &args, &vs);
+        if (st != NVAPI_OK || !vs) {
+            if (vs) vs->Release();
+            Refuse(g_nvFailed, "NvAPI_D3D11_CreateVertexShaderEx " + NvErr(st), code, len);
+            return nullptr;
+        }
     }
     QueryPerformanceCounter(&t1);
     g_patchUs.fetch_add((uint64_t)Us(t0, t1), std::memory_order_relaxed);
@@ -248,10 +296,15 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
     if (n == 1) {
         char sum[40];
         SumText(code, len, sum);
-        Log("MVR VS patch: first patched vertex shader %s (%zu -> %zu bytes, position o%u, view 1 o%u, clip o%u/o%u, "
-            "view 0's transform %s)",
-            sum, len, patched.size(), info.positionReg, info.viewPositionReg, info.clipReg, info.viewClipReg,
-            opt.view0 ? "on" : "off");
+        if (instanced)
+            Log("MVR VS patch: first patched vertex shader %s (%zu -> %zu bytes, position o%u, the view from the instance "
+                "number)",
+                sum, len, patched.size(), info.positionReg);
+        else
+            Log("MVR VS patch: first patched vertex shader %s (%zu -> %zu bytes, position o%u, view 1 o%u, clip o%u/o%u, "
+                "view 0's transform %s)",
+                sum, len, patched.size(), info.positionReg, info.viewPositionReg, info.clipReg, info.viewClipReg,
+                opt.view0 ? "on" : "off");
     }
     return vs;
 }
@@ -281,10 +334,53 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
     return hr;
 }
 
+// Instanced: a layout with per-instance data gets a twin that steps at half the rate, so both instances of a doubled
+// pair read the draw's own instance.
+void MakeTwin(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, const void* code, SIZE_T len,
+              ID3D11InputLayout* il) {
+    if (DeviceApi(dev) != Api::Instanced) return;
+    std::vector<D3D11_INPUT_ELEMENT_DESC> d(e, e + n);
+    bool any = false;
+    for (D3D11_INPUT_ELEMENT_DESC& x : d)
+        if (x.InputSlotClass == D3D11_INPUT_PER_INSTANCE_DATA && x.InstanceDataStepRate) {
+            x.InstanceDataStepRate *= 2;
+            any = true;
+        }
+    ID3D11InputLayout* twin = nullptr;
+    if (any && FAILED(o_createIl(dev, d.data(), n, code, len, &twin))) {
+        twin = nullptr;
+        if (!g_layoutFailed.fetch_add(1, std::memory_order_relaxed))
+            Log("MVR VS patch: ERROR: no doubled input layout (its draws show wrong instances in both views)");
+    }
+    ID3D11InputLayout* old = nullptr;
+    {
+        std::unique_lock lock(g_lm);
+        auto it = g_layouts.find(il);
+        if (it != g_layouts.end()) {
+            old = it->second;
+            g_layouts.erase(it);
+        }
+        if (twin) g_layouts.emplace(il, twin);
+        g_layoutCount.store((uint32_t)g_layouts.size(), std::memory_order_release);
+    }
+    if (old) old->Release();
+}
+
+HRESULT STDMETHODCALLTYPE D_CreateInputLayout(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n,
+                                              const void* code, SIZE_T len, ID3D11InputLayout** out) {
+    const HRESULT hr = o_createIl(dev, e, n, code, len, out);
+    if (SUCCEEDED(hr) && out && *out && e && n && !g_dead.load(std::memory_order_relaxed))
+        Protect("CreateInputLayout", [&] { MakeTwin(dev, e, n, code, len, *out); });
+    return hr;
+}
+
 bool Hook(ID3D11Device* dev) {
     void* t = (*(void***)dev)[kSlotCreateVertexShader];
-    const bool ok = hooks::CreateAt(t, (void*)D_CreateVertexShader, (void**)&o_createVs, "CreateVertexShader");
+    bool ok = hooks::CreateAt(t, (void*)D_CreateVertexShader, (void**)&o_createVs, "CreateVertexShader");
     if (ok) g_target = t;
+    if (ok && Cfg().mvrInstancing)
+        ok = hooks::CreateAt((*(void***)dev)[kSlotCreateInputLayout], (void*)D_CreateInputLayout, (void**)&o_createIl,
+                             "CreateInputLayout");
     return ok;
 }
 
@@ -310,14 +406,15 @@ void LogLine(const char* what) {
         lastS = g_lastMs / 1000.0;
     }
     Log("MVR VS patch stats%s: %s; vertex shaders made %llu: patched %llu (%llu before the first Submit, %.0f us each, "
-        "%.1f..%.1f s), refused %llu, NVAPI failures %llu, device without MVR %llu, proxy's own %llu; other calls %llu; "
+        "%.1f..%.1f s), refused %llu, creation failures %llu, device without MVR %llu, proxy's own %llu; other calls %llu; "
         "largest output register o%u; writing the render target array index %llu; refused as they use VS constant "
-        "buffer %u themselves %llu",
+        "buffer %u themselves %llu; input layouts with a doubled twin %u (failed %llu)",
         what, g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_made.load(), (unsigned long long)patched,
         (unsigned long long)g_beforeSubmit.load(), patched ? (double)g_patchUs.load() / (double)patched : 0.0, firstS,
         lastS, (unsigned long long)g_refused.load(), (unsigned long long)g_nvFailed.load(),
         (unsigned long long)g_noMvr.load(), (unsigned long long)g_own.load(), (unsigned long long)g_other.load(),
-        g_maxReg.load(), (unsigned long long)g_layered.load(), kCbSlot, (unsigned long long)g_slot.load());
+        g_maxReg.load(), (unsigned long long)g_layered.load(), kCbSlot, (unsigned long long)g_slot.load(),
+        g_layoutCount.load(), (unsigned long long)g_layoutFailed.load());
 }
 
 }  // namespace
@@ -326,7 +423,7 @@ bool Install() {
     if (g_installed) return true;
     bool ok = false;
     Protect("Install", [&] {
-        if (!hooks::Init() || !InitNvapi()) return;
+        if (!hooks::Init() || (!Cfg().mvrInstancing && !InitNvapi())) return;
         HMODULE self = nullptr;
         MODULEINFO mi{};
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -345,9 +442,15 @@ bool Install() {
                             : E_NOINTERFACE;
         if (SUCCEEDED(hr) && dev) ok = Hook(dev);
         if (dev) dev->Release();
-        Log("MVR VS patch: D3D11 hook %s (CreateVertexShader; cb slot %u, 1 extra view with clip distances, view 0's "
-            "gated transform %s; MVR stays off)%s",
-            ok ? "installed" : "FAILED", kCbSlot, Cfg().mvrVsView0 ? "on" : "off", SUCCEEDED(hr) ? "" : "; no WARP device");
+        if (Cfg().mvrInstancing)
+            Log("MVR VS patch: D3D11 hooks %s (CreateVertexShader, CreateInputLayout; cb slot %u, 1 extra view by "
+                "instancing)%s",
+                ok ? "installed" : "FAILED", kCbSlot, SUCCEEDED(hr) ? "" : "; no WARP device");
+        else
+            Log("MVR VS patch: D3D11 hook %s (CreateVertexShader; cb slot %u, 1 extra view with clip distances, view 0's "
+                "gated transform %s; MVR stays off)%s",
+                ok ? "installed" : "FAILED", kCbSlot, Cfg().mvrVsView0 ? "on" : "off",
+                SUCCEEDED(hr) ? "" : "; no WARP device");
     });
     g_installed = ok;
     g_on = ok;
@@ -408,10 +511,10 @@ bool IsPatchedRt(ID3D11VertexShader* vs) {
 std::string Describe() {
     if (!g_installed) return "MVR VS patch off";
     char buf[160];
-    snprintf(buf, sizeof(buf), "MVR VS patch %s (patched %llu of %llu, refused %llu, NVAPI failures %llu)",
+    snprintf(buf, sizeof(buf), "MVR VS patch %s (patched %llu of %llu, refused %llu, creation failures %llu%s)",
              g_dead ? "STOPPED" : g_on ? "on" : "off", (unsigned long long)g_patched.load(),
              (unsigned long long)g_made.load(), (unsigned long long)g_refused.load(),
-             (unsigned long long)g_nvFailed.load());
+             (unsigned long long)g_nvFailed.load(), Cfg().mvrInstancing ? "; instancing" : "");
     return buf;
 }
 
@@ -451,6 +554,7 @@ TestState TestGet() {
     t.faults = g_dead ? 1 : 0;
     t.maxOutputReg = g_maxReg.load();
     t.slotClash = g_slot.load();
+    t.layouts = g_layoutCount.load();
     return t;
 }
 

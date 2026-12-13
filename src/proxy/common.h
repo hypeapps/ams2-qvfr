@@ -180,11 +180,13 @@ struct Config {
     // Each shot also saves every focus clone as focus L left it (M7.4 diagnostics; the read-back stalls the game for
     // about 3 s).
     bool shotClones = false;
-    // [mvr] mode=mvr (default) or off: NVIDIA Multi-View Rendering (docs/mvr.md). Off turns the three below off; a
-    // change needs a restart. On a graphics card without multi-view support the patches stay off by themselves.
+    // [mvr] mode=mvr (default), instancing or off: focus's views drawn in outer's passes (docs/mvr.md), through NVIDIA
+    // Multi-View Rendering or through doubled instances on any card (mvrInstancing). Off turns the three below off; a
+    // change needs a restart. On a graphics card without the support the patches stay off by themselves.
     bool mvr = true;
+    bool mvrInstancing = false;
     // NVIDIA Multi-View Rendering, gate B6 (mvr_vs.h): the game's vertex shaders patched and made through NVAPI.
-    // [debug] key for development (with [mvr] mode=mvr); a change needs a restart.
+    // [debug] key for development (with [mvr] mode not off); a change needs a restart.
     bool mvrVsPatch = true;
     // B20 K1 (mvr_vs.h): the patched vertex shaders also take view 0's transform from slot 3, only while its key row
     // holds the magic value (view 0 draws as before otherwise). [debug] mvr_vs_view0; a change needs a restart.

@@ -169,6 +169,8 @@
     "; NVIDIA graphics cards with multi-view rendering (GeForce GTX 16 and RTX): mvr = the outer view of each eye draws\n"
     "; the scene of its focus view in the same pass (G-buffer, forward pass, motion vectors), which saves CPU time every\n"
     "; frame. Other graphics cards render the focus views on their own, as with off.\n"
+    "; instancing = the same on any graphics card that supports it, AMD and Intel too. Experimental: tested in the game on\n"
+    "; an NVIDIA card only. Restart the game after a change.\n"
     "mode=mvr\n"
     "\n"
     "[dlaa]\n"

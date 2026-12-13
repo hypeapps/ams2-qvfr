@@ -1,0 +1,44 @@
+// The D3D11 device of the MVR module tests: the default adapter, or with --instancing the first one of a vendor.
+#pragma once
+
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <cstdio>
+
+extern bool g_smokeInstancing;  // --instancing nvidia|amd: [mvr] mode=instancing
+extern UINT g_smokeVendor;      // ... on this vendor's card (0: the default adapter)
+
+// With the debug layer when it is installed (`debugLayer`).
+inline bool OpenSmokeDevice(Microsoft::WRL::ComPtr<ID3D11Device>& dev, Microsoft::WRL::ComPtr<ID3D11DeviceContext>& ctx,
+                            bool& debugLayer) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIAdapter1> pick;
+    if (g_smokeVendor) {
+        ComPtr<IDXGIFactory1> factory;
+        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+        ComPtr<IDXGIAdapter1> a;
+        for (UINT i = 0; !pick && factory->EnumAdapters1(i, &a) != DXGI_ERROR_NOT_FOUND; ++i) {
+            DXGI_ADAPTER_DESC1 d{};
+            a->GetDesc1(&d);
+            if (d.VendorId != g_smokeVendor) continue;
+            printf("Device: %ls\n", d.Description);
+            pick = a;
+        }
+        if (!pick) {
+            printf("No graphics card of this vendor\n");
+            return false;
+        }
+    }
+    const D3D_DRIVER_TYPE type = pick ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE;
+    for (const UINT flags : {(UINT)D3D11_CREATE_DEVICE_DEBUG, 0u}) {
+        debugLayer = flags != 0;
+        if (SUCCEEDED(D3D11CreateDevice(pick.Get(), type, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr,
+                                        &ctx)))
+            return true;
+    }
+    printf("D3D11CreateDevice failed\n");
+    return false;
+}

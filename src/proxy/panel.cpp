@@ -565,7 +565,9 @@ IniEntry IniOf(const Item& it) {
         case Src::Live: return {livecfg::Section(it.live), livecfg::IniKey(it.live), livecfg::IniText(it.live, v)};
         case Src::Switch: {
             const SwitchIni* s = SwitchOf(it.sw);
-            return s ? IniEntry{s->section, s->key, v ? s->on : s->off} : IniEntry{};
+            // MVR turns back on the way this session draws its views (Cfg: a change waits for a restart).
+            const bool inst = v && s && s->field == &Config::mvr && Cfg().mvrInstancing;
+            return s ? IniEntry{s->section, s->key, inst ? "instancing" : v ? s->on : s->off} : IniEntry{};
         }
         case Src::HudShow: return {"fps_hud", "enabled", v ? "1" : "0"};
         case Src::NrOn: return {"nr", "mode", v ? "final" : "off"};

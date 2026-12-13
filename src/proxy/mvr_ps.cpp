@@ -172,7 +172,8 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
         g_own.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
-    if (!mvrvs::DeviceHasMvr(dev)) {
+    const mvrvs::Api api = mvrvs::DeviceApi(dev);
+    if (api == mvrvs::Api::None) {
         g_noMvr.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
@@ -183,7 +184,14 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
         SumText(code, len, sum);
         if (made.composite && !strcmp(sum, g_compositeSum)) {
             ID3D11PixelShader* ps = nullptr;
-            if (SUCCEEDED(create(dev, kMvrPassCompositePS, sizeof(kMvrPassCompositePS), nullptr, &ps)) && ps) {
+            std::vector<uint8_t> inst;
+            std::string why;
+            const bool byInst = api == mvrvs::Api::Instanced;
+            if (byInst && !dxbc::ViewFromVertexShader(kMvrPassCompositePS, sizeof(kMvrPassCompositePS), inst, &why))
+                Log("MVR PS patch: ERROR: the composite shader cannot take the view from the vertex shader: %s", why.c_str());
+            const void* use = byInst ? (const void*)inst.data() : kMvrPassCompositePS;
+            const size_t size = byInst ? inst.size() : sizeof(kMvrPassCompositePS);
+            if (size && SUCCEEDED(create(dev, use, size, nullptr, &ps)) && ps) {
                 g_notNeeded.fetch_add(1, std::memory_order_relaxed);
                 kind = Kind::NotNeeded;
                 made.compositePs = true;
@@ -196,6 +204,7 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
     dxbc::MvrPsPatchOptions opt;
     opt.cbSlot = kCbSlot;
     opt.texBase = kTexBase;
+    opt.viewInput = api == mvrvs::Api::Instanced;
     opt.screenTextures.push_back(kLiveTrackName);  // texture 5 (B9d run 5)
     std::vector<uint8_t> patched;
     dxbc::MvrPsPatchInfo info;

@@ -16,6 +16,19 @@
 // the buffer holds kMvrVsMagic, SV_Position = M_0 * position and, with clip, SV_ClipDistance0 = C_0 * position.
 // Otherwise (slot unbound outside the MVR pass, or a buffer of the game left there: 17 of the game's vertex shaders
 // use slot 3) view 0 is written exactly as before.
+//
+// With api = Instanced the extra views need no NVIDIA card: every draw gets (1 + extraViews) times its instances, and the
+// shader takes its view from SV_InstanceID (the instance modulo the number of views), so it runs once per view. Where the
+// shader reads SV_InstanceID itself it gets the draw's own instance (the quotient). It writes
+// that view's position to SV_Position and the view's slice and viewport to SV_RenderTargetArrayIndex and
+// SV_ViewportArrayIndex. Each view has a viewport of its own (view n uses viewport n), so M_n maps to the whole clip space
+// of view n and there are no clip distances and no transform of view 0 (clip and view0 must be off): clip distances
+// from the vertex shader cost up to twice the GPU time of the geometry on AMD. The view number goes to the pixel shader
+// as a plain output, kViewSemantic in register kViewReg; the pixel shader patch reads it with viewInput.
+// All of it counts only while the key row holds kMvrVsMagic (ViewKeyRow): otherwise the shader is view 0 in slice 0, for
+// draws with their own instance count. Set the key only for draws with the multiplied count, and bind input layouts whose
+// per-instance step rates are multiplied too. Create the result with CreateVertexShader on a device with the D3D11.3
+// option VPAndRTArrayIndexFromAnyShaderFeedingRasterizer.
 #pragma once
 
 #include <cstddef>
@@ -25,26 +38,36 @@
 
 namespace qvfr::dxbc {
 
+enum class MvrApi { Nvapi, Instanced };
+
+// The view number between the patched vertex and pixel shaders with MvrApi::Instanced (uint, 0 in view 0). The register
+// is the last one of shader model 5, which the game's shaders do not use: both sides must have it in the same one.
+constexpr uint32_t kViewReg = 31;
+constexpr const char* kViewSemantic = "QVFR_VIEW";
+
 struct MvrVsPatchOptions {
+    MvrApi api = MvrApi::Nvapi;
     uint32_t cbSlot = 3;      // constant buffer slot for the matrices; must be unused by the shader
     uint32_t extraViews = 1;  // 1..3
     bool clip = false;        // add per-view clip distances
     bool view0 = false;       // view 0's gated transform M_0 (and C_0 with clip), see above
     // Buffer layout: view n (1..3) has M_n at rows R*(n-1) .. R*(n-1)+3 and, with clip, C_n at the next 4 rows,
     // where R = RowsPerView(clip). With view0, view 0's rows follow at View0Row(): M_0 (4 rows), with clip C_0
-    // (4 rows), then the key row K (K.x = kMvrVsMagic as uint bits turns them on).
+    // (4 rows), then the key row K (K.x = kMvrVsMagic as uint bits turns them on). With Instanced: M_1..M_n (4 rows
+    // each), then the key row (kMvrVsMagic, and as uint the slices of views 1, 2 and 3).
     static constexpr uint32_t RowsPerView(bool clip) { return clip ? 8 : 4; }
     static constexpr uint32_t View0Rows(bool clip) { return clip ? 9 : 5; }
     uint32_t View0Row() const { return RowsPerView(clip) * extraViews; }
     uint32_t View0KeyRow() const { return View0Row() + (clip ? 8 : 4); }
-    uint32_t Rows() const { return View0Row() + (view0 ? View0Rows(clip) : 0); }
+    constexpr uint32_t ViewKeyRow() const { return 4 * extraViews; }
+    uint32_t Rows() const { return View0Row() + (view0 ? View0Rows(clip) : api == MvrApi::Instanced ? 1 : 0); }
 };
 
 // The refusal reason (start of `err`) of a shader that declares the patch's constant buffer slot itself; the same text
 // for the pixel shader patch.
 constexpr const char* kSlotUsed = "constant buffer slot already used";
 
-// Row K.x of the view 0 rows (as uint bits) that turns view 0's transform on ("QVFS").
+// Row K.x of the view 0 rows (as uint bits) that turns view 0's transform on, with Instanced the extra views ("QVFS").
 constexpr uint32_t kMvrVsMagic = 0x53465651;
 
 struct MvrVsPatchInfo {
