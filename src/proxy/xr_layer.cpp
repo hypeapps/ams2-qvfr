@@ -19,6 +19,7 @@
 #include "common.h"
 #include "diag.h"
 #include "fps_hud.h"
+#include "framegen.h"
 #include "runtime.h"
 
 namespace qvfr::xrlayer {
@@ -40,6 +41,7 @@ struct Next {
     PFN_xrSyncActions sync = nullptr;
     PFN_xrSuggestInteractionProfileBindings suggest = nullptr;
     PFN_xrWaitFrame waitFrame = nullptr;
+    PFN_xrBeginFrame beginFrame = nullptr;
     PFN_xrEndFrame endFrame = nullptr;
     PFN_xrStringToPath stringToPath = nullptr;
     PFN_xrPathToString pathToString = nullptr;
@@ -85,7 +87,7 @@ int g_sessions = 0;
 std::mutex g_gm;  // the gaze result (read by the proxy on the game's render thread)
 Gaze g_gaze;
 std::atomic<int64_t> g_periodNs{0};  // predictedDisplayPeriod of the last xrWaitFrame
-std::atomic<int64_t> g_lastDisplayNs{0};  // predictedDisplayTime of the last xrWaitFrame
+std::atomic<int64_t> g_lastDisplayNs{0};  // the last frame's display time (the game's or an inserted one)
 std::atomic<uint64_t> g_refreshes{0}, g_repeated{0};
 hud::Dispatch g_hudApi;
 hud::Overlay g_hud;
@@ -420,6 +422,7 @@ void LogEndFrame(const XrFrameEndInfo* info) {
 XrResult XRAPI_CALL HookGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* function);
 
 XrResult XRAPI_CALL HookDestroyInstance(XrInstance instance) {
+    framegen::SessionGone();
     Guarded("xr DestroyInstance", [&] {
         std::lock_guard lock(g_m);
         Log("OpenXR layer: xrDestroyInstance");
@@ -457,6 +460,7 @@ XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreate
         if (XR_FAILED(r)) return;
         if (g_s.h) {
             Log("OpenXR layer: session %d still open when a new one starts; its gaze state is dropped", g_s.number);
+            framegen::SessionGone();
             ResetSession();
         }
         g_s.h = *session;
@@ -484,6 +488,7 @@ XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreate
 }
 
 XrResult XRAPI_CALL HookDestroySession(XrSession session) {
+    framegen::SessionGone();
     Guarded("xr DestroySession", [&] {
         std::lock_guard lock(g_m);
         if (session != g_s.h) return;
@@ -504,6 +509,7 @@ XrResult XRAPI_CALL HookBeginSession(XrSession session, const XrSessionBeginInfo
 }
 
 XrResult XRAPI_CALL HookEndSession(XrSession session) {
+    framegen::SessionEnding(session);
     XrResult r = g_next.endSession(session);
     Guarded("xr EndSession", [&] {
         std::lock_guard lock(g_m);
@@ -601,19 +607,23 @@ XrResult XRAPI_CALL HookSync(XrSession session, const XrActionsSyncInfo* info) {
     return done ? r : g_next.sync(session, info);
 }
 
+// A frame for the refresh at `t`: the refreshes since the last one, and those the runtime showed an older frame in.
+void NoteDisplayTime(int64_t t, int64_t period) {
+    const int64_t prev = g_lastDisplayNs.exchange(t);
+    if (prev <= 0 || t <= prev || period <= 0) return;
+    const int64_t spanned = (t - prev + period / 2) / period;
+    if (spanned < 1 || spanned >= 1000) return;
+    g_refreshes += (uint64_t)spanned;
+    g_repeated += (uint64_t)(spanned - 1);
+}
+
 XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
-    XrResult r = g_next.waitFrame(session, info, state);
+    XrTime inserted = 0;  // with frame generation: the frame the layer put in front of this one
+    XrResult r = framegen::Wait(session, info, state, inserted);
     if (XR_SUCCEEDED(r) && state) {
         g_periodNs = state->predictedDisplayPeriod;
-        const int64_t t = state->predictedDisplayTime, period = state->predictedDisplayPeriod;
-        const int64_t prev = g_lastDisplayNs.exchange(t);
-        if (prev > 0 && t > prev && period > 0) {
-            const int64_t spanned = (t - prev + period / 2) / period;
-            if (spanned >= 1 && spanned < 1000) {
-                g_refreshes += (uint64_t)spanned;
-                g_repeated += (uint64_t)(spanned - 1);
-            }
-        }
+        if (inserted) NoteDisplayTime(inserted, state->predictedDisplayPeriod);
+        NoteDisplayTime(state->predictedDisplayTime, state->predictedDisplayPeriod);
     }
     if (XR_SUCCEEDED(r) && state)
         Guarded("xr WaitFrame", [&] {
@@ -626,6 +636,22 @@ XrResult XRAPI_CALL HookWaitFrame(XrSession session, const XrFrameWaitInfo* info
             UpdateGaze(session, state->predictedDisplayTime);
         });
     return r;
+}
+
+XrResult XRAPI_CALL HookBeginFrame(XrSession session, const XrFrameBeginInfo* info) {
+    const XrResult r = g_next.beginFrame(session, info);
+    framegen::Began(session, r);
+    return r;
+}
+
+XrResult XRAPI_CALL HookDestroySwapchain(XrSwapchain chain) {
+    framegen::SwapchainGone(chain);
+    return g_hudApi.destroy(chain);
+}
+
+XrResult XRAPI_CALL HookDestroySpace(XrSpace space) {
+    framegen::SpaceGone(space);
+    return g_next.destroySpace(space);
 }
 
 XrResult XRAPI_CALL HookEndFrame(XrSession session, const XrFrameEndInfo* info) {
@@ -645,6 +671,7 @@ XrResult XRAPI_CALL HookEndFrame(XrSession session, const XrFrameEndInfo* info) 
         } catch (...) { g_hud.Disable("exception while preparing overlay"); }
     });
     const XrResult r = g_next.endFrame(session, added ? &withHud : info);  // exactly one downstream EndFrame
+    framegen::Ended(session, added ? &withHud : info, r, shouldRender);
     {
         std::lock_guard lock(g_m);
         if (session == g_s.h) {
@@ -702,7 +729,10 @@ HookEntry* Hooks(size_t& n) {
         {"xrAttachSessionActionSets", (PFN_xrVoidFunction)HookAttach, &g_next.attach},
         {"xrSyncActions", (PFN_xrVoidFunction)HookSync, &g_next.sync},
         {"xrWaitFrame", (PFN_xrVoidFunction)HookWaitFrame, &g_next.waitFrame},
+        {"xrBeginFrame", (PFN_xrVoidFunction)HookBeginFrame, &g_next.beginFrame},
         {"xrEndFrame", (PFN_xrVoidFunction)HookEndFrame, &g_next.endFrame},
+        {"xrDestroySwapchain", (PFN_xrVoidFunction)HookDestroySwapchain, &g_hudApi.destroy},
+        {"xrDestroySpace", (PFN_xrVoidFunction)HookDestroySpace, &g_next.destroySpace},
         {"xrPollEvent", (PFN_xrVoidFunction)HookPollEvent, &g_next.pollEvent},
     };
     n = sizeof(hooks) / sizeof(hooks[0]);
@@ -744,6 +774,7 @@ void ResolveNext(XrInstance inst) {
     Get(inst, "xrSyncActions", g_next.sync);
     Get(inst, "xrSuggestInteractionProfileBindings", g_next.suggest);
     Get(inst, "xrWaitFrame", g_next.waitFrame);
+    Get(inst, "xrBeginFrame", g_next.beginFrame);
     Get(inst, "xrEndFrame", g_next.endFrame);
     Get(inst, "xrStringToPath", g_next.stringToPath);
     Get(inst, "xrPathToString", g_next.pathToString);
@@ -755,6 +786,7 @@ void ResolveNext(XrInstance inst) {
     Get(inst, "xrLocateSpace", g_next.locateSpace);
     Get(inst, "xrGetActionStatePose", g_next.getActionStatePose);
     Get(inst, "xrPollEvent", g_next.pollEvent);
+    framegen::SetApi({g_next.waitFrame, g_next.beginFrame, g_next.endFrame});
 }
 
 XrResult XRAPI_CALL CreateApiLayerInstance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* layerInfo,

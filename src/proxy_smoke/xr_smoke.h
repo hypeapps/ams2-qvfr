@@ -1,4 +1,4 @@
-// OpenXR path tests of qvfr_proxy_smoke (M8.1): --xr-layer and --openxr-path.
+// OpenXR path tests of qvfr_proxy_smoke (M8.1): --xr-layer and --openxr-path; --framegen.
 #pragma once
 
 #include <openvr.h>  // VR_CALLTYPE
@@ -10,3 +10,5 @@ namespace fs = std::filesystem;
 int RunXrLayer(const fs::path& dll, const fs::path& home);
 int RunOpenXrPath(const fs::path& dll, const fs::path& home);
 int RunXrGazeLayers(const fs::path& home);  // xr_order_smoke.cpp
+int RunFramegen();                          // framegen_smoke.cpp
+int RunXrFramegen(const fs::path& dll, const fs::path& home);

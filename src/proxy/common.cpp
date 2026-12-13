@@ -296,6 +296,11 @@ Config ReadConfig(const fs::path& ini) {
     c.fpsHud.position = hud::PositionOf(IniString(ini, L"fps_hud", L"position", L"bottom").c_str());
     c.fpsHud.gazeFade = IniInt(ini, L"fps_hud", L"gaze_fade", 0) != 0;
     c.fpsHud = hud::Sanitize(c.fpsHud);
+    const std::string framegen = IniString(ini, L"framegen", L"mode", L"off");
+    c.framegenRepeat = framegen == "repeat";
+    if (c.framegenRepeat) Log("Settings: [framegen] mode=repeat (experimental)");
+    if (framegen != "off" && framegen != "repeat")
+        Log("Settings: unknown [framegen] mode=\"%s\", using off", framegen.c_str());
     c.wrap = IniInt(ini, L"proxy", L"wrap", 1) != 0;
     c.firstCalls = IniInt(ini, L"log", L"first_calls", c.firstCalls);
     c.statsIntervalS = IniInt(ini, L"log", L"stats_interval_s", c.statsIntervalS);
@@ -663,6 +668,7 @@ struct TestScenario {
     void (*apply)(Config&);
     const char* switches = "";  // quad switches (TestScenarioSwitches)
 };
+#ifdef QVFR_DIAG_BUILD
 // The beta tester's run: modules off one after another; the first step where a problem goes away points at the module.
 // A switch that cannot take effect (no DLSS: dlss_game_taa) is logged as not set and the rest of the step applies.
 const TestScenario kTestScenarios[] = {
@@ -675,10 +681,15 @@ const TestScenario kTestScenarios[] = {
     {"outer only (no focus)", [](Config&) {},
      "dlss_game_taa=1,focus_cull=0,clones=0,sun_effects=0,taa_views=0,outer_only=1"},
 };
+#else
+const TestScenario kTestScenarios[] = {
+    {"frame generation off", [](Config&) {}},
+    {"frame generation 2x", [](Config& c) { c.framegenRepeat = true; }},
+};
+#endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
-// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each; none
-// while the table holds only step 0).
-void RestoreTestFields(Config& /*c*/, const Config& /*ini*/) {}
+// The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
+void RestoreTestFields(Config& c, const Config& ini) { c.framegenRepeat = ini.framegenRepeat; }
 
 void NoteIniTime() {
     WIN32_FILE_ATTRIBUTE_DATA a{};
@@ -916,6 +927,7 @@ bool ReloadConfig(bool force) {
     c.mvrForwardDepthKey = n.mvrForwardDepthKey;
     c.testKeyMod = n.testKeyMod;
     c.testKey = n.testKey;
+    c.framegenRepeat = n.framegenRepeat;
     c.mvrVelocity = n.mvrVelocity;
     c.mvrVelocityKey = n.mvrVelocityKey;
     c.mvrVelocitySkip = n.mvrVelocitySkip;

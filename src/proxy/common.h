@@ -241,6 +241,9 @@ struct Config {
     // mvr_forward_depth_key; testers: VK_PRIOR) cycles them.
     int mvrForwardDepth = 3;
     int mvrForwardDepthKey = 0;
+    // Live, experimental: frame generation's pacing on the OpenXR path (framegen.h). [framegen] mode=repeat: the game at
+    // half the refresh and its last frame shown again in between; off.
+    bool framegenRepeat = false;
     // [debug] test_modifier + test_key (testers, live): one hotkey steps through the scenarios of the current in-game
     // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is). The
     // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry.

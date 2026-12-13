@@ -23,6 +23,7 @@
 #include "dlaa.h"
 #include "fps_hud.h"
 #include "frame.h"
+#include "framegen.h"
 #include "gpu.h"
 #include "modern_vr.h"
 #include "panel_input.h"
@@ -88,6 +89,7 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
     v.measuring = false;
     const double period = xrlayer::DisplayPeriodMs();
     v.hz = period > 0 ? 1000.0 / period : modern::DisplayHz();
+    v.framesPerGameFrame = framegen::FramesPerGameFrame();
     if (const uint64_t n = b.frames.intervals - a.frames.intervals) {
         const double ms = (b.frames.intervalMs - a.frames.intervalMs) / (double)n;
         v.fps = ms > 0 ? 1000.0 / ms : 0;

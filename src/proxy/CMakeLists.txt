@@ -202,6 +202,7 @@ add_library(qvfr_proxy SHARED
   xr_layer_order.cpp
   fps_hud.cpp
   fps_hud_vr.cpp
+  framegen.cpp
   perf.cpp
   sysinfo.cpp
   sky_dither.cpp

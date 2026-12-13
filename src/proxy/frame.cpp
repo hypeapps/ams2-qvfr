@@ -20,12 +20,14 @@
 #include "diag.h"
 #include "dlaa.h"
 #include "experiment.h"
+#include "framegen.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "modern_vr.h"
 #include "nr.h"
 #include "perf.h"
 #include "quad.h"
+#include "runtime.h"
 #include "sysinfo.h"
 #include "xr_layer.h"
 
@@ -254,7 +256,7 @@ float BudgetMs() {
     // own Prop_DisplayFrequency_Float said 90 Hz on the 72 Hz Dream Air (smoke test 2026-11-02).
     if (hz <= 1) {
         const double periodMs = xrlayer::DisplayPeriodMs();
-        if (periodMs > 1) return (float)periodMs;
+        if (periodMs > 1) return (float)(periodMs * framegen::FramesPerGameFrame());
     }
     return hz > 1 ? 1000.0f / hz : 1000.0f / 72.0f;
 }
@@ -1185,6 +1187,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
             snprintf(why, sizeof(why), "end of test scenario %d (%s)", step, name);
             PeriodicStats(why);
         });
+        framegen::CheckPath(runtime::OpenXrPath(), xrlayer::Loaded());
         hud::PollHotkey();
         perf::Tick();
         hud::UpdateGaze(g_cur.gaze.ok, g_cur.gaze.degX, g_cur.gaze.degY, NowMs());

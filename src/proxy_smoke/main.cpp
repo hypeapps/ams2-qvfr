@@ -71,6 +71,8 @@
 //   --xr-gaze-layers                  without SteamVR: which implicit OpenXR layers move below ours (test manifests)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
+//   --framegen                        without SteamVR: frame generation's pacing ([framegen]): the state machine, the
+//                                     module and the proxy DLL's layer against fake runtimes (framegen_smoke.cpp)
 //   --openxr-path                     [runtime] path=openxr with the Valve DLL as the backend: loader environment,
 //                                     layer manifest, backend path (needs no SteamVR running)
 //   --openxr                          [runtime] path=openxr for the other modes (with --scene: the scene through
@@ -2911,6 +2913,7 @@ int main(int argc, char** argv) {
     bool mvrPassTest = false;
     bool mvrForwardTest = false;
     bool xrLayerTest = false;
+    bool framegenTest = false;
     bool openxrPathTest = false;
     bool xrGazeLayersTest = false;
     bool openxr = false;
@@ -2959,6 +2962,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--hook-profile")) hookProfile = true;
         else if (!strcmp(argv[i], "--sequence") && hasValue(i)) sequence = argv[++i];
         else if (!strcmp(argv[i], "--xr-layer")) xrLayerTest = true;
+        else if (!strcmp(argv[i], "--framegen")) framegenTest = true;
         else if (!strcmp(argv[i], "--openxr-path")) openxrPathTest = true;
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
@@ -3004,6 +3008,10 @@ int main(int argc, char** argv) {
     if (mvrPsTest) return profiled(RunMvrPs);
     if (mvrPassTest) return profiled(RunMvrPass);
     if (mvrForwardTest) return profiled(RunMvrForward);
+    if (framegenTest) {
+        const int r = RunFramegen();
+        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", home) | r;
+    }
     if (xrLayerTest) return RunXrLayer(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (openxrPathTest) return RunOpenXrPath(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (xrGazeLayersTest) return RunXrGazeLayers(home);
