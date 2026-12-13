@@ -1,5 +1,5 @@
 // --framegen-warp: frame generation's warp (framegen_warp.h) on a WARP device, without SteamVR, a GPU and the proxy DLL.
-// - The math on the CPU: the views' mapping, the push and its limit, the fraction, the head's motion taken out of a
+// - The math on the CPU: the views' mapping, the push and its limit, the head's motion taken out of a
 //   still world's vectors (poses projected point by point).
 // - The shader against that math: made-up smooth vectors, an image whose colours are its pixels' places, so the output
 //   says where each pixel came from.
@@ -150,10 +150,6 @@ void Math() {
           "a window: by its pixels per tangent; outside it nothing");
     const Vec2 f = Push({10, -4}, 0.5f, 0), limited = Push({100, 0}, 0.5f, 20);
     Check(f.x == -5 && f.y == 2 && limited.x == -20 && limited.y == 0, "half on, against the vector; held to the limit");
-    Check(Fraction(13'888'889, 27'777'778) == 0.5f && Fraction(13'888'889, 13'888'889) == 0.65f &&
-              Fraction(13'888'889, 60'000'000) == 0.35f && Fraction(13'888'889, 0) == 0.5f &&
-              FractionLate(27'777'778, 27'777'778) == 1.0f && FractionLate(27'777'778, 0) == 0.75f,
-          "the fraction: the slot's time over the game's step, held to its range; a guess without the step");
     const Thresholds t = ThresholdsOf(90), off = ThresholdsOf(0);
     Check(t.on && !off.on && Blend(0, 0, 1, t) == 0 && Blend(t.residualPx * 2, 0, 1, t) == 1 &&
               Blend(0, t.motionPx * 2, t.depthRatio * 2, t) == 1 && Blend(0, t.motionPx * 2, 1, t) == 0 &&

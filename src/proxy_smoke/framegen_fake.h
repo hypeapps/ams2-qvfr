@@ -1,4 +1,4 @@
-// A fake OpenXR runtime's frame loop in real time, for the frame generation tests (framegen_smoke.cpp, xr_smoke.cpp):
+// A fake OpenXR runtime's frame loop in real time, for the frame generation tests (framegen_picture_smoke.cpp, xr_smoke.cpp):
 // it keeps OpenXR's rules and counts every call out of order. xrWaitFrame holds until the next slot's wake-up and until
 // the frame before is begun; a late caller gets the next slot it can still make.
 #pragma once
@@ -34,12 +34,10 @@ public:
         float posX = 0, fovLeft = 0, quadX = 0;
     };
 
-    std::string order;         // W, B, E: the calls as they returned (small letters: those that failed)
+    std::string order;         // W, B, E: the calls as they returned
     std::vector<Shown> shown;  // the frames taken
     int violations = 0, discarded = 0;
-    int failEarly = 0;          // that many of the next xrWaitFrame calls off the thread that made this fail
-    bool failRepeats = false;   // xrEndFrame refuses a frame with the last taken frame's pose
-    bool shouldRender = true, hang = false;
+    bool hang = false;          // xrWaitFrame does not return
     DWORD lastWaitThread = 0;
 
     XrResult Wait(XrFrameState* st) {
@@ -47,12 +45,6 @@ public:
         if (inFlight_++) ++violations;  // two waits at once
         lastWaitThread = GetCurrentThreadId();
         cv_.wait(lock, [&] { return !waited_ && !hang; });
-        if (failEarly > 0 && GetCurrentThreadId() != maker_) {
-            --failEarly;
-            --inFlight_;
-            order += 'w';
-            return XR_ERROR_RUNTIME_FAILURE;
-        }
         int64_t j = lastSlot_ + 1;
         while (Now() > j * period_ + period_ / 2) ++j;
         lastSlot_ = j;
@@ -64,7 +56,7 @@ public:
         order += 'W';
         st->predictedDisplayTime = (j + 2) * period_;
         st->predictedDisplayPeriod = period_;
-        st->shouldRender = shouldRender ? XR_TRUE : XR_FALSE;
+        st->shouldRender = XR_TRUE;
         return XR_SUCCESS;
     }
     XrResult Begin() {
@@ -105,10 +97,6 @@ public:
                 s.quadX = q->pose.position.x;
             }
         }
-        if (failRepeats && !shown.empty() && s.posX == shown.back().posX) {
-            order += 'e';
-            return XR_ERROR_LAYER_INVALID;
-        }
         order += 'E';
         shown.push_back(s);
         return XR_SUCCESS;
@@ -124,11 +112,6 @@ public:
         hang = false;
         cv_.notify_all();
     }
-    void Note(char c) {  // a call of another kind, in its place among the frame's
-        std::lock_guard lock(m_);
-        order += c;
-    }
-    int Count(char c) const { return (int)std::count(order.begin(), order.end(), c); }
     // The frames that show the pose of the frame before them, and whether they are that frame in full, later.
     int Repeats(bool& same) const {
         int n = 0;
@@ -149,7 +132,6 @@ private:
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count();
     }
     const int64_t period_;
-    const DWORD maker_ = GetCurrentThreadId();
     const std::chrono::steady_clock::time_point start_ = std::chrono::steady_clock::now();
     std::mutex m_;
     std::condition_variable cv_;

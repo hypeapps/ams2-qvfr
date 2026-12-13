@@ -1116,7 +1116,7 @@ const char* BlockText(Block b) {
         case Block::NoImage: return "waiting for the track's image (a menu, loading); the game at its own rate";
         case Block::NoVectors:
             return "waiting for the game's motion vectors (TAA, DLAA, DLSS or FSR; none with MSAA); the game at its own rate";
-        case Block::FullRate: return "automatic: the game holds the refresh, nothing is inserted";
+        case Block::FullRate: return "automatic: the game holds the refresh, nothing is generated";
     }
     return "off";
 }

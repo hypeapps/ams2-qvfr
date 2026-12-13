@@ -88,7 +88,7 @@ int g_sessions = 0;
 std::mutex g_gm;  // the gaze result (read by the proxy on the game's render thread)
 Gaze g_gaze;
 std::atomic<int64_t> g_periodNs{0};  // predictedDisplayPeriod of the last xrWaitFrame
-std::atomic<int64_t> g_lastDisplayNs{0};  // the last frame's display time (the game's or an inserted one)
+std::atomic<int64_t> g_lastDisplayNs{0};  // the last frame's display time (the game's or a generated one)
 std::atomic<uint64_t> g_refreshes{0}, g_repeated{0};
 hud::Dispatch g_hudApi;
 hud::Overlay g_hud;

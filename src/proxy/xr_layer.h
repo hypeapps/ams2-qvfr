@@ -24,7 +24,7 @@ bool ReadGaze(Gaze& out); // the newest located gaze; false when the layer has n
 double DisplayPeriodMs(); // predictedDisplayPeriod of the last xrWaitFrame (0 = none yet)
 // Running totals of the session's xrWaitFrame display times: the refreshes they span and those the runtime showed an
 // older frame in (a frame came later than one refresh after the previous one). With frame generation (framegen.h) the
-// inserted frames count as frames of their refreshes.
+// generated frames count as frames of their refreshes.
 void RepeatedFrames(uint64_t& refreshes, uint64_t& repeated);
 
 }  // namespace qvfr::xrlayer

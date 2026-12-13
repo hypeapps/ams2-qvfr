@@ -36,7 +36,7 @@ namespace qvfr::fgwarp {
 
 // ---------------------------------------------------------------- the math
 
-inline constexpr float kFraction = 0.5f;          // without timing: half of the vectors' span
+inline constexpr float kFraction = 0.5f;          // half of the vectors' span, where none is given
 inline constexpr float kMotionLimit = 0.10f;      // the longest push, a share of the eye's width
 inline constexpr int kSuppression = 90;           // artifact suppression, 0 (off) to 100
 inline constexpr int kIterations = 3;
@@ -52,20 +52,6 @@ struct Geometry {
     float outW = 0, outH = 0;               // the eye's pixels
     float viewW = 0, viewH = 0;             // the view's
 };
-
-// The share of the vectors' span to push by: the generated frame's time past frame N over the time between the game's
-// last two frames.
-inline float FractionOf(int64_t pastN, int64_t gameInterval, float lo, float hi, float unknown) {
-    if (pastN <= 0 || gameInterval <= 0) return unknown;
-    return (float)std::clamp((double)pastN / (double)gameInterval, (double)lo, (double)hi);
-}
-inline float Fraction(int64_t pastN, int64_t gameInterval) {
-    return FractionOf(pastN, gameInterval, 0.35f, 0.65f, kFraction);
-}
-// The generated frame stands in for a late frame of the game, two refreshes past frame N.
-inline float FractionLate(int64_t pastN, int64_t gameInterval) {
-    return FractionOf(pastN, gameInterval, 0.5f, 1.0f, 0.75f);
-}
 
 // Eye pixel (x, y) -> the view's uv.
 inline Vec2 ViewUv(const Geometry& g, float x, float y) {
