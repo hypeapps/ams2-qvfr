@@ -124,6 +124,7 @@ Settings Read(const IniFile& ini) {
     s.dlssUpscale = dlss == "dlss";
     s.upscaler = ini.GetOr("dlaa", "upscaler", "dlss") == "fsr" ? "fsr" : "dlss";
     s.fsrSharpness = Clamp(ParseFloat(ini.GetOr("dlaa", "fsr_sharpness", ""), 0), 0, 1);
+    s.fsrVersion = ParseInt(ini.GetOr("dlaa", "fsr_version", ""), 0) == 3 ? 3 : 0;  // as the proxy reads it
     if (s.dlssUpscale) {
         s.dlssScale = StoredScale(ini, "render_scale", true);
         s.dlssOuterScale = StoredScale(ini, "outer_render_scale", true);
@@ -256,6 +257,7 @@ const std::vector<KeyRef>& RestartKeys() {
         {"mvr", "mode", "Multi-View Rendering (MVR) on/off"},
         {"framegen", "mode", "frame generation"},
         {"dlaa", "mode", "DLSS or FSR"},
+        {"dlaa", "fsr_version", "FSR version"},
         {"dlaa", "render_scale", "DLSS or FSR mode"},
         {"dlaa", "outer_render_scale", "DLSS or FSR mode of the periphery"},
         {"dlaa", "focus_render_scale", "DLSS or FSR mode of the focus"},

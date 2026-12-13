@@ -563,6 +563,18 @@
                     </div>
                     <div class="row" data-if="dlss &amp;&amp; fsr_on">
                         <div class="label">
+                            <div class="name">FSR version <span class="tag" data-if="rs_fsr_version">Game restart needed</span></div>
+                            <div class="desc">Newest is FSR 4 where the graphics card has it, else FSR 3.1. FSR 3.1 takes less GPU time and shimmers more</div>
+                        </div>
+                        <div class="control">
+                            <div class="seg">
+                                <button data-class-on="fsr_version == 0" data-event-click="fsr_version = 0">Newest</button>
+                                <button data-class-on="fsr_version == 3" data-event-click="fsr_version = 3">FSR 3.1</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="dlss &amp;&amp; fsr_on">
+                        <div class="label">
                             <div class="name">FSR sharpening</div>
                             <div class="desc">On top of the game's own sharpening. 0 is off</div>
                         </div>

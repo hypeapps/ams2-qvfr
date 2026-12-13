@@ -228,6 +228,17 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(e).upscaler == "dlss" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is DLSS, sharpening up to 1");
     }
     {
+        // FSR's version: the newest by default, 3 for FSR 3.1, anything else the newest, as the proxy reads it; restart.
+        IniFile d = ini;
+        IniFile e = d;
+        Expect(Read(d).fsrVersion == 0, "FSR's version is the newest by default");
+        e.Set("dlaa", "fsr_version", "3");
+        const auto ch = ChangedRestartKeys(d, e);
+        Expect(Read(e).fsrVersion == 3 && ch.size() == 1 && ch[0] == "FSR version", "fsr_version=3 is FSR 3.1, after a restart");
+        e.Set("dlaa", "fsr_version", "4");
+        Expect(Read(e).fsrVersion == 0, "fsr_version=4 is the newest");
+    }
+    {
         // Frame generation: off without its section and for the developers' mode, its percentage in range, live but for the
         // first time on.
         IniFile d = ini;
