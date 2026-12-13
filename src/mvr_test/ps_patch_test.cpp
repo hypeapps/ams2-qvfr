@@ -33,6 +33,7 @@
 
 #include "mvr_patch.h"
 #include "mvr_ps_patch.h"
+#include "test_device.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -52,7 +53,18 @@ struct Dev {
     ComPtr<ID3D11InfoQueue> info;
 };
 
+// --instancing: the vendor of the card that draws with MvrApi::Instanced; 0: NVIDIA with MVR.
+unsigned g_instanced = 0;
+
 bool MakeDevice(Dev& g, bool debug) {
+    if (g_instanced) {
+        TestDevice t;
+        if (!OpenTestDevice(t, g_instanced, debug, true)) return false;
+        g.dev = t.dev;
+        g.ctx = t.ctx;
+        if (debug) g.dev.As(&g.info);
+        return true;
+    }
     ComPtr<IDXGIFactory1> f;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return false;
     ComPtr<IDXGIAdapter1> nv;
@@ -95,6 +107,7 @@ int Drain(Dev& g) {
             // Also: behind a geometry shader that writes the index, the register the patch chose may differ from its.
             if (text.find("linkage error") != std::string::npos &&
                 (text.find("(SV_RenderTargetArrayIndex,0) as input, but it is not provided") != std::string::npos ||
+                 text.find("(QVFR_VIEW,0) as input, but it is not provided") != std::string::npos ||
                  text.find("'SV_RenderTargetArrayIndex' is defined for mismatched hardware registers") !=
                      std::string::npos)) {
                 ++expected;
@@ -315,6 +328,7 @@ std::string DiffText(const Diff& d) {
 }
 
 bool CreateVsEx(Dev& g, const std::vector<uint8_t>& code, ComPtr<ID3D11VertexShader>& vs) {
+    if (g_instanced) return SUCCEEDED(g.dev->CreateVertexShader(code.data(), code.size(), nullptr, &vs));
     NV_CUSTOM_SEMANTIC sem[2] = {};
     sem[0].version = sem[1].version = NV_CUSTOM_SEMANTIC_VERSION;
     sem[0].NVCustomSemanticType = NV_POSITION_SEMANTIC;
@@ -330,6 +344,7 @@ bool CreateVsEx(Dev& g, const std::vector<uint8_t>& code, ComPtr<ID3D11VertexSha
 }
 
 NvAPI_Status MultiView(Dev& g, int views) {
+    if (g_instanced) return NVAPI_OK;  // the draw has two instances instead
     NV_MULTIVIEW_PARAMS p = {};
     p.version = NV_MULTIVIEW_PARAMS_VER;
     p.numViews = static_cast<NvU32>(views);
@@ -356,7 +371,8 @@ void Times(float sx, float ox, float sy, float oy, const float* p, float* r) {
 bool RunCase(bool debug, bool rtRegHigh, bool corner) {
     Dev g;
     if (!MakeDevice(g, debug)) return false;
-    Out("\n[B9b patched PS%s%s]\n", rtRegHigh ? ", view number in v31" : "", corner ? ", corner layout" : "");
+    Out("\n[B9b patched PS%s%s]\n", g_instanced ? ", instancing" : rtRegHigh ? ", view number in v31" : "",
+        corner ? ", corner layout" : "");
     auto vsCode = Build(kVs, "vs_5_0");
     auto psCode = Build(kPs, "ps_5_0");
     auto rtCode = Build(kRtPs, "ps_5_0");
@@ -368,6 +384,7 @@ bool RunCase(bool debug, bool rtRegHigh, bool corner) {
 
     qvfr::dxbc::MvrPsPatchOptions popt;
     popt.viewReg = rtRegHigh ? 31 : 0;
+    popt.viewInput = g_instanced != 0;
     std::vector<uint8_t> ps2;
     qvfr::dxbc::MvrPsPatchInfo pinf;
     std::string err;
@@ -388,7 +405,8 @@ bool RunCase(bool debug, bool rtRegHigh, bool corner) {
 
     qvfr::dxbc::MvrVsPatchOptions vopt;
     vopt.cbSlot = kVsPatchSlot;
-    vopt.clip = true;
+    vopt.clip = !g_instanced;
+    vopt.api = g_instanced ? qvfr::dxbc::MvrApi::Instanced : qvfr::dxbc::MvrApi::Nvapi;
     std::vector<uint8_t> vs2;
     if (!qvfr::dxbc::PatchVsForMvr(vsCode->GetBufferPointer(), vsCode->GetBufferSize(), vopt, vs2, nullptr, &err))
         return Out("  VS patch failed: %s\n", err.c_str()), false;
@@ -421,6 +439,12 @@ bool RunCase(bool debug, bool rtRegHigh, bool corner) {
         c[k] = (2 * rx - 1) * vsPatch[12 + k] - vsPatch[k];      // x_1 <= (2 fw / W - 1) w
         c[4 + k] = vsPatch[4 + k] - (1 - 2 * ry) * vsPatch[12 + k];  // y_1 >= (1 - 2 fh / H) w
         c[8 + k] = c[12 + k] = vsPatch[12 + k];
+    }
+    if (g_instanced) {  // view 1 has the corner as its viewport: the focus transform alone, then the key row
+        AffineRows(kA, kB, kC, kD, vsPatch);
+        memset(c, 0, 16);
+        const uint32_t key[2] = {qvfr::dxbc::kMvrVsMagic, 1};
+        memcpy(c, key, sizeof(key));
     }
     // Rows 3 and 4 (B20 K4): view 1's screen constants, outer's own size (the classic layout) or focus's (the corner
     // layout); the screen UV is in units of that size.
@@ -523,10 +547,11 @@ bool RunCase(bool debug, bool rtRegHigh, bool corner) {
         g.ctx->PSSetShader(p.ps, nullptr, 0);
         g.ctx->RSSetState(rs.Get());
         const D3D11_VIEWPORT vp = {0, 0, static_cast<float>(t.w), static_cast<float>(t.h), 0, 1};
-        g.ctx->RSSetViewports(1, &vp);
+        const D3D11_VIEWPORT vps[2] = {vp, {0, 0, static_cast<float>(kFw), static_cast<float>(kFh), 0, 1}};
+        g.ctx->RSSetViewports(g_instanced && p.views == 2 ? 2 : 1, vps);
         g.ctx->OMSetRenderTargets(1, twoSlices ? t.all.GetAddressOf() : t.s0.GetAddressOf(), nullptr);
         if (p.views == 2 && MultiView(g, 2) != NVAPI_OK) return false;
-        g.ctx->Draw(6, 0);
+        g.ctx->DrawInstanced(6, g_instanced ? p.views : 1, 0, 0);
         if (p.views == 2) MultiView(g, 1);
         return true;
     };
@@ -577,7 +602,8 @@ bool RunCase(bool debug, bool rtRegHigh, bool corner) {
               true);
         check("layered GS (slice 1), a game buffer in slot 3 (bit-exact):", Compare(rg[1], kW, ro[1], kW, kW, kH, 0),
               true);
-        check("layered GS with the MVR rows bound (must differ):", Compare(rm[1], kW, ro[1], kW, kW, kH, 0.01f), false);
+        // With instancing the view number comes from the vertex shader, so the geometry shader's slice does not count.
+        if (!g_instanced) check("layered GS with the MVR rows bound (must differ):", Compare(rm[1], kW, ro[1], kW, kW, kH, 0.01f), false);
     }
     if (Drain(g)) ok = false;
     Out("  RESULT: %s\n", ok ? "PASS" : "FAIL");
@@ -771,16 +797,18 @@ int RunMsDimsDir(const std::string& dir, const std::string& outDir) {
     return failed ? 1 : 0;
 }
 
-int RunPsPatchTests(bool debug) {
+int RunPsPatchTests(bool debug, unsigned vendor) {
+    g_instanced = vendor;
     int failed = 0;
-    failed += RunCase(debug, false, false) ? 0 : 1;
+    if (!vendor) failed += RunCase(debug, false, false) ? 0 : 1;
     failed += RunCase(debug, true, false) ? 0 : 1;
-    failed += RunCase(debug, false, true) ? 0 : 1;
+    failed += RunCase(debug, vendor != 0, true) ? 0 : 1;
     Out("\nB9b PS patch checks: %d failed.\n", failed);
     return failed ? 1 : 0;
 }
 
-int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose) {
+int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose, unsigned vendor) {
+    g_instanced = vendor;
     namespace fs = std::filesystem;
     Dev g;
     if (!MakeDevice(g, false)) return 2;
@@ -795,6 +823,7 @@ int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbos
     unsigned texCount[32] = {};
     std::map<std::string, int> reasons;
     qvfr::dxbc::MvrPsPatchOptions opt;
+    opt.viewInput = g_instanced != 0;
     opt.screenTextures.push_back("GLOBAL_liveTrackTextureMap_tex");  // as the proxy (mvr_ps.h, B9d run 5)
     for (const auto& f : files) {
         std::ifstream in(f, std::ios::binary);

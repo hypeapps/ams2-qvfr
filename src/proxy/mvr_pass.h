@@ -17,6 +17,10 @@
 // the stash in its clones instead: the G-buffer as copied, the masks as outer's read in the focus window (the sun
 // effects of the focus views come from outer anyway, sun_fx.h). Each task runs at most once per frame (a replay
 // releases a reference of its buffer; running one twice crashed the game in the first B7 build).
+// With [mvr] mode=instancing (mvr_vs.h) there is no Multi-View Rendering: a draw with two views gets twice its instances
+// (DrawViews, and the module's instanced draw detours), the patched VS takes the view from the instance number and sends
+// view 1 to its slice through viewport 1, focus's corner, with M alone mapping to its whole clip space (no clip planes).
+// View 0 keeps the game's viewport, so the corner layout needs no transform of it.
 // Without clones ready, the focus projection or the eye's stash of this frame, the focus group runs its own pass.
 // In a shot frame the focus groups run their own pass and the shot compares focus L's with the stash.
 #pragma once
@@ -315,6 +319,8 @@ ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView*
 // Draw detours, before the real draw: true = call AfterDraw after it (draw counts in a shot frame only).
 bool BeforeDraw(ID3D11DeviceContext* c);
 void AfterDraw(ID3D11DeviceContext* c);
+// Draw detours, in place of the real Draw or DrawIndexed: true = drawn here with both views' instances.
+bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base);
 
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line per interval, the session totals at the end
@@ -352,6 +358,8 @@ struct TestState {
     bool corner = false;  // B20 K2: the last pass ran in the corner layout (its slices sw x sh)
     bool sr = false;      // S2.2: ... at DLSS SR's render sizes (SetSceneSizes, SetSrActive)
     unsigned oddViewports = 0;
+    bool inst = false;        // by instancing
+    unsigned viewDraws = 0, twinDraws = 0;  // ... the last pass's draws with doubled instances, with a doubled layout
     uint32_t sw = 0, sh = 0;
     const char* earlyWhy = nullptr;  // B20 K3: the latest reason an early run did not go (static text)
 };

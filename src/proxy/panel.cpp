@@ -163,7 +163,7 @@ std::vector<Item> MakeItems() {
     // Rendering, as the settings app's card: MVR, DLSS and DLSS5, then DLSS's preset and mode per kind of view
     // (quad views) or for both eyes (stereo).
     {
-        Item it{rn, R::Toggle, "NVIDIA Multi-View Rendering",
+        Item it{rn, R::Toggle, "Multi-View Rendering (MVR)",
                 "The outer view draws the scene of its sharp area in the same pass. Saves CPU time every frame. Turns "
                 "back on only in a game started with it",
                 Src::Switch};
@@ -565,7 +565,9 @@ IniEntry IniOf(const Item& it) {
         case Src::Live: return {livecfg::Section(it.live), livecfg::IniKey(it.live), livecfg::IniText(it.live, v)};
         case Src::Switch: {
             const SwitchIni* s = SwitchOf(it.sw);
-            return s ? IniEntry{s->section, s->key, v ? s->on : s->off} : IniEntry{};
+            // A tester's mode=instancing stays with the switch (Cfg: a change waits for a restart).
+            const bool inst = v && s && s->field == &Config::mvr && Cfg().mvrInstancing;
+            return s ? IniEntry{s->section, s->key, inst ? "instancing" : v ? s->on : s->off} : IniEntry{};
         }
         case Src::HudShow: return {"fps_hud", "enabled", v ? "1" : "0"};
         case Src::NrOn: return {"nr", "mode", v ? "final" : "off"};
@@ -1141,6 +1143,8 @@ V Picture() {
             it->gazeKey && c.gazeKeyMod == VK_RCONTROL && c.gazeKey >= VK_F1 && c.gazeKey <= VK_F24)
             r.keys = {"Right Ctrl", "F" + std::to_string(c.gazeKey - VK_F1 + 1)};
         if (it->tiles && Unavailable(*it) && Cfg().dlaa) r.hint = "Changes only in a game started with upscaling";
+        if ((it->need & NeedMvr) && Cfg().mvr && quad::GetInfo().on && Unavailable(*it))
+            r.hint = "Does not run in this game: the graphics card or the game build does not support it";
         if ((it->need & NeedNrFiles) && !NrFiles())
             r.hint = "Needs NVIDIA's model nvngx_dlssnr.dll in x64\\qvfr: see NVIDIA DLSS5 in the settings app";
         v.rows.push_back(std::move(r));
