@@ -39,6 +39,7 @@ struct Settings {
     bool dlss = false;               // mode=dlaa or dlss (restart)
     std::string upscaler = "dlss";   // dlss (NVIDIA RTX only) or fsr; live
     float fsrSharpness = 0;          // fsr_sharpness 0..1, live
+    int fsrVersion = 0;              // fsr_version: 0 the newest the card has (FSR 4 or 3.1), 3 FSR 3.1 (restart)
     bool dlssUpscale = false;        // mode=dlss
     // The share of each axis the game renders, as the proxy uses it: 1 unless mode=dlss (restart).
     float dlssScale = 1.0f, dlssOuterScale = 1.0f, dlssFocusScale = 1.0f;

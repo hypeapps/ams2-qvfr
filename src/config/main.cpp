@@ -745,6 +745,12 @@ void BindModel(Rml::Context* ctx) {
                    const int n = std::clamp((int)std::lround(VarFloat(v)), 0, 100);
                    if (n != (int)std::lround(g.s.fsrSharpness * 100)) Set("dlaa", "fsr_sharpness", Num(n / 100.0f));
                });
+    // AMD's runtime picks FSR 4 where the card has it, else 3.1; fsr_version=3 asks for 3.1. Read at the game's start.
+    c.BindFunc("fsr_version", [](Rml::Variant& v) { v = g.s.fsrVersion; }, [](const Rml::Variant& v) {
+        const int n = VarFloat(v) == 3 ? 3 : 0;
+        if (n != g.s.fsrVersion) Set("dlaa", "fsr_version", std::to_string(n));
+    });
+    rs("rs_fsr_version", [](const Settings& a, const Settings& b) { return a.fsrVersion != b.fsrVersion; });
     c.BindFunc("fsr_dll", [](Rml::Variant& v) { v = g.files.fsr; });
     // DLSS5 itself is live, but the DLSS it turned on starts with the game.
     rs("rs_nr", [](const Settings& a, const Settings& b) { return b.nr && a.dlss != b.dlss; });
