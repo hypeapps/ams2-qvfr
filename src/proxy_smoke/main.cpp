@@ -63,6 +63,9 @@
 //   --framegen-inputs                 without SteamVR and without the proxy DLL: the frame generation inputs (vectors,
 //                                     depth, jitter, freshness) and their check against images on a WARP device
 //                                     (framegen_inputs_smoke.cpp)
+//   --live-track-mesh [dir]           without SteamVR and without the proxy DLL: the live track section mesh fix on a
+//                                     made-up hill and through its hooks on fake engine functions; with a folder also
+//                                     on section meshes saved from a capture (live_track_mesh_smoke.cpp)
 //   --far-plane                       without SteamVR and without the proxy DLL: the game's far plane from its camera
 //                                     velocity pass and FSR's depth in metres (CSFsrDepth) on a WARP device
 //                                     (far_plane_smoke.cpp)
@@ -138,6 +141,7 @@ int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench();
 int RunFarPlane();  // far_plane_smoke.cpp
+int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -2987,6 +2991,7 @@ int main(int argc, char** argv) {
             return RunFramegenReplay(argv[i + 1], i + 2 < argc ? argv[i + 2] : nullptr);
         else if (!strcmp(argv[i], "--framegen-bench")) return RunFramegenBench();
         else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
+        else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
