@@ -12,6 +12,7 @@ CLAUDE.local.md
 
 # Build output
 /build/
+/build-linux/
 /out/
 CMakeUserPresets.json
 CMakeCache.txt
