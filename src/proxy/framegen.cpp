@@ -391,7 +391,7 @@ struct State {
     Block shown = Block::Off;
     // Other mods in the process, looked up once a second.
     double modulesAtMs = -1e9;
-    bool vectorXr = false, simQvfr = false;
+    bool vectorXr = false, simQvfr = false, simQvfrIdleLogged = false;
     double windowMs = 0;    // the start of the log's window
     bool windowOn = false;  // 2x was on in it
     Stats stats;
@@ -490,7 +490,12 @@ void FindModules() {
     if (NowMs() - g.modulesAtMs < 1000) return;
     g.modulesAtMs = NowMs();
     g.vectorXr = GetModuleHandleW(L"XR_APILAYER_DIENERTECH_VECTORXR.dll") != nullptr;
-    g.simQvfr = GetModuleHandleW(L"sim-qvfr.dll") != nullptr;
+    const bool loaded = GetModuleHandleW(L"sim-qvfr.dll") != nullptr;
+    g.simQvfr = loaded && SimQvfrStarted();
+    if (loaded && !g.simQvfr && !g.simQvfrIdleLogged) {
+        g.simQvfrIdleLogged = true;
+        Log("Frame generation: Sim-QVFR's OpenXR layer is loaded but idle in this game; it does not matter here");
+    }
 }
 
 // The settings of Automatic, live.
@@ -1083,6 +1088,10 @@ void Stop(const SessionPtr& s, const char* where) {
 
 }  // namespace
 
+bool SimQvfrStarted() {
+    return GetEnvironmentVariableW(L"SIM_QVFR_INI", nullptr, 0) > 1;  // the size with the terminator: 1 is an empty value
+}
+
 Block Decide(const Guards& c) {
     if (!c.wanted) return Block::Off;
     if (c.vectorXr) return Block::VectorXr;
@@ -1105,7 +1114,7 @@ const char* BlockText(Block b) {
         case Block::None: return "on, 2x: the game at half the refresh, a frame of ours in every slot between";
         case Block::Off: return "off ([framegen] mode=off)";
         case Block::VectorXr: return "off: VectorXR's OpenXR layer is in the process";
-        case Block::SimQvfr: return "off: Sim-QVFR is in the process";
+        case Block::SimQvfr: return "off: Sim-QVFR runs in this game";
         case Block::Stopped: return "off: the mod's diagnostics stopped after a fault";
         case Block::Restart: return "off until the game restarts: the headset's session started without it";
         case Block::NoSharing: return "off: the graphics driver cannot share textures between two devices";
