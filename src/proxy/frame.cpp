@@ -7,6 +7,7 @@
 #include <dxgi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -50,6 +51,11 @@ struct EyeMap {
 };
 EyeMap g_eyeMap[2];
 bool g_eyeMapTried = false;
+
+std::mutex g_eyesM;  // NoteEyeToHead
+float g_eyeRot[2][3][3] = {};
+bool g_eyeRotKnown[2] = {};
+std::atomic<int> g_eyesParallel{-1};  // -1 until both eyes are known
 
 void BuildEyeMaps() {
     g_eyeMapTried = true;
@@ -1055,6 +1061,24 @@ std::string DescribeTexture(void* handle, int type) {
 }  // namespace
 
 // ---------------------------------------------------------------- API
+
+void NoteEyeToHead(vr::EVREye eye, const vr::HmdMatrix34_t& m) {
+    std::lock_guard lock(g_eyesM);
+    const int e = eye == vr::Eye_Right ? 1 : 0;
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) g_eyeRot[e][i][k] = m.m[i][k];
+    g_eyeRotKnown[e] = true;
+    if (!g_eyeRotKnown[0] || !g_eyeRotKnown[1]) return;
+    float diff = 0;
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) diff = (std::max)(diff, std::fabs(g_eyeRot[0][i][k] - g_eyeRot[1][i][k]));
+    const int parallel = diff < 0.01f;  // about half a degree
+    if (g_eyesParallel.exchange(parallel, std::memory_order_relaxed) == parallel) return;
+    Log("Eyes: the views are %s (largest difference of the eye-to-head rotations %.4f)",
+        parallel ? "parallel" : "turned against each other", diff);
+}
+
+bool EyesParallel() { return g_eyesParallel.load(std::memory_order_relaxed) == 1; }
 
 void NoteSystem(vr::IVRSystem* real) {
     std::lock_guard lock(g_mutex);
