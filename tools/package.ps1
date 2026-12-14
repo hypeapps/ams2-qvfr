@@ -10,6 +10,7 @@
                                                 licenses and SOURCE.txt
     x64\qvfr\XR_APILAYER_AMS2QVFR_eye_gaze.json OpenXR layer manifest
     x64\qvfr\qvfr_config.exe                    settings GUI
+    x64\qvfr\qvfr_config.sh                     starts the settings GUI on Linux in the game's Proton prefix
     x64\qvfr\proxy\openvr_api.dll               spare copy of the proxy (the GUI's Repair)
     x64\qvfr\nvngx_dlss.dll                     NVIDIA DLSS runtime for [dlaa] mode=dlaa (NVIDIA RTX SDKs license in
                                                 licenses\nvidia-rtx-sdks-LICENSE.txt)
@@ -97,6 +98,7 @@ $files = [ordered]@{
     "x64/qvfr/opencomposite/openvr_api.dll"        = $oc
     "x64/qvfr/XR_APILAYER_AMS2QVFR_eye_gaze.json"  = $manifest
     "x64/qvfr/qvfr_config.exe"                     = $gui
+    "x64/qvfr/qvfr_config.sh"                      = Need (Join-Path $root "src\config\qvfr_config.sh")
     "x64/qvfr/proxy/openvr_api.dll"                = $spare
     "x64/qvfr/nvngx_dlss.dll"                      = $dlss
     "x64/qvfr/nvngx.dll_qvfr_nr.dll"               = $nrLoader

@@ -41,6 +41,11 @@ loading. To fix it, open the **Files** page of the settings app and click **Repa
 **Uninstall.** Open the **Files** page of the settings app and click **Turn the mod off**, which puts the Valve DLL back.
 Then delete `x64\qvfr`. You can also let Steam verify the game files and then delete `x64\qvfr`.
 
+**Linux.** With Steam Play (Proton), open the settings app from a terminal in the game folder with
+`bash x64/qvfr/qvfr_config.sh`. The script finds AMS2's Proton prefix and starts the app with the wine of the Proton
+build that runs the game. Start AMS2 once through Steam first. Close the app before you start the game, because Proton
+waits for it to end.
+
 ## Settings
 
 **The mod makes its own quad views inside the game.** It does not ask the VR runtime for quad views. Runtime quad views,
