@@ -208,6 +208,7 @@ struct Stats {
     uint64_t bonnetOuter = 0;     // outer's car paint draws (their image noted)
     uint64_t bonnetFocus = 0;     // focus's car paint draws given outer's image
     uint64_t bonnetMissed = 0;    // focus's car paint draws without outer's image from this frame (the game's kept)
+    uint64_t bonnetLeft = 0;      // outer L's car paint draws given the right eye's image
 };
 
 std::atomic<ID3D11DeviceContext*> g_imm{nullptr};
@@ -239,6 +240,7 @@ ID3D11PixelShader* g_anchorPs = nullptr;  // only compared
 Stats g_st, g_total;
 // Bonnet reflection: the view outer of each eye bound for its car paint in the frame g_bonnetFrame (referenced).
 bool g_bonnetOn = true;
+bool g_bonnetOne = false;  // SetBonnetOneImage
 ID3D11ShaderResourceView* g_bonnetSrv[2] = {};
 uint64_t g_bonnetFrame[2] = {};
 uint64_t g_frameNo = 0;
@@ -632,8 +634,9 @@ bool Active(ID3D11DeviceContext* c, int& g) {
     return g >= 0 && g_enabled && c == g_imm.load(std::memory_order_relaxed) && !g_dead.load(std::memory_order_relaxed);
 }
 
-// A car paint draw of the bonnet reflection about to be forwarded: outer notes the image it reads, focus gets outer's
-// (the game's view in *keep, put back by BonnetAfter). The slot bound, or -1.
+// A car paint draw of the bonnet reflection about to be forwarded: outer notes the image it reads, focus gets outer's,
+// and with one image for both eyes all get the right eye's (the game's view in *keep, put back by BonnetAfter). The
+// slot bound, or -1.
 int BonnetBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     if (g_curKind != KindBonnet || !g_bonnetOn) return -1;
     const int g = g_group.load(std::memory_order_relaxed);
@@ -652,9 +655,18 @@ int BonnetBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
             }
             g_bonnetFrame[g] = g_frameNo;
             ++g_st.bonnetOuter;
+            if (g == 0 && g_bonnetOne && g_bonnetSrv[0] && g_bonnetSrv[1] && g_bonnetSrv[1] != g_bonnetSrv[0] &&
+                g_bonnetFrame[1] + 1 == g_frameNo) {
+                *keep = g_bonnetSrv[0];
+                (*keep)->AddRef();
+                clones::RawScope raw;
+                c->PSSetShaderResources(slot, 1, &g_bonnetSrv[1]);
+                ++g_st.bonnetLeft;
+                bound = (int)slot;
+            }
             return;
         }
-        const int e = g - 2;
+        const int e = g_bonnetOne && g_bonnetSrv[1] && g_bonnetFrame[1] == g_frameNo ? 1 : g - 2;
         if (!g_bonnetSrv[e] || g_bonnetFrame[e] != g_frameNo) {
             ++g_st.bonnetMissed;
             return;
@@ -900,6 +912,7 @@ void AddStats(Stats& a, const Stats& b) {
     a.bonnetOuter += b.bonnetOuter;
     a.bonnetFocus += b.bonnetFocus;
     a.bonnetMissed += b.bonnetMissed;
+    a.bonnetLeft += b.bonnetLeft;
 }
 
 void LogStatsOf(const Stats& s, const char* what) {
@@ -913,9 +926,11 @@ void LogStatsOf(const Stats& s, const char* what) {
         (unsigned long long)s.composites, (unsigned long long)s.anchorComposites, (unsigned long long)s.missed,
         (unsigned long long)s.anchorNoHdr);
     Log("Bonnet reflection from outer%s (bonnet_from_outer %s): car paint shaders made %llu; outer's car paint draws "
-        "%llu, focus's given outer's image %llu, focus's without it (the game's kept) %llu",
+        "%llu, focus's given outer's image %llu, focus's without it (the game's kept) %llu; one image for both eyes %s, "
+        "outer L's given the right eye's %llu",
         what, g_bonnetOn ? "on" : "off", (unsigned long long)g_bonnetMade.load(), (unsigned long long)s.bonnetOuter,
-        (unsigned long long)s.bonnetFocus, (unsigned long long)s.bonnetMissed);
+        (unsigned long long)s.bonnetFocus, (unsigned long long)s.bonnetMissed, g_bonnetOne ? "on" : "off",
+        (unsigned long long)s.bonnetLeft);
 }
 
 }  // namespace
@@ -1024,6 +1039,12 @@ void EndGroup() {
     });
 }
 
+void SetBonnetOneImage(bool on) {
+    if (on == g_bonnetOne) return;
+    g_bonnetOne = on;
+    Log("Sun effects: one bonnet reflection image for both eyes %s", on ? "on" : "off");
+}
+
 void SetBonnetFromOuter(bool on) {
     if (on == g_bonnetOn) return;
     g_bonnetOn = on;
@@ -1106,6 +1127,7 @@ TestState TestGet() {
     t.bonnetOuter = s.bonnetOuter;
     t.bonnetFocus = s.bonnetFocus;
     t.bonnetMissed = s.bonnetMissed;
+    t.bonnetLeft = s.bonnetLeft;
     return t;
 }
 

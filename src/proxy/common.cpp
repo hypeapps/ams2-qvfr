@@ -418,6 +418,7 @@ Config ReadConfig(const fs::path& ini) {
     c.sunKeyMod = IniInt(ini, L"debug", L"sun_effects_modifier", c.sunKeyMod);
     c.sunKey = IniInt(ini, L"debug", L"sun_effects_key", c.sunKey);
     c.bonnetFromOuter = IniInt(ini, L"debug", L"bonnet_from_outer", 1) != 0;
+    c.bonnetOneImage = IniInt(ini, L"debug", L"bonnet_one_image", 1) != 0;
     c.taaViews = IniInt(ini, L"debug", L"taa_views", 1) != 0;
     c.taaViewsKeyMod = IniInt(ini, L"debug", L"taa_views_modifier", c.taaViewsKeyMod);
     c.taaViewsKey = IniInt(ini, L"debug", L"taa_views_key", c.taaViewsKey);
@@ -698,27 +699,19 @@ const TestScenario kTestScenarios[] = {
 };
 #else
 const TestScenario kTestScenarios[] = {
-    {"frame generation 2x", [](Config& c) { c.framegenMode = FramegenMode::TwoX; }},
-    {"2x as before: no head move, not sharp",
+    {"car reflections: one image for both eyes", [](Config& c) { c.bonnetFromOuter = c.bonnetOneImage = true; }},
+    {"car reflections: the game's, one per eye",
      [](Config& c) {
-         c.framegenMode = FramegenMode::TwoX;
-         c.framegenHead = c.framegenSharp = false;
+         c.bonnetFromOuter = true;
+         c.bonnetOneImage = false;
      }},
-    {"2x without the head move",
-     [](Config& c) {
-         c.framegenMode = FramegenMode::TwoX;
-         c.framegenHead = false;
-     }},
-    {"frame generation off", [](Config& c) { c.framegenMode = FramegenMode::Off; }},
 };
 #endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
 void RestoreTestFields(Config& c, const Config& ini) {
-    c.framegenMode = ini.framegenMode;
-    c.framegenFlow = ini.framegenFlow;
-    c.framegenHead = ini.framegenHead;
-    c.framegenSharp = ini.framegenSharp;
+    c.bonnetFromOuter = ini.bonnetFromOuter;
+    c.bonnetOneImage = ini.bonnetOneImage;
 }
 
 void NoteIniTime() {
@@ -927,6 +920,7 @@ bool ReloadConfig(bool force) {
     c.cullKey = n.cullKey;
     c.sunEffects = n.sunEffects;
     c.bonnetFromOuter = n.bonnetFromOuter;
+    c.bonnetOneImage = n.bonnetOneImage;
     c.sunKeyMod = n.sunKeyMod;
     c.sunKey = n.sunKey;
     c.taaViews = n.taaViews;

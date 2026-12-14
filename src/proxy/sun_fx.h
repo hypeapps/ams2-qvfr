@@ -75,6 +75,14 @@ void Shutdown();             // VR_Shutdown: D3D11 objects released (hooks stay)
 // it). The shaders are recognised by their reflection data at CreatePixelShader. Quad sets it every frame from
 // [debug] bonnet_from_outer (live).
 void SetBonnetFromOuter(bool on);
+// With SetBonnetFromOuter on: every view's car paint reads the right eye's image. The shaders take the middle of the
+// image for straight ahead, which it is not in the off-centre projections of VR, and each eye is off to its own side:
+// the same spot of the paint then shows parts of the scene far apart in the two eyes (about 13 degrees with eye
+// tangents of 1.38 outwards and 1.15 inwards). With one image the reflection lies in one place for both eyes. The
+// right eye's image is the last one drawn in a frame, so outer L and outer R both read the one of the frame before.
+// Only for eyes that look the same way (frame::EyesParallel): the direction is in the eye's own view space. Set every
+// frame, live.
+void SetBonnetOneImage(bool on);
 
 // qvfr_proxy_smoke --sun-fx: hooks on the test device and pixel shaders registered as effect shaders.
 enum Kind { KindNone = 0, KindRays = 1, KindFlare = 2, KindBonnet = 3 };
@@ -82,7 +90,7 @@ bool TestInstall(ID3D11Device* dev, ID3D11DeviceContext* ctx);
 void TestRegister(ID3D11PixelShader* ps, Kind kind);
 struct TestState {
     unsigned long long replays = 0, skipped = 0, composites = 0, anchorComposites = 0, missed = 0, faults = 0;
-    unsigned long long bonnetMade = 0, bonnetOuter = 0, bonnetFocus = 0, bonnetMissed = 0;
+    unsigned long long bonnetMade = 0, bonnetOuter = 0, bonnetFocus = 0, bonnetMissed = 0, bonnetLeft = 0;
 };
 TestState TestGet();
 
