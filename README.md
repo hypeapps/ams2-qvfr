@@ -163,16 +163,17 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
 - **NVIDIA optical flow** finds the motion of what the game gives none for, such as fences and the stickers on the
   windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
 
-## Settings in the headset overlay
+## In the headset overlays
 
-**Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. The arrow keys
-choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
 
 This panel and the performance overlay below open only on track, in the garage or driving. In the game's menus their
 hotkeys do nothing.
 
-## Performance overlay
+#### Mod settings overlay
+**Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. The arrow keys
+choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
 
+#### Performance overlay
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against
 the headset's refresh rate in green, yellow or red. With frame generation it shows the game's rate and the one you get. The full overlay adds the average and the dropped frames since the
 overlay opened, the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
