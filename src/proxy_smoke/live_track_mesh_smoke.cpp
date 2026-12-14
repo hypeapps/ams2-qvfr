@@ -4,6 +4,8 @@
 //   triangle goes, no height of a vertex with data changes and no kept triangle rises above the road next to it.
 // - The same section through the hooks, on fake engine functions with the engine's argument and field layout; also with
 //   the fix off and, last, with heights that are not the points' (the positions must stay as they are).
+// - The switch while driving: with test_key set a section has both meshes, live_track_fix picks the one drawn, an update
+//   reaches both and the release frees both.
 // - dir: meshes saved from a capture (<name>_pos.bin, _att.bin, _idx.bin); the result goes to <name>_pos_fixed.bin and
 //   <name>_idx_fixed.bin.
 #include <windows.h>
@@ -13,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -174,7 +177,10 @@ struct Made {
     std::vector<uint16_t> idx[3];
     std::vector<float> pos, attributes;
     int buffers = 0;
+    int updates = 0;
 } g_made;
+std::vector<std::unique_ptr<Made>> g_live;  // meshes made and not released
+const Made* g_drawn = nullptr;
 const Mesh* g_mesh = nullptr;
 bool g_wrongHeights = false;
 
@@ -196,6 +202,7 @@ void (*volatile g_callIndices)(int, int, uint16_t*, uint32_t*, uint64_t, uint32_
 void* (*volatile g_callCreateVb)(void*, uint8_t*, void*) = FakeCreateVb;
 
 __declspec(noinline) void* FakeCtor(uint8_t* self, void* track, void*, void*, void*, void*, void* allocator) {
+    g_made = Made{};
     const Mesh& m = *g_mesh;
     const int n = kRows * kColumns;
     std::vector<const Point*> points((size_t)n);
@@ -220,25 +227,76 @@ __declspec(noinline) void* FakeCtor(uint8_t* self, void* track, void*, void*, vo
         memcpy(desc + 0x30, &data, sizeof(data));
         g_callCreateVb(track, desc, allocator);
     }
+    g_live.push_back(std::make_unique<Made>(std::move(g_made)));
+    const Made* mesh = g_live.back().get();
+    memcpy(self, &mesh, sizeof(mesh));
     return self;
 }
+
+Made* MeshOf(const uint8_t* self) {
+    Made* m = nullptr;
+    memcpy(&m, self, sizeof(m));
+    return m;
+}
+__declspec(noinline) void FakeDraw(uint8_t* self, void*, void*, char) { g_drawn = MeshOf(self); }
+__declspec(noinline) bool FakeUpdate(uint8_t* self, void* a, void* b) { return ++MeshOf(self)->updates > 0 && a == b; }
+__declspec(noinline) void FakeRelease(uint8_t* self) {
+    const Made* m = MeshOf(self);
+    std::erase_if(g_live, [&](const auto& p) { return p.get() == m; });
+    memset(self, 0, 8);
+}
 void* (*volatile g_callCtor)(uint8_t*, void*, void*, void*, void*, void*, void*) = FakeCtor;
+void (*volatile g_callDraw)(uint8_t*, void*, void*, char) = FakeDraw;
+bool (*volatile g_callUpdate)(uint8_t*, void*, void*) = FakeUpdate;
+void (*volatile g_callRelease)(uint8_t*) = FakeRelease;
 
 void Build() {
-    g_made = Made{};
+    g_live.clear();
     uint8_t self[0x40] = {};
     g_callCtor(self, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    if (!g_live.empty()) g_made = std::move(*g_live.front());
+    g_live.clear();
+}
+
+void Switch(const Mesh& m, const std::vector<float>& fixed) {
+    EditCfg([](Config& c) { c.testKey = VK_F7; c.liveTrackFix = false; });
+    g_live.clear();
+    uint8_t self[2][0x40] = {};
+    for (uint8_t* s : self) g_callCtor(s, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    Check(g_live.size() == 4 && ltmesh::TestTwins() == 2, "test_key set: two sections have both meshes");
+    bool ok = true;
+    for (bool fix : {false, true, false, true}) {
+        EditCfg([fix](Config& c) { c.liveTrackFix = fix; });
+        for (uint8_t* s : self) {
+            g_callDraw(s, nullptr, nullptr, 0);
+            ok &= g_drawn && g_drawn->pos == (fix ? fixed : m.pos) &&
+                  (g_drawn->idx[0].size() < Indices(1).size()) == fix;
+        }
+    }
+    Check(ok, "live_track_fix switches the mesh that is drawn at once");
+    g_callUpdate(self[0], nullptr, nullptr);
+    int updated = 0;
+    for (const auto& p : g_live) updated += p->updates;
+    Check(updated == 2, "an update reaches both meshes of its section only");
+    g_callRelease(self[0]);
+    ok = g_live.size() == 2 && ltmesh::TestTwins() == 1;
+    g_callDraw(self[1], nullptr, nullptr, 0);
+    ok &= g_drawn && g_drawn->pos == fixed;
+    g_callRelease(self[1]);
+    Check(ok && g_live.empty() && ltmesh::TestTwins() == 0, "the release frees both meshes");
+    EditCfg([](Config& c) { c.testKey = 0; c.liveTrackFix = true; });
 }
 
 void Hooked() {
     printf("Through the hooks, fake engine functions\n");
     const Mesh m = Hill();
     g_mesh = &m;
-    if (!ltmesh::TestInstall((void*)FakeCtor, (void*)FakeIndices, (void*)FakeCreateVb)) {
+    if (!ltmesh::TestInstall((void*)FakeCtor, (void*)FakeIndices, (void*)FakeCreateVb, (void*)FakeDraw, (void*)FakeUpdate,
+                             (void*)FakeRelease)) {
         Check(false, "hooks");
         return;
     }
-    EditCfg([](Config& c) { c.liveTrackFix = true; });
+    EditCfg([](Config& c) { c.testKey = 0; c.liveTrackFix = true; });
     Build();
     std::vector<float> expected = m.pos;
     ltmesh::LowerFill(expected.data(), m.valid.data(), kRows, kColumns, ltmesh::kRings);
@@ -263,6 +321,8 @@ void Hooked() {
     EditCfg([](Config& c) { c.liveTrackFix = true; });
     g_callIndices(kRows, kColumns, idx.data(), &count, 0, 1);
     Check(count == idx.size() && idx == Indices(1), "a call outside a section passes through");
+
+    Switch(m, expected);
 
     g_wrongHeights = true;
     Build();

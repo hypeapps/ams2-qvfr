@@ -6,6 +6,10 @@
 // the fill-in hides the real live track: the rubber ends at a straight edge in the air.
 // The fix, when the game makes a section (track load): triangles with no data at any corner go (the map is cleared to
 // the same default values), and the vertices without data next to the track take the height of their lowest neighbour.
+//
+// Testers ([debug] test_key set at track load): every section is made twice, fixed and as the game has it, and
+// live_track_fix picks the one that is drawn, so the test hotkey switches between them on the spot. This takes the
+// memory of the meshes once more; without test_key nothing of it runs.
 #pragma once
 
 #include <cstddef>
@@ -30,7 +34,9 @@ constexpr int kRings = 7;
 // VR_Init, once per process. Guards itself.
 void Install();
 // The smoke test: the same hooks on fake engine functions.
-bool TestInstall(void* sectionCtor, void* indices, void* createVertexBuffer);
+bool TestInstall(void* sectionCtor, void* indices, void* createVertexBuffer, void* draw, void* update, void* release);
+// Sections with a second mesh now.
+size_t TestTwins();
 // Stats interval: the sections made since the last call, if any.
 void LogStats();
 

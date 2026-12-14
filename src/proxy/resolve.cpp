@@ -965,6 +965,18 @@ void Spec(Runner& R) {
         }
     }
 
+    if (R.One(LtSectionDraw, "40 57 48 83 EC 30 48 8B FA 45 84 C9 74 ?? 4C 8B 51 10 4D 85 D2 74", R.Text(), m))
+        R.Set(LtSectionDraw, m.at, 1, "pattern");
+    if (R.One(LtSectionUpdate,
+              "48 89 5C 24 18 48 89 74 24 20 57 48 83 EC 20 4C 8B 49 20 49 8B F0 8B 41 30 48 8B FA 48 8B D9 41 39 41 14",
+              R.Text(), m))
+        R.Set(LtSectionUpdate, m.at, 1, "pattern");
+    if (R.One(LtSectionRelease,
+              "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20 48 8B F1 33 ED 48 8B 49 28 48 85 C9 74 ?? E8 "
+              "?? ?? ?? ?? 48 89 6E 28 89 6E 18",
+              R.Text(), m))
+        R.Set(LtSectionRelease, m.at, 1, "pattern");
+
     // MVR phases.
     R.ClassVtable(VtPhase1, "CPhase1Render");
     R.SlotOf(Phase1Execute, VtPhase1, 0x48);
@@ -1014,6 +1026,7 @@ bool Needs(Module m, Id id) {
     case Module::Mvr:
     case Module::Fwd:
     case Module::LiveTrack: return mvr;
+    case Module::LiveTrackTest: return of == Module::LiveTrackMesh;
     case Module::Probe: return of == Module::Core || id == Id::CtxView;
     default: return false;
     }
@@ -1056,6 +1069,7 @@ const char* Name(Module m) {
     case Module::Fwd: return "fwd";
     case Module::LiveTrack: return "livetrack";
     case Module::LiveTrackMesh: return "ltmesh";
+    case Module::LiveTrackTest: return "lttest";
     case Module::Probe: return "probe";
     case Module::Check: return "check";
     }
