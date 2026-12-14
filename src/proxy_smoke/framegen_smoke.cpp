@@ -402,7 +402,17 @@ void RunGuards() {
         return Decide(d);
     };
     Check(with(&Guards::vectorXr, true) == Block::VectorXr, "off with VectorXR's layer");
-    Check(with(&Guards::simQvfr, true) == Block::SimQvfr, "off with Sim-QVFR in the process");
+    Check(with(&Guards::simQvfr, true) == Block::SimQvfr, "off with Sim-QVFR running in the game");
+    wchar_t before[MAX_PATH] = {};
+    const bool had = GetEnvironmentVariableW(L"SIM_QVFR_INI", before, MAX_PATH) > 0;
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", nullptr);
+    const bool unset = qvfr::framegen::SimQvfrStarted();
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", L"");
+    const bool empty = qvfr::framegen::SimQvfrStarted();
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", L"C:\\sim-qvfr\\sim-qvfr.ini");
+    const bool set = qvfr::framegen::SimQvfrStarted();
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", had ? before : nullptr);
+    Check(!unset && !empty && set, "Sim-QVFR counts as running only with its launch settings, not by its DLL alone");
     Check(with(&Guards::stopped, true) == Block::Stopped, "off after a fault in the mod's diagnostics");
     Check(with(&Guards::failed, true) == Block::Failed, "off after the runtime kept a frame call");
     Check(with(&Guards::own, false) == Block::Restart, "off in a session that started without it");

@@ -147,6 +147,8 @@ struct Config {
     int sunKey = 0;                   // testers: VK_F3
     // Live: the focus views' car paint reflects outer's bonnet reflection image of the eye (sun_fx.h).
     bool bonnetFromOuter = true;
+    // Live, with bonnetFromOuter: both eyes' car paint reflects one image, the right eye's (sun_fx.h).
+    bool bonnetOneImage = true;
     // The live track's section meshes without the game's fill-in outside the track (live_track_mesh.h). A change works
     // from the next track load; live on a track loaded with test_key set.
     bool liveTrackFix = true;

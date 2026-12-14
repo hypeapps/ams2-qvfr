@@ -189,6 +189,7 @@ public:
         static callers::Site site{"IVRSystem::GetEyeToHeadTransform"};
         callers::Note(site);
         vr::HmdMatrix34_t m = SystemWrapBase::GetEyeToHeadTransform(eye);
+        frame::NoteEyeToHead(eye, m);
         Guarded("GetEyeToHeadTransform", [&] {
             const auto& a = m.m;
             LogValue(eyeToHead_[EyeIdx(eye)],

@@ -59,7 +59,7 @@ enum class Block {
     None,
     Off,          // [framegen] mode=off
     VectorXr,     // VectorXR's layer is in the process (its own frame generation)
-    SimQvfr,      // Sim-QVFR is in the process
+    SimQvfr,      // Sim-QVFR runs in this game (its own frame generation)
     Stopped,      // the mod's diagnostics stopped after a fault
     Restart,      // the session started without it
     NoSharing,    // the graphics driver cannot give the session a device of its own
@@ -79,6 +79,9 @@ struct Guards {
     bool broken = false, quadViews = true, image = true, vectors = true, fullRate = false;
 };
 Block Decide(const Guards& g);
+// Whether Sim-QVFR was started for this process. Registered as an implicit layer its DLL is in every OpenXR game, and
+// passes every call through unless its launcher, or the layer itself in a game it knows, has set SIM_QVFR_INI.
+bool SimQvfrStarted();
 const char* BlockText(Block b);  // for the log
 const char* PlayerText(Block b);  // for the settings panel: why nothing is generated now, one sentence
 Block Now();                      // what the last frame of the game was decided by

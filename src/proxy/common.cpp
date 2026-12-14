@@ -418,6 +418,7 @@ Config ReadConfig(const fs::path& ini) {
     c.sunKeyMod = IniInt(ini, L"debug", L"sun_effects_modifier", c.sunKeyMod);
     c.sunKey = IniInt(ini, L"debug", L"sun_effects_key", c.sunKey);
     c.bonnetFromOuter = IniInt(ini, L"debug", L"bonnet_from_outer", 1) != 0;
+    c.bonnetOneImage = IniInt(ini, L"debug", L"bonnet_one_image", 1) != 0;
     c.liveTrackFix = IniInt(ini, L"debug", L"live_track_fix", 1) != 0;
     c.taaViews = IniInt(ini, L"debug", L"taa_views", 1) != 0;
     c.taaViewsKeyMod = IniInt(ini, L"debug", L"taa_views_modifier", c.taaViewsKeyMod);
@@ -915,6 +916,7 @@ bool ReloadConfig(bool force) {
     c.cullKey = n.cullKey;
     c.sunEffects = n.sunEffects;
     c.bonnetFromOuter = n.bonnetFromOuter;
+    c.bonnetOneImage = n.bonnetOneImage;
     c.liveTrackFix = n.liveTrackFix;
     c.sunKeyMod = n.sunKeyMod;
     c.sunKey = n.sunKey;

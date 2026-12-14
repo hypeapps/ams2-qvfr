@@ -9,6 +9,12 @@
 
 namespace qvfr::frame {
 
+// The eye-to-head transforms as the game gets them (it asks every frame). Not asked once at the start: before the first
+// frames of the OpenXR session OpenComposite answers without a rotation on every headset.
+void NoteEyeToHead(vr::EVREye eye, const vr::HmdMatrix34_t& m);
+// Both eyes look the same way, by the last transforms noted. False on headsets with angled displays and until both
+// eyes are known.
+bool EyesParallel();
 void NoteSystem(vr::IVRSystem* real);  // after VR_Init: the backend's IVRSystem (eye frusta for the OpenXR gaze)
 void OnWaitGetPosesBegin();
 void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render, uint32_t nRender,

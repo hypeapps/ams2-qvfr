@@ -358,7 +358,7 @@ int RunSunFx() {
     // Bonnet reflection: outer L and R read their own image (red, green), the focus groups their own (blue); the focus
     // groups' car paint gets outer's image of the eye, and the game's view is back in the slot after the draw.
     bool bonnetOk = false;
-    char bonnetText[256] = "not run";
+    char bonnetText[512] = "not run";
     {
         auto paintBlob = [&](const char* entry) {
             ID3DBlob *code = nullptr, *err = nullptr;
@@ -431,7 +431,8 @@ int RunSunFx() {
         };
         float err[6] = {};
         bool px[6] = {};
-        unsigned long long focusGiven = 0, missed = 0;
+        unsigned long long focusGiven = 0, missed = 0, leftGiven = 0;
+        bool oneOk = false;
         if (ok2) {
             const qvfr::sunfx::TestState s0 = qvfr::sunfx::TestGet();
             qvfr::sunfx::SetBonnetFromOuter(true);
@@ -458,12 +459,43 @@ int RunSunFx() {
             missed = s1.bonnetMissed - s0.bonnetMissed;
             bonnetOk = paintMade == 1 && px[0] && px[1] && px[2] && px[3] && px[4] && restored && focusGiven == 2 &&
                        missed == 1 && s1.bonnetOuter - s0.bonnetOuter == 2;
+
+            // One image for both eyes: outer L keeps its own until the right eye drew in the frame before, then every
+            // draw of outer L and both focus views read the right eye's.
+            float e1 = 0;
+            qvfr::sunfx::SetBonnetOneImage(true);
+            qvfr::sunfx::OnFrameStart(ctx, true);
+            paintGroup(0, 0, paint);
+            oneOk = check(out[0], solid(colors[0]), e1);
+            paintGroup(1, 1, paint);
+            for (int frame = 0; frame < 2; ++frame) {
+                qvfr::sunfx::OnFrameStart(ctx, true);
+                for (int draw = 0; draw < 2; ++draw) {
+                    paintGroup(0, 0, paint);
+                    oneOk = check(out[0], solid(colors[1]), e1) && oneOk;
+                }
+                paintGroup(0, 0, decoy);
+                oneOk = check(out[0], solid(colors[0]), e1) && oneOk;
+                for (int g = 1; g < 4; ++g) {
+                    paintGroup(g, g == 1 ? 1 : 2, paint);
+                    oneOk = check(out[g], solid(colors[1]), e1) && oneOk;
+                }
+            }
+            qvfr::sunfx::SetBonnetOneImage(false);
+            qvfr::sunfx::OnFrameStart(ctx, true);
+            paintGroup(0, 0, paint);
+            oneOk = check(out[0], solid(colors[0]), e1) && oneOk;
+            leftGiven = qvfr::sunfx::TestGet().bonnetLeft - s1.bonnetLeft;
+            oneOk = oneOk && leftGiven == 4;
+            bonnetOk = bonnetOk && oneOk && restored;
         }
         snprintf(bonnetText, sizeof(bonnetText),
                  "car paint shaders recognised %llu of 1 (decoy not), focus L / R got outer L / R's image %d / %d "
                  "(max %.4f / %.4f), decoy kept its own %d, frame without outer's kept the game's %d, off %d, game's "
-                 "view back %d, focus draws given %llu, missed %llu",
-                 paintMade, px[0], px[1], err[0], err[1], px[2], px[3], px[4], restored, focusGiven, missed);
+                 "view back %d, focus draws given %llu, missed %llu, one image for both eyes %d (outer L draws given "
+                 "%llu)",
+                 paintMade, px[0], px[1], err[0], err[1], px[2], px[3], px[4], restored, focusGiven, missed, oneOk,
+                 leftGiven);
         for (IUnknown* u : {(IUnknown*)paint, (IUnknown*)decoy, (IUnknown*)paintCb})
             if (u) u->Release();
         for (int i = 0; i < 3; ++i) {
