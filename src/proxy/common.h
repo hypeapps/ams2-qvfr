@@ -270,7 +270,8 @@ struct Config {
     bool GpuTimes() const { return gpuTiming || framegenMode == FramegenMode::Auto; }
     // [debug] test_modifier + test_key (testers, live): one hotkey steps through the scenarios of the current in-game
     // test (common.cpp kTestScenarios: each sets live settings over the ini's; step 0 is the ini as it is). The
-    // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry.
+    // diagnostic build (kDiagBuild) has right Ctrl + F7 without an ini entry; the normal one has no scenarios, so there
+    // test_key does nothing.
     int testKeyMod = VK_RCONTROL;
     int testKey = kDiagBuild ? VK_F7 : 0;
     // Live (docs/mvr.md B10, mvr_motion.h): with the live forward, DLSS gets the focus views' motion vectors made from

@@ -475,6 +475,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrForwardDepthKey = IniInt(ini, L"debug", L"mvr_forward_depth_key", c.mvrForwardDepthKey);
     c.testKeyMod = IniInt(ini, L"debug", L"test_modifier", c.testKeyMod);
     c.testKey = IniInt(ini, L"debug", L"test_key", c.testKey);
+    if (TestScenarioCount() < 2) c.testKey = 0;
     if (c.testKey)
         Log("Settings: [debug] test hotkey 0x%X + 0x%X steps through %d test scenarios (0: as in the ini)%s",
             c.testKeyMod, c.testKey, TestScenarioCount(), kDiagBuild ? "; diagnostic build" : "");
@@ -675,8 +676,8 @@ double g_iniCheckMs = 0;
 
 // ---------------------------------------------------------------- test scenarios ([debug] test_key)
 // One hotkey for an in-game test: each press goes to the next scenario, which sets live settings over the ini's (the
-// modules pick the change up as from a live reload); after the last one it is the ini again. The table is the current
-// test's and changes with it.
+// modules pick the change up as from a live reload); after the last one it is the ini again. Only the diagnostic build
+// has scenarios; in the normal one the hotkey is off (ReadConfig).
 Config g_iniCfg;  // g_cfg as the ini has it (LoadConfig, ReloadConfig), before the scenario
 int g_testStep = 0;
 bool g_testKeyDown = false;
@@ -700,20 +701,12 @@ const TestScenario kTestScenarios[] = {
 };
 #else
 const TestScenario kTestScenarios[] = {
-    {"car reflections: one image for both eyes", [](Config& c) { c.bonnetFromOuter = c.bonnetOneImage = true; }},
-    {"car reflections: the game's, one per eye",
-     [](Config& c) {
-         c.bonnetFromOuter = true;
-         c.bonnetOneImage = false;
-     }},
+    {"as in the ini", [](Config&) {}},
 };
 #endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
-void RestoreTestFields(Config& c, const Config& ini) {
-    c.bonnetFromOuter = ini.bonnetFromOuter;
-    c.bonnetOneImage = ini.bonnetOneImage;
-}
+void RestoreTestFields(Config& /*c*/, const Config& /*ini*/) {}
 
 void NoteIniTime() {
     WIN32_FILE_ATTRIBUTE_DATA a{};
