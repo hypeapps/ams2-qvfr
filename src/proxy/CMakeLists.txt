@@ -229,6 +229,7 @@ add_library(qvfr_proxy SHARED
   callers.cpp
   clones.cpp
   hooks.cpp
+  live_track_mesh.cpp
   resolve.cpp
   hook_prof.cpp
   probe.cpp

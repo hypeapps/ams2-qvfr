@@ -330,6 +330,20 @@ public:
         return out;
     }
 
+    // Functions that call a function (`call rel32`).
+    std::vector<uint32_t> Callers(uint32_t fn) const {
+        std::vector<uint32_t> out;
+        for (uint64_t a = text.begin; a + 5 <= text.end; ++a) {
+            if (d[a] != 0xE8) continue;
+            int32_t rel;
+            memcpy(&rel, d + a + 1, 4);
+            if (a + 5 + (int64_t)rel != fn) continue;
+            const uint32_t f = FuncStart(a);
+            if (f && std::find(out.begin(), out.end(), f) == out.end()) out.push_back(f);
+        }
+        return out;
+    }
+
     // Function starts that a function takes the address of (`lea r64, [rip+disp32]`).
     std::vector<uint32_t> LeaTargets(uint32_t fn) const {
         std::vector<uint32_t> out;
@@ -929,6 +943,28 @@ void Spec(Runner& R) {
         R.One(LtManager, "48 8D 05 [rip] 48 83 C4 28 C3", R.In(LtManagerGetter), m, "lea in the manager getter"))
         R.Set(LtManager, m.cap[0], 1, "lea in the manager getter");
 
+    // Live track section meshes: the index list function (integer code) has one caller, the section's ctor, which makes
+    // two vertex buffers (positions, attributes).
+    if (R.One(LtSectionIndices,
+              "4C 89 4C 24 20 89 4C 24 08 55 41 54 41 55 41 56 48 83 EC ?? 44 8B 5C 24 ?? 4D 8B F0 44 8B C1 41 B9 01 00 "
+              "00 00 FF C9",
+              R.Text(), m))
+        R.Set(LtSectionIndices, m.at, 1, "pattern");
+    R.SlotOf(CreateVertexBuffer, DeviceVtable, 0x7c8);
+    if (R.Needs(LtSectionCtor, {LtSectionIndices})) {
+        const std::vector<uint32_t> c = R.pe_.Callers((uint32_t)R.Get(LtSectionIndices));
+        if (c.size() == 1) {
+            R.Set(LtSectionCtor, c[0], 1, "caller of LtSectionIndices");
+            R.Require(LtSectionCtor, R.pe_.Find(Pattern("FF ?? C8 07 00 00"), R.In(LtSectionCtor)).size() == 2,
+                      "not two CreateVertexBuffer calls");
+            R.Require(LtSectionCtor, R.pe_.Find(Pattern("89 41 18 48 89 41 28"), R.In(LtSectionCtor)).size() == 1,
+                      "other fields for the vertex count and the cells");
+        } else {
+            R.Fail(LtSectionCtor, c.empty() ? Status::Missing : Status::Ambiguous, (uint32_t)c.size(),
+                   "caller of LtSectionIndices", Fmt("%zu callers", c.size()));
+        }
+    }
+
     // MVR phases.
     R.ClassVtable(VtPhase1, "CPhase1Render");
     R.SlotOf(Phase1Execute, VtPhase1, 0x48);
@@ -1019,6 +1055,7 @@ const char* Name(Module m) {
     case Module::Mvr: return "mvr";
     case Module::Fwd: return "fwd";
     case Module::LiveTrack: return "livetrack";
+    case Module::LiveTrackMesh: return "ltmesh";
     case Module::Probe: return "probe";
     case Module::Check: return "check";
     }

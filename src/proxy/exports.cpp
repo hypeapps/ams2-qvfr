@@ -26,6 +26,7 @@
 #include "framegen_source.h"
 #include "gpu.h"
 #include "hooks.h"
+#include "live_track_mesh.h"
 #include "panel.h"
 #include "perf.h"
 #include "fps_hud.h"
@@ -241,6 +242,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     });
     Guarded("LogModules", [] { sysinfo::LogModules("after VR_Init"); });
     samplers::Install();  // [debug] sampler_log; guards itself
+    ltmesh::Install();  // [debug] live_track_fix; guards itself
     probe::Install();  // [quad] mode=probe; guards itself
     quad::Install();  // [quad] mode=quad; guards itself
     dlaa::Install();   // [dlaa] mode=dlaa; guards itself

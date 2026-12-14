@@ -21,6 +21,7 @@
 #include "panel.h"
 #include "generated/wrappers_0912.h"
 #include "probe.h"
+#include "live_track_mesh.h"
 #include "samplers.h"
 #include "quad.h"
 
@@ -90,6 +91,7 @@ void LogCallStats(bool totals) {
     dlaa::LogStats(totals);
     fgsource::LogStats(totals);
     samplers::LogStats(totals);
+    ltmesh::LogStats();
 }
 
 namespace {
