@@ -700,14 +700,19 @@ const TestScenario kTestScenarios[] = {
 };
 #else
 const TestScenario kTestScenarios[] = {
-    {"live track FIXED", [](Config& c) { c.liveTrackFix = true; }},
-    {"live track AS THE GAME DRAWS IT", [](Config& c) { c.liveTrackFix = false; }},
+    {"car reflections: one image for both eyes", [](Config& c) { c.bonnetFromOuter = c.bonnetOneImage = true; }},
+    {"car reflections: the game's, one per eye",
+     [](Config& c) {
+         c.bonnetFromOuter = true;
+         c.bonnetOneImage = false;
+     }},
 };
 #endif
 constexpr int kTestScenarioCount = (int)(sizeof(kTestScenarios) / sizeof(kTestScenarios[0]));
 // The settings any scenario sets, back to the ini's before the next one applies (c.field = ini.field for each).
 void RestoreTestFields(Config& c, const Config& ini) {
-    c.liveTrackFix = ini.liveTrackFix;
+    c.bonnetFromOuter = ini.bonnetFromOuter;
+    c.bonnetOneImage = ini.bonnetOneImage;
 }
 
 void NoteIniTime() {

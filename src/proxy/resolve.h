@@ -16,10 +16,8 @@ enum class Kind : uint8_t { Func, Code, Vtable, Global, Offset, Value };
 
 // The part of the mod that cannot work without the item. Check: only a consistency check, nothing depends on it.
 // Core: quad views; Watchdog: the quad <-> outer only switch; LiveTrack: MVR's early live track step; LiveTrackMesh:
-// the live track section mesh fix; LiveTrackTest: its switch while driving (testers); Probe: [quad] mode=probe.
-enum class Module : uint8_t {
-    Core, Watchdog, Clones, Cull, Taa, Mvr, Fwd, LiveTrack, LiveTrackMesh, LiveTrackTest, Probe, Check
-};
+// the live track section mesh fix; Probe: [quad] mode=probe.
+enum class Module : uint8_t { Core, Watchdog, Clones, Cull, Taa, Mvr, Fwd, LiveTrack, LiveTrackMesh, Probe, Check };
 constexpr int kModules = (int)Module::Check + 1;
 
 // Raised when the items, the rules or a check in the game change: failures remembered on an unverified build count

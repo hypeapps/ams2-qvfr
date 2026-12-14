@@ -7,9 +7,6 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
-#include <memory>
-#include <shared_mutex>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -27,7 +24,6 @@ using hooks::Module;
 constexpr size_t kSectionVertices = 0x18;
 constexpr size_t kSectionPoints = 0x28;
 constexpr size_t kPointHeight = 0xc;
-constexpr size_t kSectionSize = 0x38;
 // Engine vertex buffer description.
 constexpr size_t kDescCount = 0x20;
 constexpr size_t kDescData = 0x30;
@@ -37,15 +33,9 @@ using SectionCtorFn = void* (*)(uint8_t* self, void* track, void* section, void*
                                 void* allocator);
 using IndicesFn = void (*)(int rows, int columns, uint16_t* indices, uint32_t* count, uint64_t unused, uint32_t step);
 using CreateVbFn = void* (*)(void* device, uint8_t* desc, void* allocator);
-using DrawFn = void (*)(uint8_t* self, void* context, void* unused, char lowest);
-using UpdateFn = bool (*)(uint8_t* self, void* defaults, void* defaults2);
-using ReleaseFn = void (*)(uint8_t* self);
 SectionCtorFn o_sectionCtor = nullptr;
 IndicesFn o_indices = nullptr;
 CreateVbFn o_createVb = nullptr;
-DrawFn o_draw = nullptr;
-UpdateFn o_update = nullptr;
-ReleaseFn o_release = nullptr;
 
 // The section this thread is making: the ctor makes the index lists first, then the positions, then the attributes.
 struct Section {
@@ -61,15 +51,6 @@ thread_local Section* t_section = nullptr;
 std::atomic<bool> g_off{false};  // the engine's data is not what this code expects
 std::atomic<uint64_t> g_sections{0}, g_asGame{0}, g_triangles{0}, g_dropped{0}, g_vertices{0}, g_heights{0};
 std::atomic<uint64_t> g_us{0};
-
-// Testers: the mesh as the game has it of each fixed section, by the section.
-struct alignas(16) Twin {
-    uint8_t bytes[(kSectionSize + 15) & ~(size_t)15] = {};
-};
-bool g_testHooks = false;  // draw, update and release are hooked
-std::shared_mutex g_twinsM;
-std::unordered_map<const uint8_t*, std::unique_ptr<Twin>> g_twins;
-
 uint64_t g_logged = 0;  // sections at the last stats line (render thread)
 
 void TurnOff(const char* why) {
@@ -179,47 +160,9 @@ uint64_t NowUs() {
     return (uint64_t)t.QuadPart * 1000000 / freq;
 }
 
-uint8_t* TwinOf(const uint8_t* self) {
-    std::shared_lock lock(g_twinsM);
-    auto it = g_twins.find(self);
-    return it == g_twins.end() ? nullptr : it->second->bytes;
-}
-
-std::unique_ptr<Twin> TakeTwin(const uint8_t* self) {
-    std::unique_lock lock(g_twinsM);
-    auto it = g_twins.find(self);
-    if (it == g_twins.end()) return nullptr;
-    std::unique_ptr<Twin> t = std::move(it->second);
-    g_twins.erase(it);
-    return t;
-}
-
-bool HasMesh(const uint8_t* section) {
-    void* primitive = nullptr;
-    memcpy(&primitive, section, sizeof(primitive));
-    return primitive != nullptr;
-}
-
-void D_Draw(uint8_t* self, void* context, void* unused, char lowest) {
-    if (!Cfg().liveTrackFix)
-        if (uint8_t* twin = TwinOf(self)) self = twin;
-    o_draw(self, context, unused, lowest);
-}
-
-bool D_Update(uint8_t* self, void* defaults, void* defaults2) {
-    if (uint8_t* twin = TwinOf(self)) o_update(twin, defaults, defaults2);
-    return o_update(self, defaults, defaults2);
-}
-
-void D_Release(uint8_t* self) {
-    if (std::unique_ptr<Twin> t = TakeTwin(self)) o_release(t->bytes);
-    o_release(self);
-}
-
 void* D_SectionCtor(uint8_t* self, void* track, void* section, void* material, void* defaults, void* defaults2,
                     void* allocator) {
-    const bool both = g_testHooks && Cfg().testKey != 0;
-    const bool fix = !g_off && (Cfg().liveTrackFix || both);
+    const bool fix = !g_off && Cfg().liveTrackFix;
     ++(fix ? g_sections : g_asGame);
     if (!fix) return o_sectionCtor(self, track, section, material, defaults, defaults2, allocator);
     Section s;
@@ -227,18 +170,6 @@ void* D_SectionCtor(uint8_t* self, void* track, void* section, void* material, v
     t_section = &s;
     void* r = o_sectionCtor(self, track, section, material, defaults, defaults2, allocator);
     t_section = nullptr;
-    if (both && !g_off && s.usable && HasMesh(self)) {
-        Protect("second mesh", [&] {
-            auto twin = std::make_unique<Twin>();
-            o_sectionCtor(twin->bytes, track, section, material, defaults, defaults2, allocator);
-            if (!HasMesh(twin->bytes)) {
-                o_release(twin->bytes);
-                return;
-            }
-            std::unique_lock lock(g_twinsM);
-            g_twins[self] = std::move(twin);
-        });
-    }
     return r;
 }
 
@@ -265,12 +196,6 @@ bool InstallAt(void* ctor, void* indices, void* createVb) {
     return hooks::CreateAt(indices, (void*)D_Indices, (void**)&o_indices, "LtSectionIndices") &&
            hooks::CreateAt(createVb, (void*)D_CreateVb, (void**)&o_createVb, "CreateVertexBuffer") &&
            hooks::CreateAt(ctor, (void*)D_SectionCtor, (void**)&o_sectionCtor, "LtSectionCtor");
-}
-
-bool InstallTestAt(void* draw, void* update, void* release) {
-    return g_testHooks = hooks::CreateAt(release, (void*)D_Release, (void**)&o_release, "LtSectionRelease") &&
-                         hooks::CreateAt(update, (void*)D_Update, (void**)&o_update, "LtSectionUpdate") &&
-                         hooks::CreateAt(draw, (void*)D_Draw, (void**)&o_draw, "LtSectionDraw");
 }
 
 }  // namespace
@@ -339,25 +264,10 @@ void Install() {
     const bool ok = InstallAt((void*)hooks::Address(Id::LtSectionCtor), (void*)hooks::Address(Id::LtSectionIndices),
                               (void*)hooks::Address(Id::CreateVertexBuffer));
     Log("Live track meshes: hooks %s (live_track_fix %s)", ok ? "installed" : "FAILED", Cfg().liveTrackFix ? "on" : "off");
-    if (!ok || !Cfg().testKey) return;
-    if (!hooks::Ready(Module::LiveTrackTest))
-        Log("Live track meshes: no switch while driving on this game build (%s)",
-            hooks::Lacks(Module::LiveTrackTest).c_str());
-    else
-        Log("Live track meshes: switch while driving (test_key) %s: each section is made fixed and as the game has it",
-            InstallTestAt((void*)hooks::Address(Id::LtSectionDraw), (void*)hooks::Address(Id::LtSectionUpdate),
-                          (void*)hooks::Address(Id::LtSectionRelease))
-                ? "ready"
-                : "FAILED");
 }
 
-bool TestInstall(void* sectionCtor, void* indices, void* createVertexBuffer, void* draw, void* update, void* release) {
-    return hooks::Init() && InstallTestAt(draw, update, release) && InstallAt(sectionCtor, indices, createVertexBuffer);
-}
-
-size_t TestTwins() {
-    std::shared_lock lock(g_twinsM);
-    return g_twins.size();
+bool TestInstall(void* sectionCtor, void* indices, void* createVertexBuffer) {
+    return hooks::Init() && InstallAt(sectionCtor, indices, createVertexBuffer);
 }
 
 void LogStats() {
@@ -365,11 +275,10 @@ void LogStats() {
     if (sections == g_logged) return;
     g_logged = sections;
     Log("Live track meshes (live_track_fix %s%s): sections made so far %llu fixed, %llu as the game has them; triangles "
-        "without data dropped %llu of %llu, heights next to the track lowered %llu of %llu vertices, %.1f ms in all; %zu "
-        "sections with both meshes for the switch while driving",
+        "without data dropped %llu of %llu, heights next to the track lowered %llu of %llu vertices, %.1f ms in all",
         Cfg().liveTrackFix ? "on" : "off", g_off ? ", STOPPED" : "", (unsigned long long)g_sections.load(),
         (unsigned long long)g_asGame.load(), (unsigned long long)g_dropped.load(), (unsigned long long)g_triangles.load(),
-        (unsigned long long)g_heights.load(), (unsigned long long)g_vertices.load(), g_us.load() / 1000.0, TestTwins());
+        (unsigned long long)g_heights.load(), (unsigned long long)g_vertices.load(), g_us.load() / 1000.0);
 }
 
 }  // namespace qvfr::ltmesh

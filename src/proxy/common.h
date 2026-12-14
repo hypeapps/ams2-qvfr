@@ -149,8 +149,8 @@ struct Config {
     bool bonnetFromOuter = true;
     // Live, with bonnetFromOuter: both eyes' car paint reflects one image, the right eye's (sun_fx.h).
     bool bonnetOneImage = true;
-    // The live track's section meshes without the game's fill-in outside the track (live_track_mesh.h). A change works
-    // from the next track load; live on a track loaded with test_key set.
+    // The live track's section meshes without the game's fill-in outside the track (live_track_mesh.h); a change works
+    // from the next track load.
     bool liveTrackFix = true;
     // Own TAA history of the focus views (taa_views.h, dlaa-plan D2); the hotkey switches.
     bool taaViews = true;
