@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "../proxy/common.h"
+#include "../proxy/settings.h"
 #include "../proxy/framegen.h"
 #include "../proxy/framegen_auto.h"
 #include "../proxy/framegen_pace.h"

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "../proxy/common.h"
+#include "../proxy/settings.h"
 #include "../proxy/compose.h"
 #include "../proxy/framegen.h"
 #include "../proxy/framegen_inputs.h"

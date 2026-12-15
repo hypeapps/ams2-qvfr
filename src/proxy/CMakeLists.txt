@@ -276,6 +276,9 @@ add_library(qvfr_proxy SHARED
   taa_views.cpp
   windscreen.cpp
   common.cpp
+  settings.cpp
+  vr_system.cpp
+  render.cpp
   live_cfg.cpp
   panel.cpp
   panel_ui.cpp

@@ -8,21 +8,64 @@
 // the fixed center (FFR) as the fallback.
 #pragma once
 
-#include <openvr.h>  // 0.9.12
+#include <d3d11.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
+
+#include "focus_geometry.h"
 
 namespace qvfr::quad {
 
+// How one eye's image is put together from outer and focus (the entry's composition, compose.h in the proxy).
+struct EyeLayout {
+    uint32_t gridW = 0, gridH = 0;          // output size (the SteamVR size)
+    uint32_t outerW = 0, outerH = 0;        // outer texture (the whole FOV)
+    uint32_t focusTexW = 0, focusTexH = 0;  // focus texture (the window's image)
+    uint32_t focusW = 0, focusH = 0;        // focus window in grid pixels
+    uint32_t x0 = 0, y0 = 0;                // focus window position in the grid
+    float marginPx = 0;                     // hidden band at the focus edge (not in mbucchia)
+    // Soft edge inside the margin. mbucchia's smoothen_focus_view_edges: a blend band per side as a fraction of the shown
+    // focus, the focus weight at least 0.5 up to the edge (0 = hard edge). legacyEdge: the pre-M7 curve instead, from 0
+    // to full focus over featherPx grid pixels (0 = hard edge).
+    float smoothen = 0;
+    bool legacyEdge = false;
+    float featherPx = 0;
+    // Debug overlay (M4.5): blend band edges and the gaze point.
+    bool overlay = false;
+    int gazeMode = 0;                 // 0 = no gaze, 1 = live, 2 = frozen
+    float gazeX = 0, gazeY = 0;       // gaze point in grid pixels
+};
+// The entry's composition: `draw` composes eye 0 (left) or 1 (right) from outer and focus (2D textures of the layout's
+// sizes, one sample, the same format) and returns the composed image (owned by the entry, valid until the eye's next
+// draw) or null; `release` drops its D3D11 objects (device change, VR_Shutdown). Called under this module's lock on the
+// render thread, inside PrepareSubmit.
+struct Composer {
+    ID3D11Texture2D* (*draw)(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer, ID3D11Texture2D* focus,
+                             const EyeLayout& l) = nullptr;
+    void (*release)() = nullptr;
+};
+
 // All functions guard themselves (SEH); call them outside Guarded.
-void Install();       // VR_Init: engine hooks and the builder patch (only on the supported exe)
+void Install(const Composer& composer);  // VR_Init: engine hooks and the builder patch (only on the supported exe)
+// The entry's views: the 1:1 grid and both eye frusta, read when the first size query of a VR session places the
+// focus window. Empty: none, the game keeps its size.
+using ReadViews = std::function<bool(focus::Views&)>;
 // The first call of a VR session places the focus window; with the hooks in place the game gets the focus size.
-void AdjustSize(vr::IVRSystem* real, uint32_t* w, uint32_t* h);
+void AdjustSize(const ReadViews& read, uint32_t* w, uint32_t* h);
 bool Engaged();       // the game got the focus size this session: the wrappers must stay in place
 // WaitGetPoses entry (render thread): frame bookkeeping, hotkeys (shot, overlay, gaze freeze, quad <-> outer only), shot
 // read-back. M4.5: in outer-only mode (hotkey or watchdog) the focus groups' tasks are not executed and SteamVR gets outer.
-void OnFrameStart();
+// `in`: what the entry knows of the frame.
+struct FrameInputs {
+    bool eyesParallel = false;       // both eyes look the same way (read only for [quad] bonnet_one_image)
+    double benchMs = -1;             // ms since the benchmark recording started, -1 none (read for [quad] shot_bench_s)
+    uint32_t benchRun = 0;           // the session's recording count
+    int testStep = 0;                // the test hotkey's scenario ([debug] test_key)
+    const char* testSwitches = "";   // its quad switches ("name=value,...", names of the [benchmark] sequence switches)
+};
+void OnFrameStart(const FrameInputs& in);
 // M5 (DFR): where the frame's focus window comes from and the left eye's window position in the 1:1 grid.
 enum WindowSource { SrcNone = -1, SrcLive, SrcHeld, SrcFixed, SrcFrozen };
 struct FrameWindow {
@@ -34,11 +77,13 @@ const char* SourceName(int src);  // "live", "held", "fixed", "frozen", "" for S
 // while frozen) places this frame's focus window, used by the focus groups and the composition. `benchmark`: a
 // benchmark counts down or records, so the window stays at the fixed center unless the gaze is frozen.
 FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benchmark);
-void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex);  // the first Submit gives the D3D11 device
-// With the focus groups running: a Texture_t (kept in `storage`) pointing to the composed eye, or without the
-// composition to outer at the focus size (right eye: this frame's outer R copy); otherwise `tex` unchanged.
-const vr::Texture_t* PrepareSubmit(vr::EVREye eye, const vr::Texture_t* tex, const vr::VRTextureBounds_t* bounds,
-                                   vr::Texture_t& storage);
+// Submit of eye 0 (left) or 1 (right): `tex` is the game's D3D11 texture, null when it is not one. The first gives the
+// D3D11 device.
+void OnSubmitBegin(int eye, void* tex);
+// With the focus groups running: the texture to submit instead of `tex`, the composed eye, or without the composition
+// outer at the focus size (right eye: this frame's outer R copy); otherwise null (submit `tex` unchanged). `fullBounds`:
+// the Submit has no texture bounds, or bounds of the whole texture.
+void* PrepareSubmit(int eye, void* tex, bool fullBounds);
 void LogStats(bool totals);
 // The eye groups' CPU per full frame (ms; 0 = none) of the latest stats interval (a benchmark's window after its end).
 void LastWindowCpu(double groupMs[4]);

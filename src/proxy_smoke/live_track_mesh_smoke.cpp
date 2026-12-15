@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common.h"
+#include "settings.h"
 #include "live_track_mesh.h"
 
 namespace {

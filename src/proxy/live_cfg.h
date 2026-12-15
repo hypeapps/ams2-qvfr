@@ -33,12 +33,6 @@ bool AnySet();
 const char* Section(Key k);
 const char* IniKey(Key k);
 std::string IniText(Key k, int value);
-// The DLSS render scales change while the game runs: in quad views in any game started with DLSS (with mode=dlaa the
-// first one below 1 turns DLSS SR on, quad.cpp), in stereo only in one started with mode=dlss (SR's hooks must be in
-// before the game makes its targets).
-bool RenderScalesLive(const Config& c);
-// Some view renders below its size at these scales (the settings app's limit for DLAA).
-bool Upscales(float outer, float focus);
 // ReloadConfig: the values set over the freshly read ini. True: some were.
 bool Apply(Config& c);
 

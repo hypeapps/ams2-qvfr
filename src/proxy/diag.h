@@ -5,8 +5,6 @@
 //   also go to a Windows message box ([log] warning_box), shown on its own thread so the game never waits for it.
 #pragma once
 
-#include <openvr.h>  // 0.9.12
-
 #include <string>
 
 namespace qvfr::diag {
@@ -30,7 +28,6 @@ constexpr const char* kMvrUnsupported = "off: not supported by this graphics car
 // Once at startup, after the backend is loaded: exe and its build (quad mode), game graphics settings (TAA), then the
 // first message box with the serious findings so far.
 void CheckStartup();
-void NoteOpenVrSystem(vr::IVRSystem* real);  // path=openvr, after VR_Init: headset names from SteamVR
 void CheckModule(const std::wstring& fileNameLower);  // every new module in the process (LibMagic)
 // Shows the serious findings not shown yet in one message box (nothing when there are none or warning_box=0).
 void ShowPendingBox();

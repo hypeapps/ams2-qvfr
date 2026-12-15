@@ -3,8 +3,6 @@
 // Used by the size and projection experiment ([experiment]) and by quad mode ([quad]).
 #pragma once
 
-#include <openvr.h>  // 0.9.12
-
 #include <cstdint>
 
 namespace qvfr::focus {
@@ -25,10 +23,19 @@ struct Geometry {
     Eye eye[2];
 };
 
-// Reads the SteamVR size and both eye frusta from the real IVRSystem and places the focus window (sizeX, sizeY: fraction
-// of the tangent span per axis; cx, cy: center tangents, right and up are +). Checks that GetProjectionMatrix matches
-// the formula above, so a replaced matrix and the window always agree. `who` prefixes the log lines. False = unusable.
-bool Compute(vr::IVRSystem* real, float sizeX, float sizeY, float cx, float cy, const char* who, Geometry& g);
+// What the entry reads from the runtime: the 1:1 grid (the size it recommends per eye) and both eye frusta as tangents
+// (GetProjectionRaw's l, r, t, b, conventions above).
+struct Frustum {
+    float l = 0, r = 0, t = 0, b = 0;
+};
+struct Views {
+    uint32_t gridW = 0, gridH = 0;
+    Frustum eye[2];
+};
+
+// Places the focus window on the grid of `v` (sizeX, sizeY: fraction of the tangent span per axis; cx, cy: center
+// tangents, right and up are +). `who` prefixes the log lines. False = unusable (the reason logged).
+bool Compute(const Views& v, float sizeX, float sizeY, float cx, float cy, const char* who, Geometry& g);
 // Places the focus window of one eye (its frustum l, r, t, b set) around the center tangents cx, cy, clamped so the
 // whole window stays in the grid (M5: once per frame for the gaze).
 void Place(const Geometry& g, Eye& e, float cx, float cy);
