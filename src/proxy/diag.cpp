@@ -201,6 +201,14 @@ void CheckStartup() {
                        "Temporal anti-aliasing (TAA) is on in the game with [debug] taa_views=0: the focus area can smear "
                        "or flicker. Set taa_views=1, or turn TAA off in the game's graphics options and use MSAA.");
         }
+        // The settings file can be stale or shared with the beta; the Game TAA line on the track says what the game does.
+        if (taa == "0" && c.dlaa) {
+            const bool fsr = c.dlaaUpscaler == 1;
+            Report(Level::Serious, "dlaa-taa-settings",
+                   "%s needs TAA, but TAA is off in the game. Turn TAA on (and MSAA off) in the game's graphics "
+                   "options, or turn %s off in the mod's settings.",
+                   fsr ? "AMD FSR" : "NVIDIA DLSS", fsr ? "FSR" : "DLSS");
+        }
     }
     ShowPendingBox();
 }
