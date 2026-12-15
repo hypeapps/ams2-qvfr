@@ -1060,9 +1060,9 @@ void Side(V& v) {
             break;
         case Tab::Framegen: {
             v.sideHead = "Now";
-            if (!runtime::OpenXrPath() || !xrlayer::Loaded()) {
+            if (runtime::OpenXrPath() && !xrlayer::Loaded()) {
                 v.stats = {{"Not available", "State"}};
-                v.sideNote = "It works only with OpenXR as the VR API";
+                v.sideNote = "On OpenXR it needs the mod's OpenXR layer";
                 break;
             }
             const framegen::Block b = framegen::Now();
