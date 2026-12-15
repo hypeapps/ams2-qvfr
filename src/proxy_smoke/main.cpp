@@ -59,7 +59,8 @@
 //   --framegen-replay <file> [out]    without SteamVR and without the proxy DLL: the frames of a capture ([debug]
 //                                     framegen_capture_key) through the warp again, against the next frames; BMP files
 //                                     (framegen_replay.cpp)
-//   --framegen-bench                  the warp's GPU time at a headset's eye size, on the system's GPU
+//   --framegen-bench [focus] [out]    the warp's GPU time at a headset's eye size, on the system's GPU; the focus view
+//                                     at that many times the eye's density (1.0); BMP files of the focus window
 //   --framegen-inputs                 without SteamVR and without the proxy DLL: the frame generation inputs (vectors,
 //                                     depth, jitter, freshness) and their check against images on a WARP device
 //                                     (framegen_inputs_smoke.cpp)
@@ -139,7 +140,7 @@ int RunFramegenInputs();  // framegen_inputs_smoke.cpp
 int RunFramegenWarp();  // framegen_warp_smoke.cpp
 int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
-int RunFramegenBench();
+int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
@@ -2989,7 +2990,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--framegen-warp")) return RunFramegenWarp();
         else if (!strcmp(argv[i], "--framegen-replay") && i + 1 < argc)
             return RunFramegenReplay(argv[i + 1], i + 2 < argc ? argv[i + 2] : nullptr);
-        else if (!strcmp(argv[i], "--framegen-bench")) return RunFramegenBench();
+        else if (!strcmp(argv[i], "--framegen-bench"))
+            return RunFramegenBench(hasValue(i) ? (float)atof(argv[i + 1]) : 1.0f, hasValue(i) && hasValue(i + 1) ? argv[i + 2] : nullptr);
         else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();

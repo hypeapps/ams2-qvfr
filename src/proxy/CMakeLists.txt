@@ -140,6 +140,7 @@ add_custom_command(
          ${QVFR_SHADER_OUT}/framegen_warp_flow_cs.h
          ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h
          ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h
+         ${QVFR_SHADER_OUT}/framegen_warp_reduce_ps.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSFull /Vn kFramegenWarpVS
           /Fh ${QVFR_SHADER_OUT}/framegen_warp_vs.h ${QVFR_FRAMEGEN_WARP_HLSL}
@@ -159,6 +160,8 @@ add_custom_command(
           /Fh ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSChoose /Vn kFramegenWarpChoosePS
           /Fh ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSReduce /Vn kFramegenWarpReducePS
+          /Fh ${QVFR_SHADER_OUT}/framegen_warp_reduce_ps.h ${QVFR_FRAMEGEN_WARP_HLSL}
   DEPENDS ${QVFR_FRAMEGEN_WARP_HLSL}
   COMMENT "fxc framegen_warp.hlsl"
   VERBATIM)
@@ -196,7 +199,7 @@ add_library(qvfr_shaders INTERFACE ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER
             ${QVFR_SHADER_OUT}/framegen_warp_turned_ps.h
             ${QVFR_SHADER_OUT}/framegen_warp_flow_cs.h
             ${QVFR_SHADER_OUT}/framegen_warp_want_ps.h
-            ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h
+            ${QVFR_SHADER_OUT}/framegen_warp_choose_ps.h ${QVFR_SHADER_OUT}/framegen_warp_reduce_ps.h
             ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h ${QVFR_SHADER_OUT}/sr_depth_ps.h
             ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h
             ${QVFR_SHADER_OUT}/nr_depth_cs.h ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h

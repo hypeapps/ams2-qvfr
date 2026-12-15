@@ -104,6 +104,25 @@ float2 PSPush(float4 pos : SV_Position) : SV_Target0 {
     return f;
 }
 
+// ---------------------------------------------------------------- a view denser than the eye
+
+// The view's vectors and depth at the size its maps are made at (viewSize.xy in b1): the texel under each map texel's
+// centre, its vector in the map's texels.
+struct Reduced {
+    float2 motion : SV_Target0;
+    float depth : SV_Target1;
+};
+Reduced PSReduce(float4 pos : SV_Position) {
+    uint2 full;
+    pushIn.GetDimensions(full.x, full.y);
+    float2 k = float2(full) / viewSize.xy;
+    int3 at = int3(min(int2(pos.xy * k), int2(full) - 1), 0);
+    Reduced o;
+    o.motion = pushIn.Load(at) / k;
+    o.depth = depthIn.Load(at);
+    return o;
+}
+
 // ---------------------------------------------------------------- where the texels land
 
 // Per texel of a view the nearest content that stands there in the generated frame: 12 bits of its distance (log), then
