@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "common.h"
-#include "settings.h"
+#include "ini_config.h"
 #include "dlaa.h"
 #include "fps_hud.h"
 #include "framegen.h"

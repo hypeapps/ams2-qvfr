@@ -1,4 +1,4 @@
-#include "settings.h"
+#include "ini_config.h"
 
 #include "common.h"
 #include "fps_hud.h"

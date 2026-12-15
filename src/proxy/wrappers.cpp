@@ -27,7 +27,7 @@
 #include "quad.h"
 #include "render.h"
 #include "runtime.h"
-#include "settings.h"
+#include "ini_config.h"
 #include "vr_system.h"
 
 namespace qvfr {

@@ -464,7 +464,7 @@ struct Config {
 };
 
 const Config& Cfg();
-// The entry that reads the settings (the proxy's settings.h) writes them here; the render modules only read Cfg().
+// The entry that reads the settings (the proxy's ini_config.h) writes them here; the render modules only read Cfg().
 Config& WritableCfg();
 // The DLSS render scales change while the game runs: in quad views in any game started with DLSS (with mode=dlaa the
 // first one below 1 turns DLSS SR on, quad.cpp), in stereo only in one started with mode=dlss (SR's hooks must be in

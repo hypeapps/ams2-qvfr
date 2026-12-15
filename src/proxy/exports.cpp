@@ -18,7 +18,7 @@
 #include <string>
 
 #include "common.h"
-#include "settings.h"
+#include "ini_config.h"
 #include "diag.h"
 #include "compose.h"
 #include "experiment.h"

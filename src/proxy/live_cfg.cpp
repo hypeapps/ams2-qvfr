@@ -6,7 +6,7 @@
 #include <cstdio>
 
 #include "common.h"
-#include "settings.h"
+#include "ini_config.h"
 #include "fps_hud_data.h"
 
 namespace qvfr::livecfg {

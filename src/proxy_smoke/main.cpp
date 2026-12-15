@@ -129,7 +129,7 @@
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "common.h"
-#include "settings.h"
+#include "ini_config.h"
 #include "compose.h"
 
 int RunSunFx();  // sun_fx_smoke.cpp

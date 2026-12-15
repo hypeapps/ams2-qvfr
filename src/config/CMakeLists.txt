@@ -1,6 +1,7 @@
 # qvfr_config.exe: the settings GUI (M8.6). RmlUi with its Win32 + D3D11 backend, static CRT, no runtime to install;
-# the page files and fonts are resources (qvfr_config.rc). Shares presets.h and default_ini.inc with the proxy. The
-# post-build copy puts it into the game layout next to the proxy build (proxy/qvfr/qvfr_config.exe).
+# the page files and fonts are resources (qvfr_config.rc). Shares presets.h and default_ini.inc with the proxy and
+# fps_hud_data.h with the render library. The post-build copy puts it into the game layout next to the proxy build
+# (proxy/qvfr/qvfr_config.exe).
 set(RML_BACKENDS ${CMAKE_SOURCE_DIR}/third_party/rmlui-6.3/Backends)
 add_executable(qvfr_config WIN32
   main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp selftest.cpp update.cpp json.cpp
@@ -8,7 +9,7 @@ add_executable(qvfr_config WIN32
   ${RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   ${RML_BACKENDS}/RmlUi_Backend_Win32_DX11.cpp
   qvfr_config.rc)
-target_include_directories(qvfr_config PRIVATE ../proxy ${RML_BACKENDS})
+target_include_directories(qvfr_config PRIVATE ../proxy ../render ${RML_BACKENDS})
 target_link_libraries(qvfr_config PRIVATE RmlUi::Core d3d11 dxgi d3dcompiler dwmapi bcrypt shell32 winhttp)
 target_compile_definitions(qvfr_config PRIVATE QVFR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
   QVFR_VERSION_MINOR=${PROJECT_VERSION_MINOR} QVFR_VERSION_PATCH=${PROJECT_VERSION_PATCH}

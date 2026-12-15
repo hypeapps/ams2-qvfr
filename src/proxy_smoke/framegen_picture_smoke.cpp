@@ -23,14 +23,14 @@
 #include <string>
 #include <vector>
 
-#include "../proxy/common.h"
-#include "../proxy/settings.h"
+#include "../render/common.h"
+#include "../proxy/ini_config.h"
 #include "../proxy/compose.h"
 #include "../proxy/framegen.h"
 #include "../proxy/framegen_capture.h"
-#include "../proxy/framegen_inputs.h"
+#include "../render/framegen_inputs.h"
 #include "../proxy/framegen_warp.h"
-#include "../proxy/gpu.h"
+#include "../render/gpu.h"
 #include "framegen_fake_d3d.h"
 
 namespace {
