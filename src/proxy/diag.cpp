@@ -213,9 +213,17 @@ void NoteOpenVrSystem(vr::IVRSystem* real) {
         real->GetStringTrackedDeviceProperty(vr::k_unTrackedDeviceIndex_Hmd, p, buf, sizeof(buf), &e);
         return e == vr::TrackedProp_Success ? std::string(buf) : std::string("?");
     };
-    const std::string driver = prop(vr::Prop_TrackingSystemName_String);
+    // Prop_TrackingSystemName_String is whatever the driver reports: CustomHeadsetOpenVR keeps Pimax's "aapvr" for
+    // Pimax headsets. Prop_ActualTrackingSystemName_String (1054, not in the 0.9.12 header) is set by SteamVR to the
+    // name of the driver that is loaded; older runtimes do not have it.
+    constexpr auto kActualTrackingSystemName = (vr::ETrackedDeviceProperty)1054;
+    const std::string trackingSystem = prop(vr::Prop_TrackingSystemName_String);
+    const std::string actual = prop(kActualTrackingSystemName);
+    const std::string driver = actual != "?" && !actual.empty() ? actual : trackingSystem;
+    std::string driverNote = "SteamVR driver \"" + driver + "\"";
+    if (driver != trackingSystem) driverNote += ", tracking system \"" + trackingSystem + "\"";
     Set("Headset", "\"" + prop(vr::Prop_ModelNumber_String) + "\" by \"" + prop(vr::Prop_ManufacturerName_String) +
-                       "\" (SteamVR driver \"" + driver + "\")");
+                       "\" (" + driverNote + ")");
 
     // Pimax's own SteamVR driver gives a wrong gaze to OpenVR apps: GetEyeTrackedFoveationCenter lands far outside the
     // image (its gaze origin is not head-relative and its forward is +Z; checked 2026-11-03, Dream Air). Its OpenXR gaze
