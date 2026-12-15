@@ -16,14 +16,17 @@
 #include "far_plane.h"
 #include "frame.h"
 #include "framegen_source.h"
+#include "framegen_vr.h"
 #include "gpu.h"
 #include "fps_hud.h"
 #include "panel.h"
 #include "generated/wrappers_0912.h"
 #include "probe.h"
 #include "live_track_mesh.h"
+#include "modern_vr.h"
 #include "samplers.h"
 #include "quad.h"
+#include "runtime.h"
 
 namespace qvfr {
 
@@ -242,13 +245,21 @@ public:
         quad::OnFrameStart();
         sr::OnFrameStart(dlaa::SrWanted());
         double t0 = NowMs();
-        vr::EVRCompositorError err = CompositorWrapBase::WaitGetPoses(render, nRender, game, nGame);
+        vr::EVRCompositorError err = vr::VRCompositorError_None;
+        // Frame generation on the OpenVR path: its presenter calls SteamVR, the game is held to its pace here.
+        bool generated = false;
+        if (!runtime::OpenXrPath())
+            Guarded("framegen WaitGetPoses", [&] {
+                generated = framegen::ovr::WaitGetPoses(render, nRender, game, nGame, err);
+            });
+        if (!generated) err = CompositorWrapBase::WaitGetPoses(render, nRender, game, nGame);
         double t1 = NowMs();
         Guarded("WaitGetPoses (log)", [&] {
             LogValue(wgp_, "IVRCompositor::WaitGetPoses(render %u, game %u), thread %lu", nRender, nGame,
                      GetCurrentThreadId());
         });
         frame::OnWaitGetPosesEnd(real_, render, nRender, game, nGame, err, t1 - t0);
+        if (generated) framegen::ovr::NotePoses(render, nRender, game, nGame);
         return err;
     }
 
@@ -256,7 +267,9 @@ public:
                                         uint32_t nGame) override {
         static callers::Site site{"IVRCompositor::GetLastPoses"};
         callers::Note(site);
-        vr::EVRCompositorError err = CompositorWrapBase::GetLastPoses(render, nRender, game, nGame);
+        vr::EVRCompositorError err = vr::VRCompositorError_None;
+        if (!framegen::ovr::LastPoses(render, nRender, game, nGame, err))
+            err = CompositorWrapBase::GetLastPoses(render, nRender, game, nGame);
         frame::FilterLastPoses(render, nRender, game, nGame);
         return err;
     }
@@ -281,13 +294,29 @@ public:
         panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
         if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
         double t0 = NowMs();
-        vr::EVRCompositorError err = CompositorWrapBase::Submit(eye, out, bounds, flags);
+        vr::EVRCompositorError err = vr::VRCompositorError_None;
+        if (!framegen::ovr::Submit(eye, out, bounds, err)) err = CompositorWrapBase::Submit(eye, out, bounds, flags);
         probe::OnSubmitEnd(eye);
         frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
         return err;
     }
 
+    void PostPresentHandoff() override {
+        if (!framegen::ovr::Handoff()) CompositorWrapBase::PostPresentHandoff();
+    }
+
+    // The game's other calls of the compositor; frame generation's presenter calls it from its own thread (modern_vr.h).
+    void FadeGrid(float seconds, bool in) override {
+        std::lock_guard lock(modern::CompositorLock());
+        CompositorWrapBase::FadeGrid(seconds, in);
+    }
+    void ClearSkyboxOverride() override {
+        std::lock_guard lock(modern::CompositorLock());
+        CompositorWrapBase::ClearSkyboxOverride();
+    }
+
     void SetTrackingSpace(vr::ETrackingUniverseOrigin origin) override {
+        std::lock_guard lock(modern::CompositorLock());
         CompositorWrapBase::SetTrackingSpace(origin);
         frame::OnSetTrackingSpace(origin);
     }
@@ -398,7 +427,8 @@ public:
     vr::EVROverlayError SetOverlayTexture(vr::VROverlayHandle_t h, const vr::Texture_t* tex) override {
         static callers::Site site{"IVROverlay::SetOverlayTexture"};
         callers::Note(site);
-        vr::EVROverlayError err = OverlayWrapBase::SetOverlayTexture(h, tex);
+        vr::EVROverlayError err = vr::VROverlayError_None;
+        if (!framegen::ovr::OverlayTexture(real_, h, tex, err)) err = OverlayWrapBase::SetOverlayTexture(h, tex);
         Guarded("SetOverlayTexture", [&] {
             if (!tex) return;
             std::lock_guard lock(m_);

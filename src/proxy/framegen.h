@@ -1,5 +1,5 @@
-// Frame generation 2x on the OpenXR path ([framegen] mode): the game at half the headset's refresh, every other refresh a
-// frame of ours.
+// Frame generation 2x ([framegen] mode): the game at half the headset's refresh, every other refresh a frame of ours. This
+// is the OpenXR path; the OpenVR one (framegen_vr.h) shares the modes, the conditions and the functions at the end.
 //   2x      the generated frame is the game's last one moved on along its motion vectors (framegen_warp.h) to the moment
 //           it is shown, and drawn from where the eyes are then, so the near things (the cockpit) move with the head in
 //           every refresh. It keeps that frame's orientation: the runtime turns it with the head. The layers of other
@@ -109,7 +109,7 @@ bool WaitImage(XrSwapchain chain, XrResult& result);
 bool Release(XrSwapchain chain, XrResult& result);
 bool DestroySpace(XrSpace space);  // true: it goes once no frame uses it
 
-// Frames the headset gets for one frame of the game: 2 with frame generation on, else 1.
+// Both paths. Frames the headset gets for one frame of the game: 2 with frame generation on, else 1.
 int FramesPerGameFrame();
 // Since the start, of sessions on our device: the game's frames, and the refreshes that showed something new.
 void Totals(uint64_t& game, uint64_t& shown);
@@ -119,6 +119,9 @@ bool WantsInputs();
 // reason. `poseFrozen`: the benchmark's fixed head pose, which the submitted poses do not show.
 void OnFrame(bool openXrPath, bool layerLoaded, bool poseFrozen);
 void NoteGpuMs(double ms);  // the GPU time of one frame of the game, as it is measured
+double GameGpuMs();
+bool PoseFrozen();  // the benchmark's fixed head pose, which the submitted poses do not show
+std::filesystem::path TakeCapture();  // asked for with the key; empty when not
 void CaptureTo(const std::filesystem::path& file);  // the next generated frames, for --framegen-replay
 
 }  // namespace qvfr::framegen

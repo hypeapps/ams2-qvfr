@@ -308,7 +308,7 @@ int RunPanel() {
             V v = base(3);
             v.rows.push_back(choice("Generated frames", {"Off", "Automatic", "2x"}, 1,
                                     "A picture of the mod's own between two frames of the game. Automatic: only while the "
-                                    "game cannot hold the refresh rate. Needs OpenXR and TAA"));
+                                    "game cannot hold the refresh rate. Needs TAA"));
             v.rows.push_back(row(R::Value, "Automatic: turn on below", "95%", 0.94f, false,
                                  "Share of the headset's refresh rate the game has to fall under"));
             v.rows.push_back(row(R::Toggle, "NVIDIA optical flow", "ON", -1, true,

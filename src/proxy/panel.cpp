@@ -18,6 +18,7 @@
 #include "dlaa.h"
 #include "fps_hud.h"
 #include "framegen.h"
+#include "framegen_vr.h"
 #include "frame.h"
 #include "gpu.h"
 #include "ini_file.h"
@@ -60,7 +61,7 @@ enum Need : unsigned {
     QuadOnly = 1, StereoOnly = 2, DlssOnly = 512, FsrOnly = 1024,  // shown
     NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128,  // in effect
     NeedBoth = 256,  // both upscalers can run
-    NeedXr = 2048, NeedFramegen = 4096  // the OpenXR path; frame generation on
+    NeedFgPath = 2048, NeedFramegen = 4096  // OpenVR, or OpenXR with the mod's layer; frame generation on
 };
 
 const char* const kDlssPresets[] = {"F", "J", "K", "L", "M"};
@@ -296,23 +297,23 @@ std::vector<Item> MakeItems() {
     // Frame generation.
     v.push_back(Logged(Needs(WithOptions(LiveItem(fg, R::Choice, "Generated frames",
                                                   "A picture of the mod's own between two frames of the game. Automatic: "
-                                                  "only while the game cannot hold the refresh rate. Needs OpenXR and TAA, and a game "
+                                                  "only while the game cannot hold the refresh rate. Needs TAA, and a game "
                                                   "restart when it was off at the start",
                                                   L::FramegenMode),
                                          kFramegenModes),
-                             NeedXr | NeedQuad),
+                             NeedFgPath | NeedQuad),
                        "Frame generation"));
     v.push_back(Logged(Needs(WithRange(LiveItem(fg, R::Value, "Automatic: turn on below",
                                                 "Share of the headset's refresh rate the game has to fall under",
                                                 L::FramegenBelow),
                                        50, 98, 1, "%.0f%%", 1),
-                             NeedXr | NeedQuad | NeedFramegen),
+                             NeedFgPath | NeedQuad | NeedFramegen),
                        "Frame generation, automatic below"));
     v.push_back(Logged(Needs(LiveItem(fg, R::Toggle, "NVIDIA optical flow",
                                       "Finds the motion of fences and windscreen stickers, which the game gives none for. "
                                       "NVIDIA RTX only",
                                       L::FramegenFlow),
-                             NeedXr | NeedQuad | NeedFramegen),
+                             NeedFgPath | NeedQuad | NeedFramegen),
                        "Frame generation's optical flow"));
 
     // The performance overlay.
@@ -441,7 +442,7 @@ bool Unavailable(const Item& it) {
     return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
            ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice()) ||
-           ((it.need & NeedXr) && !(runtime::OpenXrPath() && xrlayer::Loaded()));
+           ((it.need & NeedFgPath) && runtime::OpenXrPath() && !xrlayer::Loaded());
 }
 
 // Some view renders below its size at the scales chosen now.
@@ -1327,7 +1328,8 @@ void Tick() {
     }
     Place(ov, h);
     vr::Texture_t t{g.ui.Texture(), vr::API_DirectX, vr::ColorSpace_Gamma};
-    ov->SetOverlayTexture(g.handle, &t);
+    vr::EVROverlayError e{};
+    if (!framegen::ovr::OverlayTexture(ov, g.handle, &t, e)) ov->SetOverlayTexture(g.handle, &t);
     if (!g.shown) {
         ov->ShowOverlay(g.handle);
         g.shown = true;

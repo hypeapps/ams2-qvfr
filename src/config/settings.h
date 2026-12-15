@@ -56,7 +56,7 @@ struct Settings {
     int nrOuterStep = 2;             // outer_resolution 1/step: 1 full, 2 half, 3 a third
     float nrOuterArea = 1.0f;        // 0.5..1
     bool nrOuterSeparate = false;    // outer_atlas=separate
-    // [framegen]: a generated frame between every two of the game; OpenXR only. Live, but for off to on.
+    // [framegen]: a generated frame between every two of the game. Live, but for off to on.
     std::string framegen = "off";    // off, auto, 2x (the developers' repeat reads as off)
     int framegenBelow = 95;          // auto_below_percent 50..98
     bool framegenFlow = true;        // optical_flow

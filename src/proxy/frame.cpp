@@ -264,7 +264,7 @@ float BudgetMs() {
         const double periodMs = xrlayer::DisplayPeriodMs();
         if (periodMs > 1) return (float)(periodMs * framegen::FramesPerGameFrame());
     }
-    return hz > 1 ? 1000.0f / hz : 1000.0f / 72.0f;
+    return (hz > 1 ? 1000.0f / hz : 1000.0f / 72.0f) * (float)framegen::FramesPerGameFrame();
 }
 
 void WriteRow(FILE* f, const modern::FrameTiming& t, double t0, const ProxyFrame* p) {

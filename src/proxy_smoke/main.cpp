@@ -18,6 +18,8 @@
 //                                     counted). No Draw: an empty Draw costs several ms in the NVIDIA driver.
 //   --quad                            [quad] mode=quad; after VR_Shutdown checks that nothing was hooked or patched
 //                                     (the scan finds no engine values in this exe)
+//   --framegen-mode off|auto|2x       with --scene: [framegen] mode; on the OpenVR path the frames then go out through
+//                                     frame generation's presenter (framegen_vr.h)
 //   --dlaa                            [dlaa] mode=dlaa; after VR_Shutdown checks that DLAA stayed off on this exe
 //                                     (no engine or draw hooks, no faults)
 //   --shots                           without SteamVR and without the proxy DLL: the proxy's shot module on synthetic
@@ -91,6 +93,8 @@
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
 //   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
 //                                     proxy DLL's layer against fake runtimes (framegen_smoke.cpp)
+//   --framegen-openvr <openvr_api.dll> <csv> <s> {off|2x|auto <cpu ms> <gpu ms>}...   the same on the OpenVR path
+//                                     with SteamVR (framegen_openvr_headset.cpp)
 //   --framegen-headset <loader> <csv> <s> {off|2x|auto <cpu ms> <gpu ms>}...   on the headset's OpenXR runtime, with a
 //                                     made-up game (framegen_headset.cpp)
 //   --openxr-path                     [runtime] path=openxr with the Valve DLL as the backend: loader environment,
@@ -139,6 +143,7 @@ int RunMvrMotion();  // mvr_motion_smoke.cpp
 int RunFramegenInputs();  // framegen_inputs_smoke.cpp
 int RunFramegenWarp();  // framegen_warp_smoke.cpp
 int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
+int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
@@ -2940,6 +2945,7 @@ int main(int argc, char** argv) {
     bool trace = false;
     bool probe = false;
     bool quad = false;
+    std::string framegenMode;  // --framegen-mode: [framegen] mode for the scene
     bool dlaa = false;
     bool samplersTest = false;
     bool shotsTest = false;
@@ -2954,6 +2960,7 @@ int main(int argc, char** argv) {
     bool xrLayerTest = false;
     bool framegenTest = false;
     int headsetArgs = 0;  // --framegen-headset: its first argument
+    int openVrArgs = 0;   // --framegen-openvr: its first argument
     bool openxrPathTest = false;
     bool xrGazeLayersTest = false;
     bool openxr = false;
@@ -2968,6 +2975,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--trace")) trace = true;
         else if (!strcmp(argv[i], "--probe")) probe = true;
         else if (!strcmp(argv[i], "--quad")) quad = true;
+        else if (!strcmp(argv[i], "--framegen-mode") && hasValue(i)) framegenMode = argv[++i];
         else if (!strcmp(argv[i], "--dlaa")) dlaa = true;
         else if (!strcmp(argv[i], "--shots")) shotsTest = true;
         else if (!strcmp(argv[i], "--quad-compose")) composeTest = true;
@@ -3017,6 +3025,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--framegen")) framegenTest = true;
         else if (!strcmp(argv[i], "--framegen-headset")) {
             headsetArgs = i + 1;
+            break;
+        }
+        else if (!strcmp(argv[i], "--framegen-openvr")) {
+            openVrArgs = i + 1;
             break;
         }
         else if (!strcmp(argv[i], "--openxr-path")) openxrPathTest = true;
@@ -3072,6 +3084,7 @@ int main(int argc, char** argv) {
     if (mvrPassTest) return profiled(RunMvrPass);
     if (mvrForwardTest) return profiled(RunMvrForward);
     if (headsetArgs) return RunFramegenHeadset(argc - headsetArgs, argv + headsetArgs);
+    if (openVrArgs) return RunFramegenOpenVr(argc - openVrArgs, argv + openVrArgs);
     if (framegenTest) {
         const int r = RunFramegen();
         return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", home) | r;
@@ -3092,6 +3105,7 @@ int main(int argc, char** argv) {
         if (probe) fputs("[quad]\nmode=probe\nprobe_frames=2\n", f);
         if (quad) fputs("[quad]\nmode=quad\n", f);
         if (dlaa) fputs("[dlaa]\nmode=dlaa\n", f);
+        if (!framegenMode.empty()) fprintf(f, "[framegen]\nmode=%s\n", framegenMode.c_str());
         if (openxr)
             fprintf(f, "[runtime]\npath=openxr\nopenxr_layer=%d\n", noLayer ? 0 : 1);
         else

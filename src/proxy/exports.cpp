@@ -24,6 +24,7 @@
 #include "experiment.h"
 #include "frame.h"
 #include "framegen_source.h"
+#include "framegen_vr.h"
 #include "gpu.h"
 #include "hooks.h"
 #include "live_track_mesh.h"
@@ -228,6 +229,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     // not with an error code, so on the OpenXR path the proxy never asks it for the newer SteamVR interfaces.
     if (g_fn.getGeneric && !runtime::OpenXrPath())
         modern::Init(reinterpret_cast<modern::GetGenericFn>(g_fn.getGeneric));
+    framegen::ovr::NotePath(runtime::OpenXrPath());
     frame::NoteSystem(real);  // eye frusta for the gaze from the OpenXR layer
     // OpenComposite is not asked for device properties: it aborts the game on calls it does not implement.
     if (!runtime::OpenXrPath()) Guarded("diag::NoteOpenVrSystem", [&] { diag::NoteOpenVrSystem(real); });
@@ -254,6 +256,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
 void VR_CALLTYPE VR_Shutdown() {
     Log("VR_Shutdown");
     if (!Ready()) return;
+    framegen::ovr::Shutdown();  // its presenter calls SteamVR
     frame::OnShutdown();
     Guarded("LogCallStats", [] { LogCallStats(true); });
     probe::Shutdown();
