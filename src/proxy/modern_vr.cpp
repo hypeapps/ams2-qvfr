@@ -30,6 +30,8 @@ void* Get(GetGenericFn fn, const char* version) {
 
 constexpr double kRadToDeg = 57.29577951308232;
 
+std::recursive_mutex g_compositorLock;
+
 }  // namespace
 
 void Init(GetGenericFn fn) {
@@ -100,12 +102,81 @@ bool ReadGaze(Gaze& out) {
     return true;
 }
 
+std::recursive_mutex& CompositorLock() { return g_compositorLock; }
+
+int WaitPoses(void* render, uint32_t n) {
+    if (!g_comp) return vrm::VRCompositorError_RequestFailed;
+    return (int)g_comp->WaitGetPoses(static_cast<vrm::TrackedDevicePose_t*>(render), n, nullptr, 0);
+}
+
+int SubmitEye(int eye, void* d3d11Texture, int colourSpace, const float* bounds, const float* pose) {
+    if (!g_comp) return vrm::VRCompositorError_RequestFailed;
+    std::lock_guard lock(g_compositorLock);
+    vrm::VRTextureWithPose_t t{};
+    t.handle = d3d11Texture;
+    t.eType = vrm::TextureType_DirectX;
+    t.eColorSpace = (vrm::EColorSpace)colourSpace;
+    if (pose)
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) t.mDeviceToAbsoluteTracking.m[r][c] = pose[r * 4 + c];
+    vrm::VRTextureBounds_t b{};
+    if (bounds) b = {bounds[0], bounds[1], bounds[2], bounds[3]};
+    return (int)g_comp->Submit((vrm::EVREye)eye, &t, bounds ? &b : nullptr,
+                               pose ? vrm::Submit_TextureWithPose : vrm::Submit_Default);
+}
+
+bool PredictPoses(int origin, float secondsToPhotons, void* poses, uint32_t n) {
+    if (!g_sys) return false;
+    g_sys->GetDeviceToAbsoluteTrackingPose((vrm::ETrackingUniverseOrigin)origin, secondsToPhotons,
+                                           static_cast<vrm::TrackedDevicePose_t*>(poses), n);
+    return true;
+}
+
+bool SinceVsync(double& seconds, uint64_t& frame) {
+    float s = 0;
+    if (!g_sys || !g_sys->GetTimeSinceLastVsync(&s, &frame)) return false;
+    seconds = s;
+    return true;
+}
+
+float VsyncToPhotonsS() {
+    if (!g_sys) return 0;
+    vrm::ETrackedPropertyError e{};
+    const float s = g_sys->GetFloatTrackedDeviceProperty(vrm::k_unTrackedDeviceIndex_Hmd,
+                                                         vrm::Prop_SecondsFromVsyncToPhotons_Float, &e);
+    return e == vrm::TrackedProp_Success ? s : 0;
+}
+
+bool EyeToHead(int eye, float (&m)[12]) {
+    if (!g_sys) return false;
+    const vrm::HmdMatrix34_t t = g_sys->GetEyeToHeadTransform((vrm::EVREye)eye);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 4; ++c) m[r * 4 + c] = t.m[r][c];
+    return true;
+}
+
+bool ProjectionRaw(int eye, float& left, float& right, float& top, float& bottom) {
+    if (!g_sys) return false;
+    g_sys->GetProjectionRaw((vrm::EVREye)eye, &left, &right, &top, &bottom);
+    return true;
+}
+
+int TrackingSpace() {
+    if (!g_comp) return 0;
+    std::lock_guard lock(g_compositorLock);
+    return (int)g_comp->GetTrackingSpace();
+}
+
 uint32_t GetFrameTimings(FrameTiming* out, uint32_t n) {
     if (!g_comp || n == 0) return 0;
     vrm::Compositor_FrameTiming buf[32];
     if (n > 32) n = 32;
     buf[0].m_nSize = sizeof(vrm::Compositor_FrameTiming);
-    uint32_t got = g_comp->GetFrameTimings(buf, n);
+    uint32_t got = 0;
+    {
+        std::lock_guard lock(g_compositorLock);
+        got = g_comp->GetFrameTimings(buf, n);
+    }
     for (uint32_t i = 0; i < got; ++i) {
         const auto& t = buf[i];
         FrameTiming& o = out[i];
@@ -142,7 +213,10 @@ bool GetCumulative(Cumulative& out) {
     out = Cumulative{};
     if (!g_comp) return false;
     vrm::Compositor_CumulativeStats s{};
-    g_comp->GetCumulativeStats(&s, sizeof(s));
+    {
+        std::lock_guard lock(g_compositorLock);
+        g_comp->GetCumulativeStats(&s, sizeof(s));
+    }
     out.framePresents = s.m_nNumFramePresents;
     out.droppedFrames = s.m_nNumDroppedFrames;
     out.reprojectedFrames = s.m_nNumReprojectedFrames;

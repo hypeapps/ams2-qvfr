@@ -151,9 +151,10 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
 - **Experimental, and off by default.** A generated frame is a guess, so the image never looks as good as the full frame
   rate of the game itself. If your PC holds the refresh rate, leave it off. Fences, cables and other thin things can break
   up, and fast things in the mirrors and on the displays can double.
-- **Requirements.** Quad views, OpenXR as the VR API, and **TAA on and MSAA off** in the game. It works with the game's own
-  TAA, with DLSS and with FSR. With MSAA the game gives no motion, so nothing is generated. It does not run together with
-  the frame generation of VectorXR.
+- **Requirements.** Quad views and **TAA on and MSAA off** in the game. It works on both VR APIs (OpenXR, and OpenVR with
+  SteamVR), with the game's own TAA, with DLSS and with FSR. With MSAA the game gives no motion, so nothing is generated.
+  It does not run together with the frame generation of VectorXR. On OpenVR it takes about 1.2 GB of video memory at
+  6036 x 5056 pixels per eye, and SteamVR's motion smoothing is not needed.
 - **Turn it on.** On the **Settings** page of the settings app, or on the **Frame generation** tab in the headset (right
   Ctrl + F2), then restart the game. In a game started with it you can switch between the modes, and to off, while you
   drive.
@@ -189,7 +190,7 @@ The minimal one shows the frame rate and the GPU and CPU frame times, each with 
 - MSAA or TAA in the game. MSAA has had the most testing. With TAA, the focus views keep their own TAA history.
 - For DLSS: an NVIDIA RTX graphics card, and TAA on and MSAA off in the game.
 - For AMD FSR: a DirectX 12 graphics card, and TAA on and MSAA off in the game.
-- For frame generation: the OpenXR path, quad views, and TAA on and MSAA off in the game.
+- For frame generation: quad views, and TAA on and MSAA off in the game.
 - For DLSS5: the same as for DLSS, and NVIDIA's model `nvngx_dlssnr.dll`, which the mod does not include.
 
 ## Compatibility notes

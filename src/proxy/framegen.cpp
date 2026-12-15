@@ -39,6 +39,8 @@
 #include "framegen_inputs.h"
 #include "framegen_pace.h"
 #include "framegen_share.h"
+#include "framegen_timer.h"
+#include "framegen_vr.h"
 #include "framegen_warp.h"
 
 namespace qvfr::framegen {
@@ -46,18 +48,6 @@ namespace qvfr::framegen {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-int64_t ClockNs() {
-    static const int64_t frequency = [] {
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        return f.QuadPart;
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return t.QuadPart / frequency * 1'000'000'000 + t.QuadPart % frequency * 1'000'000'000 / frequency;
-}
-double Ms(int64_t ns) { return (double)ns / 1e6; }
 
 constexpr int kImages = 2;            // stand-in images of a swapchain: the one shown and the one being made
 constexpr int kReadyFrames = 3;       // frames in a row with vectors before 2x starts
@@ -139,55 +129,6 @@ private:
     bool quit_ = false, requested_ = false, done_ = false;
     XrFrameState state_{XR_TYPE_FRAME_STATE};
     XrResult result_ = XR_SUCCESS;
-};
-
-// The GPU time of the presenter's work for a refresh, a few refreshes later. Presenter's thread.
-class GpuTimer {
-public:
-    void Begin(ID3D11Device* dev, ID3D11DeviceContext* c) {
-        Entry& e = entries_[at_];
-        open_ = false;
-        if (e.used) return;
-        if (!e.span) {
-            const D3D11_QUERY_DESC t{D3D11_QUERY_TIMESTAMP, 0}, d{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
-            if (FAILED(dev->CreateQuery(&t, &e.from)) || FAILED(dev->CreateQuery(&t, &e.to)) ||
-                FAILED(dev->CreateQuery(&d, &e.span)))
-                return;
-        }
-        c->Begin(e.span.Get());
-        c->End(e.from.Get());
-        open_ = true;
-    }
-    void End(ID3D11DeviceContext* c) {
-        if (!std::exchange(open_, false)) return;
-        Entry& e = entries_[at_];
-        c->End(e.to.Get());
-        c->End(e.span.Get());
-        e.used = true;
-        at_ = (at_ + 1) % kEntries;
-    }
-    bool Take(ID3D11DeviceContext* c, double& ms) {
-        Entry& e = entries_[read_];
-        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d;
-        UINT64 from, to;
-        if (!e.used || c->GetData(e.span.Get(), &d, sizeof(d), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-            c->GetData(e.from.Get(), &from, sizeof(from), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
-            c->GetData(e.to.Get(), &to, sizeof(to), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
-            return false;
-        e.used = false;
-        read_ = (read_ + 1) % kEntries;
-        ms = d.Disjoint || !d.Frequency ? -1 : 1000.0 * (double)(to - from) / (double)d.Frequency;
-        return true;
-    }
-
-private:
-    static constexpr int kEntries = 8;
-    struct Entry {
-        ComPtr<ID3D11Query> from, to, span;
-        bool used = false;
-    } entries_[kEntries];
-    int at_ = 0, read_ = 0;
-    bool open_ = false;
 };
 
 // A swapchain OpenComposite made. Its images stay with the presenter; OpenComposite draws into stand-ins.
@@ -289,16 +230,6 @@ struct Frame {
 };
 using FramePtr = std::shared_ptr<Frame>;
 
-struct Span {  // a duration over many frames
-    int64_t sum = 0, max = 0;
-    uint64_t count = 0;
-    void Add(int64_t ns) {
-        sum += ns;
-        max = std::max(max, ns);
-        ++count;
-    }
-    double Average() const { return count ? Ms(sum) / (double)count : 0.0; }
-};
 struct Stats {
     uint64_t refreshes = 0, lost = 0, gaps = 0;  // lost: the runtime passed over them
     uint64_t asIs = 0, moved = 0, again = 0, empty = 0, unseenRefreshes = 0;  // the last: the headset showed nothing
@@ -1150,7 +1081,7 @@ const char* PlayerText(Block b) {
     return "";
 }
 
-Block Now() { return g_now.load(); }
+Block Now() { return ovr::Active() ? (Block)ovr::NowBlock() : g_now.load(); }
 
 void SetApi(const Api& api) {
     std::lock_guard lock(g.m);
@@ -1500,16 +1431,27 @@ bool Release(XrSwapchain chain, XrResult& result) {
 
 // ---------------------------------------------------------------- the rest of the mod
 
-int FramesPerGameFrame() { return g_framesPerGameFrame.load(); }
+int FramesPerGameFrame() { return std::max(g_framesPerGameFrame.load(), ovr::FramesPerGameFrame()); }
 
 void Totals(uint64_t& game, uint64_t& shown) {
-    game = g_gameTotal.load();
-    shown = g_shownTotal.load();
+    uint64_t vrGame = 0, vrShown = 0;
+    ovr::Totals(vrGame, vrShown);
+    game = g_gameTotal.load() + vrGame;
+    shown = g_shownTotal.load() + vrShown;
 }
 
-bool WantsInputs() { return g_wantsInputs.load(); }
+bool WantsInputs() { return g_wantsInputs.load() || ovr::WantsInputs(); }
 
 void NoteGpuMs(double ms) { g_gpuMs = ms; }
+
+double GameGpuMs() { return g_gpuMs.load(); }
+
+bool PoseFrozen() { return g.poseFrozen; }
+
+std::filesystem::path TakeCapture() {
+    std::lock_guard lock(g.m);
+    return std::exchange(g.capture, {});
+}
 
 void OnFrame(bool openXrPath, bool layerLoaded, bool poseFrozen) {
     static bool logged = false;
@@ -1523,20 +1465,18 @@ void OnFrame(bool openXrPath, bool layerLoaded, bool poseFrozen) {
         GetLocalTime(&t);
         wchar_t name[64];
         swprintf_s(name, L"framegen_%04d%02d%02d_%02d%02d%02d.fgc", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-        if (g_framesPerGameFrame != 2 || !c.FramegenWarps())
+        if (FramesPerGameFrame() != 2 || !c.FramegenWarps())
             hud::ShowNotice(L"Frames not saved: frame generation is off", 2000);
         else
             CaptureTo(BaseDir() / L"shots" / name);
     }
     keyDown = down;
     const FramegenMode mode = c.framegenMode;
-    const bool blocked = mode != FramegenMode::Off && (!openXrPath || !layerLoaded);
-    if (blocked && !logged)
-        Log("Frame generation: off: %s", !openXrPath ? "it works only with [runtime] path=openxr"
-                                                     : "the mod's OpenXR layer is not loaded ([runtime] openxr_layer)");
+    const bool blocked = mode != FramegenMode::Off && openXrPath && !layerLoaded;
+    if (blocked && !logged) Log("Frame generation: off: the mod's OpenXR layer is not loaded ([runtime] openxr_layer)");
     if (blocked && !logged && mode != FramegenMode::Repeat)
-        diag::Report(diag::Level::Warning, "framegen-path", "Frame generation is on, but it works only with OpenXR: choose "
-                     "it as the VR runtime ([runtime] path=openxr, openxr_layer=1). The game runs at its own rate.");
+        diag::Report(diag::Level::Warning, "framegen-path", "Frame generation is on, but on OpenXR it needs the mod's OpenXR "
+                     "layer ([runtime] openxr_layer=1). The game runs at its own rate.");
     logged = blocked;
 }
 

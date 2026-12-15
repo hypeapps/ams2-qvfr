@@ -424,12 +424,15 @@ void RunGuards() {
               with(&Guards::fullRate, true) == Block::FullRate && with(&Guards::broken, true) == Block::Broken,
           "with generated frames: quad views, the track's image, its vectors, a game under the refresh, no fault");
     c.warps = false;
-    const char* const line = "Frame generation: off: it works only with [runtime] path=openxr";
-    qvfr::framegen::OnFrame(false, false, false);
+    const char* const line = "Frame generation: off: the mod's OpenXR layer is not loaded";
+    qvfr::framegen::OnFrame(true, false, false);
     const bool silent = InLog(line) == 0;
     qvfr::EditCfg([](qvfr::Config& k) { k.framegenMode = qvfr::FramegenMode::Repeat; });
     for (int i = 0; i < 3; ++i) qvfr::framegen::OnFrame(false, false, false);
-    Check(silent && InLog(line) == 1, "path=openvr: one line with the reason, none while off");
+    const bool openVr = InLog(line) == 0;
+    for (int i = 0; i < 3; ++i) qvfr::framegen::OnFrame(true, false, false);
+    Check(silent && openVr && InLog(line) == 1,
+          "path=openxr without the layer: one line with the reason, none while off; path=openvr: none");
     qvfr::EditCfg([](qvfr::Config& k) { k.framegenMode = qvfr::FramegenMode::Off; });
 }
 

@@ -11,6 +11,16 @@
 
 namespace qvfr::compose {
 
+DXGI_FORMAT ViewFormat(DXGI_FORMAT f) {
+    switch (f) {
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        default: return f;
+    }
+}
+
 namespace {
 
 // Matches cbuffer Params in compose.hlsl.
@@ -118,16 +128,6 @@ void Fail(int eye, int site, const char* fmt, ...) {
     Log("Compose: %s; this eye goes out without the composition", buf);
 }
 
-// _SRGB views for the 8-bit formats, so the compositor's sRGB reading and our filtering agree.
-DXGI_FORMAT ViewFormat(DXGI_FORMAT f) {
-    switch (f) {
-        case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-        case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
-        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
-        default: return f;
-    }
-}
 
 void ReleaseOutputs() {
     for (Composed& l : g_last) l = Composed{};

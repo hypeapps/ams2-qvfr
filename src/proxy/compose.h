@@ -43,6 +43,9 @@ struct Composed {
     Layout layout;
 };
 bool TakeLast(int eye, Composed& out);
+// The format views of a texture of this format read and draw in: _SRGB for the 8-bit typeless ones, so the compositor's
+// sRGB reading and our filtering agree.
+DXGI_FORMAT ViewFormat(DXGI_FORMAT f);
 void Release();  // all D3D11 objects (VR_Shutdown, device change)
 
 }  // namespace qvfr::compose

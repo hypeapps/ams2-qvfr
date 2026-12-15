@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 
 namespace qvfr::modern {
 
@@ -38,6 +39,23 @@ struct FrameTiming {
 };
 // The last n frames, oldest first; returns the number of filled rows.
 uint32_t GetFrameTimings(FrameTiming* out, uint32_t n);
+
+// For frame generation's presenter (framegen_vr.h). `poses`: TrackedDevicePose_t arrays (the same layout in 0.9.12 and
+// 2.15.6). Matrices are 3 x 4, row-major, as HmdMatrix34_t.
+int WaitPoses(void* render, uint32_t n);  // IVRCompositor_029::WaitGetPoses; its error
+// SteamVR's compositor client crashes when two threads call it at once (Submit against GetCumulativeStats). Every call of
+// the compositor here holds this lock but WaitPoses, which blocks for most of a refresh; the wrappers take it for the
+// game's own calls while frame generation's presenter runs.
+std::recursive_mutex& CompositorLock();
+// Submit with the pose the image was drawn with (Submit_TextureWithPose) when `pose` is given; `bounds`: uMin, vMin, uMax,
+// vMax or null. Its error.
+int SubmitEye(int eye, void* d3d11Texture, int colourSpace, const float* bounds, const float* pose);
+bool PredictPoses(int origin, float secondsToPhotons, void* poses, uint32_t n);
+bool SinceVsync(double& seconds, uint64_t& frame);
+float VsyncToPhotonsS();  // 0 when unknown
+bool EyeToHead(int eye, float (&m)[12]);
+bool ProjectionRaw(int eye, float& left, float& right, float& top, float& bottom);
+int TrackingSpace();
 
 struct Cumulative {
     uint32_t framePresents, droppedFrames, reprojectedFrames, frameSubmits, timedOut, loading;

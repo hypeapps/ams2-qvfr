@@ -255,10 +255,6 @@
             <div class="card">
                 <div class="chead"><span class="ctitle">Frame generation</span><span class="icon"></span></div>
                 <div class="cbody">
-                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; path == 'openvr'">
-                        <span class="banner-title">Frame generation works only with OpenXR.</span>
-                        Choose OpenXR as the VR API above and restart the game.
-                    </div>
                     <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; !quad">
                         <span class="banner-title">Frame generation needs quad views.</span>
                         Turn them on above and restart the game.

@@ -11,6 +11,7 @@
 
 #include "common.h"
 #include "fps_hud.h"
+#include "framegen_vr.h"
 #include "gpu.h"
 #include "wrappers.h"
 
@@ -137,7 +138,8 @@ void Tick() {
             ov->SetOverlayTextureBounds(g.handle, &b);
         }
         vr::Texture_t t{g.tex, vr::API_DirectX, vr::ColorSpace_Gamma};
-        ov->SetOverlayTexture(g.handle, &t);
+        vr::EVROverlayError e{};
+        if (!framegen::ovr::OverlayTexture(ov, g.handle, &t, e)) ov->SetOverlayTexture(g.handle, &t);
     }
     if (!g.height) return;
     Place(ov, s);
