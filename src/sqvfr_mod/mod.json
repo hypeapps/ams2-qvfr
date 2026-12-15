@@ -11,7 +11,7 @@
   "games": [
     {
       "id": "ams2",
-      "name": "Automobilista 2 by HypeApps",
+      "name": "Automobilista 2",
       "short": "AMS2",
       "exe": "AMS2AVX.exe",
       "launchExe": "AMS2.exe",
