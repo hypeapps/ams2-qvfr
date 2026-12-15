@@ -382,9 +382,9 @@ void Outlines() {
 }
 
 // A thin slanted pole in the focus window, where outer's texels are far coarser than it: what it uncovers has to be told
-// by focus's depth.
-void Pole() {
-    printf(" a pole in the focus window\n");
+// by focus's depth. `density`: focus's texels per eye pixel; above 1 its maps are made at the eye's.
+void Pole(int density) {
+    printf(" a pole in the focus window, %d texel(s) of it per pixel\n", density);
     const uint32_t w = 320, h = 240;
     const float window[4] = {kTan[0] + (kTan[1] - kTan[0]) * 0.2f, kTan[0] + (kTan[1] - kTan[0]) * 0.8f,
                              kTan[2] - (kTan[2] - kTan[3]) * 0.2f, kTan[2] - (kTan[2] - kTan[3]) * 0.8f};
@@ -400,11 +400,13 @@ void Pole() {
     };
     std::vector<Pixel> image = Places(w, h);
     for (Pixel& p : image) p.b = inPole(p.r, p.g) ? 1.0f : 0.0f;
-    const ViewData outer = view(40, 30, kTan), focus = view(192, 144, window);
+    const ViewData outer = view(40, 30, kTan), focus = view(192 * density, 144 * density, window);
     EyeSource e = MakeEye(w, h, kTan, image, outer);
     e.focus = focus.src;
     e.hasFocus = true;
+    const uint64_t reduced = GetStats().focusReduced;
     const std::vector<Pixel> out = DrawEye(0, e, 0.5f);
+    Check((GetStats().focusReduced > reduced) == (density > 1), "focus read at the eye's density where it is denser");
     int left = 0, missing = 0;
     for (uint32_t y = 60; y < 180; ++y)
         for (uint32_t x = 80; x < 240; ++x) {
@@ -648,7 +650,8 @@ int RunFramegenWarp() {
     AgainstCpu();
     Box();
     Outlines();
-    Pole();
+    Pole(1);
+    Pole(2);
     Window();
     Shadow();
     Flow();

@@ -459,9 +459,9 @@ void LogStats(const char* why, bool always = false) {
     if (s.moved)
         Log("Frame generation picture: moved along the vectors by %.3f of their span on average, the eyes by %.2f / %.2f mm "
             "(average / longest); eyes with focus's own "
-            "vectors %llu, with optical flow %llu, checked against the frame before %llu, failed %llu of %llu; textures "
+            "vectors %llu (%llu read at the eye's density), with optical flow %llu, checked against the frame before %llu, failed %llu of %llu; textures "
             "%.1f MB",
-            s.fractions / (double)s.moved, 1000 * s.drifts / (double)s.moved, 1000 * s.driftMax, (U)(w.withFocus - b.withFocus), (U)(w.withFlow - b.withFlow),
+            s.fractions / (double)s.moved, 1000 * s.drifts / (double)s.moved, 1000 * s.driftMax, (U)(w.withFocus - b.withFocus), (U)(w.focusReduced - b.focusReduced), (U)(w.withFlow - b.withFlow),
             (U)(w.checked - b.checked), (U)(w.failed - b.failed), (U)(w.drawn + w.failed - b.drawn - b.failed),
             (double)w.bytes / 1048576.0);
     if (Cfg().framegenMode == FramegenMode::Auto && t.twoXSeconds + t.fullSeconds > 0)

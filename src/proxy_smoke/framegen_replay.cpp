@@ -4,7 +4,8 @@
 //   pose): the mean difference and the share of pixels far off, with the frame repeated as it is for comparison. A
 //   generated frame goes half that way, so these are upper bounds; they tell one version of the warp from another.
 // - BMP files: the frame, the frame generated after it, the one moved on by the whole span, the next one, the difference.
-// --framegen-bench: the warp's GPU time at the size of a game's eyes, on made-up input (no file needed).
+// --framegen-bench [focus multiplier] [out folder]: the warp's GPU time at the size of a game's eyes, on made-up input (no
+// file needed); with a folder the focus window of the frame and of the generated one.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -592,16 +593,27 @@ int RunFramegenReplay(const char* file, const char* outFolder) {
     return 0;
 }
 
-int RunFramegenBench() {
+int RunFramegenBench(float focusMultiplier, const char* outFolder) {
     if (!Device()) return 1;
-    // The Dream Air's eye with DLSS upscaling outer; a road, a wall and cars in front of it.
+    // The Dream Air's eye with DLSS upscaling outer; a road, a wall and cars in front of it. The focus view at
+    // focusMultiplier times the eye's density in its window.
     const uint32_t w = 6036, h = 5060;
     const float tan[4] = {-1.3448f, 1.1249f, 1.0307f, -1.0307f}, window[4] = {-0.43f, 0.31f, 0.30f, -0.32f};
+    const uint32_t fw = (uint32_t)std::lround(1811 * focusMultiplier), fh = (uint32_t)std::lround(1518 * focusMultiplier);
     auto half = [](float f) -> uint32_t {
         if (std::fabs(f) < 1e-4f) return 0;
         int e = 0;
         const float m = std::frexp(std::fabs(f), &e);
         return (f < 0 ? 0x8000u : 0u) | (uint32_t)(e + 14) << 10 | (uint32_t)((m * 2 - 1) * 1024);
+    };
+    // What stands at tangents (tx, ty): its distance (m) and sideways motion; car k, else -1.
+    auto scene = [](float tx, float ty, float& z, float& sideways) {
+        z = ty < -0.02f ? std::min(1.2f / -ty, 400.0f) : 400.0f, sideways = 0;  // the road, the backdrop
+        int car = -1;
+        for (int k = -3; k <= 3; ++k)
+            if (std::fabs(tx - 0.3f * k) < 0.09f && std::fabs(ty + 0.03f) < 0.05f) z = 12, sideways = 0.03f * (k % 2 ? 1 : -1), car = k + 3;
+        if (ty < -0.5f || std::fabs(tx) > 1.0f) z = 0.7f, car = -1;  // the cockpit
+        return car;
     };
     auto view = [&](uint32_t vw, uint32_t vh, const float(&t)[4]) {
         fgcapture::ViewHeader v;
@@ -614,11 +626,9 @@ int RunFramegenBench() {
         for (uint32_t y = 0; y < vh; ++y)
             for (uint32_t x = 0; x < vw; ++x) {
                 const float tx = t[0] + (x + 0.5f) / vw * (t[1] - t[0]), ty = t[2] - (y + 0.5f) / vh * (t[2] - t[3]);
-                float z = ty < -0.02f ? std::min(1.2f / -ty, 400.0f) : 400.0f, sideways = 0;  // the road, the backdrop
-                for (int k = -3; k <= 3; ++k)
-                    if (std::fabs(tx - 0.3f * k) < 0.09f && std::fabs(ty + 0.03f) < 0.05f) z = 12, sideways = 0.03f * (k % 2 ? 1 : -1);
-                if (ty < -0.5f || std::fabs(tx) > 1.0f) z = 0.7f;  // the cockpit
-                const float ahead = z == 0.7f ? 0 : 1.2f / z;      // 1.2 m a frame
+                float z, sideways;
+                scene(tx, ty, z, sideways);
+                const float ahead = z == 0.7f ? 0 : 1.2f / z;  // 1.2 m a frame
                 const float px = (tx * ahead + sideways) / (t[1] - t[0]) * vw, py = -ty * ahead / (t[2] - t[3]) * vh;
                 motion.push_back(half(-px) | half(-py) << 16);
                 const float d = 0.015f / z;
@@ -628,16 +638,38 @@ int RunFramegenBench() {
             }
         return ViewOf(v, motion, depth);
     };
+    // The picture: each surface with detail of a few pixels, some noise over all.
     fgwarp::EyeSource s;
-    Image noise((size_t)w * h);
+    Image picture((size_t)w * h);
     uint32_t seed = 1;
-    for (uint32_t& p : noise) p = (seed = seed * 1664525u + 1013904223u) | 0xFF000000u;
-    s.colour = Texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS, noise.data());
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            const float tx = tan[0] + (x + 0.5f) / w * (tan[1] - tan[0]), ty = tan[2] - (y + 0.5f) / h * (tan[2] - tan[3]);
+            float z, sideways;
+            const int car = scene(tx, ty, z, sideways);
+            float r, g, b;
+            if (z == 0.7f) {
+                r = g = b = std::sin(x * 0.9f) * std::sin(y * 0.7f) > 0 ? 70.0f : 40.0f;
+            } else if (car >= 0) {
+                const float stripe = std::sin((ty + 0.03f) * 1200) > 0 ? 1.0f : 0.6f;
+                r = (120 + 20 * car) * stripe, g = 30 * stripe, b = (40 + 25 * car) * stripe;
+            } else if (z < 400) {
+                const float lane = std::fabs(std::fmod(std::fabs(tx * z) + 0.1f, 3.5f) - 0.1f) < 0.12f ? 1.0f : 0.0f;
+                const float dash = std::fmod(z, 6.0f) < 3 ? 1.0f : 0.0f;
+                r = g = b = 90 + 140 * lane * dash;
+            } else {
+                r = 70, g = std::sin(tx * 300) * std::sin(ty * 260) > 0 ? 170.0f : 110.0f, b = 200;
+            }
+            const float n = (float)((seed = seed * 1664525u + 1013904223u) >> 24) / 255.0f * 16 - 8;
+            auto c = [&](float v) { return (uint32_t)std::clamp(v + n, 0.0f, 255.0f); };
+            picture[(size_t)y * w + x] = 0xFF000000u | c(r) | c(g) << 8 | c(b) << 16;
+        }
+    s.colour = Texture(w, h, DXGI_FORMAT_R8G8B8A8_TYPELESS, picture.data());
     s.w = w;
     s.h = h;
     memcpy(s.tan, tan, sizeof(s.tan));
     s.outer = view(797, 668, tan);
-    s.focus = view(1811, 1518, window);
+    s.focus = view(fw, fh, window);
     s.hasFocus = true;
     s.feather = 0.2f;
     s.time = 1;
@@ -645,8 +677,29 @@ int RunFramegenBench() {
     fgwarp::Draw(g_ctx.Get(), 0, s, target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0.5f);  // the luma before
     s.time = 2;
     s.beforeTime = 1;
-    printf("Frame generation's warp at %u x %u per eye, outer 797 x 668, focus 1811 x 1518: %.3f ms an eye, %.1f MB\n", w, h,
-           Time(s, target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 200), fgwarp::GetStats().bytes / 1048576.0);
+    printf("Frame generation's warp at %u x %u per eye, outer 797 x 668, focus %u x %u (%.2f): %.3f ms an eye, %.1f MB\n", w, h,
+           fw, fh, focusMultiplier, Time(s, target.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 200), fgwarp::GetStats().bytes / 1048576.0);
+    if (outFolder) {  // the focus window of the generated frame
+        const uint32_t x0 = (uint32_t)((window[0] - tan[0]) / (tan[1] - tan[0]) * w), x1 = (uint32_t)((window[1] - tan[0]) / (tan[1] - tan[0]) * w);
+        const uint32_t y0 = (uint32_t)((tan[2] - window[2]) / (tan[2] - tan[3]) * h), y1 = (uint32_t)((tan[2] - window[3]) / (tan[2] - tan[3]) * h);
+        Frame f;
+        f.h.x = x0, f.h.y = y0, f.h.cw = x1 - x0, f.h.ch = y1 - y0, f.h.w = w, f.h.h = h;
+        f.h.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        Replay r;
+        r.target = target;
+        const Image out = r.Draw(f, s, 0.5f);
+        if (out.empty()) return 1;
+        Image in(out.size());
+        for (uint32_t y = 0; y < f.h.ch; ++y)
+            memcpy(&in[(size_t)y * f.h.cw], &picture[(size_t)(y0 + y) * w + x0], f.h.cw * 4);
+        const std::filesystem::path folder = outFolder;
+        std::filesystem::create_directories(folder);
+        Save(folder / "frame.bmp", in, f.h.cw, f.h.ch);
+        Save(folder / "generated.bmp", out, f.h.cw, f.h.ch);
+        std::ofstream raw(folder / "generated.raw", std::ios::binary);
+        raw.write((const char*)out.data(), out.size() * 4);
+        printf("  the focus window, %u x %u at (%u, %u): %s\n", f.h.cw, f.h.ch, x0, y0, folder.string().c_str());
+    }
     s = {};
     Done();
     return 0;

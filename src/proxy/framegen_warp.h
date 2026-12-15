@@ -3,6 +3,8 @@
 //   push maps    one per view (outer, focus), at its vectors' size: how far each texel moves on in the eye's pixels. The
 //                vectors hold the head's own motion and, in focus, the move of its window: both are taken out first,
 //                since the runtime turns the generated frame with the head (it goes out with frame N's pose).
+//                A view denser than the eye (the focus view above 100%) is read at the eye's density first: a finer
+//                grid adds nothing to the generated frame and its passes cost by its texels.
 //   landing maps per view: for each texel the nearest content that stands there in the generated frame. The search below
 //                starts from the pixel's own push, so it would never find a car that drives over the background, and
 //                would leave the car's old outline where it uncovered the background.
@@ -200,6 +202,7 @@ bool Draw(ID3D11DeviceContext* c, int eye, const EyeSource& s, ID3D11Texture2D* 
 struct Stats {
     uint64_t drawn = 0, withFocus = 0, checked = 0, failed = 0;  // eyes; checked: with the frame before's tone
     uint64_t withFlow = 0;
+    uint64_t focusReduced = 0;                                   // eyes whose focus view was read at the eye's density
     uint64_t bytes = 0;                                          // this module's textures now
 };
 Stats GetStats();

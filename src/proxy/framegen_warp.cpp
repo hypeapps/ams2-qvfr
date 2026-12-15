@@ -16,6 +16,7 @@
 #include "framegen_warp_land_cs.h"    // kFramegenWarpLandCS
 #include "framegen_warp_ps.h"         // kFramegenWarpPS
 #include "framegen_warp_push_ps.h"    // kFramegenWarpPushPS
+#include "framegen_warp_reduce_ps.h"  // kFramegenWarpReducePS
 #include "framegen_warp_tone_ps.h"    // kFramegenWarpTonePS
 #include "framegen_warp_turned_ps.h"  // kFramegenWarpTurnedPS
 #include "framegen_warp_vs.h"         // kFramegenWarpVS
@@ -62,7 +63,7 @@ struct Pipeline {
     bool failed = false;
     ComPtr<ID3DDeviceContextState> state;
     ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> push, warp, tone, turned, want, choose;
+    ComPtr<ID3D11PixelShader> push, warp, tone, turned, want, choose, reduce;
     ComPtr<ID3D11ComputeShader> land, flow;
     ComPtr<ID3D11Buffer> warpCb, pushCb;
     ComPtr<ID3D11SamplerState> sampler, point;
@@ -78,6 +79,7 @@ struct Pipeline {
     Map wantMap[2];
     Map landMap[2];
     Map flowMap;
+    Map reducedMotion, reducedDepth;  // the focus view at the eye's density
     CachedView views[kCachedViews];
     uint64_t clock = 0;
 };
@@ -234,6 +236,38 @@ bool ValidTan(const float (&t)[4]) { return t[1] > t[0] && t[2] > t[3]; }
 bool Usable(const ViewSource& v) { return v.motion && v.depth && v.w && v.h && ValidTan(v.tan) && ValidTan(v.prevTan); }
 
 UINT HalfOf(uint32_t v) { return (v + 1) / 2; }
+
+// The eye's pixels across the view: what its maps need at most. False: the view is not denser (by 10%). Within 2 of the
+// size made before that one stays, so a window that moves does not make the maps again.
+bool ReducedSize(const EyeSource& s, const ViewSource& v, UINT& w, UINT& h) {
+    const double px = (double)s.w * (v.tan[1] - v.tan[0]) / (s.tan[1] - s.tan[0]);
+    const double py = (double)s.h * (v.tan[2] - v.tan[3]) / (s.tan[2] - s.tan[3]);
+    if (v.w <= px * 1.1 && v.h <= py * 1.1) return false;
+    w = (UINT)std::clamp(std::ceil(px), 1.0, (double)v.w);
+    h = (UINT)std::clamp(std::ceil(py), 1.0, (double)v.h);
+    const Map& m = g_p.reducedMotion;
+    if (m.tex && std::abs((int)m.w - (int)w) <= 2 && std::abs((int)m.h - (int)h) <= 2) w = m.w, h = m.h;
+    return true;
+}
+// The focus view as read at the reduced maps' size: their textures, its jitter in their texels.
+void UseReduced(ViewSource& v) {
+    const Map &motion = g_p.reducedMotion, &depth = g_p.reducedDepth;
+    v.jitter[0] *= (float)motion.w / (float)v.w;
+    v.jitter[1] *= (float)motion.h / (float)v.h;
+    v.motion = motion.srv;
+    v.depth = depth.srv;
+    v.w = motion.w;
+    v.h = motion.h;
+}
+// Fills the reduced maps from the full view `v`.
+void Reduce(ID3D11DeviceContext* c, const ViewSource& v) {
+    const Map &motion = g_p.reducedMotion, &depth = g_p.reducedDepth;
+    PushCb k{};
+    k.viewSize[0] = (float)motion.w;
+    k.viewSize[1] = (float)motion.h;
+    c->UpdateSubresource(g_p.pushCb.Get(), 0, nullptr, &k, 0, 0);
+    Pass(c, {motion.rtv.Get(), depth.rtv.Get()}, motion.w, motion.h, g_p.reduce.Get(), 1, {v.motion.Get(), v.depth.Get()});
+}
 // The eye's tone maps of frame N and of the one before: their index, -1 without.
 void FindTones(int eye, const EyeSource& s, int& now, int& before) {
     now = before = -1;
@@ -246,7 +280,8 @@ void FindTones(int eye, const EyeSource& s, int& now, int& before) {
 }
 
 // `flow`: the optical flow's vectors are in, so the colour check has nothing to add.
-void SetWarp(ID3D11DeviceContext* c, const EyeSource& s, bool focus, bool before, bool flow, float fraction, const Head& head) {
+void SetWarp(ID3D11DeviceContext* c, const EyeSource& s, const ViewSource* focus, bool before, bool flow, float fraction,
+             const Head& head) {
     const Thresholds t = ThresholdsOf(kSuppression);
     WarpCb k{};
     memcpy(k.outTan, s.tan, sizeof(k.outTan));
@@ -258,13 +293,13 @@ void SetWarp(ID3D11DeviceContext* c, const EyeSource& s, bool focus, bool before
     k.jit[0] = s.outer.jitter[0];
     k.jit[1] = s.outer.jitter[1];
     if (focus) {
-        memcpy(k.focusTan, s.focus.tan, sizeof(k.focusTan));
+        memcpy(k.focusTan, focus->tan, sizeof(k.focusTan));
         k.focus[0] = 1;
         k.focus[1] = s.feather;
-        k.focus[2] = (float)s.focus.w;
-        k.focus[3] = (float)s.focus.h;
-        k.jit[2] = s.focus.jitter[0];
-        k.jit[3] = s.focus.jitter[1];
+        k.focus[2] = (float)focus->w;
+        k.focus[3] = (float)focus->h;
+        k.jit[2] = focus->jitter[0];
+        k.jit[3] = focus->jitter[1];
     }
     k.thr[0] = t.residualPx;
     k.thr[1] = t.motionPx;
@@ -351,6 +386,7 @@ bool Ready(ID3D11DeviceContext* c) {
     if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kFramegenWarpTurnedPS, sizeof(kFramegenWarpTurnedPS), nullptr, &g_p.turned);
     if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kFramegenWarpWantPS, sizeof(kFramegenWarpWantPS), nullptr, &g_p.want);
     if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kFramegenWarpChoosePS, sizeof(kFramegenWarpChoosePS), nullptr, &g_p.choose);
+    if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kFramegenWarpReducePS, sizeof(kFramegenWarpReducePS), nullptr, &g_p.reduce);
     if (SUCCEEDED(hr)) hr = dev->CreateComputeShader(kFramegenWarpFlowCS, sizeof(kFramegenWarpFlowCS), nullptr, &g_p.flow);
     if (SUCCEEDED(hr)) hr = dev->CreateComputeShader(kFramegenWarpLandCS, sizeof(kFramegenWarpLandCS), nullptr, &g_p.land);
     if (SUCCEEDED(hr)) hr = dev->CreateSamplerState(&sd, &g_p.sampler);
@@ -386,7 +422,7 @@ bool Prepare(ID3D11DeviceContext* c, int eye, const EyeSource& s, DXGI_FORMAT fo
         if (m->tex && (m->w != w || m->h != h)) fgflow::Release();
     const OwnState own(c);
     if (!own) return false;
-    SetWarp(c, s, false, before >= 0, false, kFraction, HeadOf(s.pose, s.before));
+    SetWarp(c, s, nullptr, before >= 0, false, kFraction, HeadOf(s.pose, s.before));
     if (now < 0) {
         now = before == 0 ? 1 : 0;
         Map& m = g_p.toneMap[eye][now];
@@ -420,8 +456,14 @@ bool Draw(ID3D11DeviceContext* c, int eye, const EyeSource& s, ID3D11Texture2D* 
     FindTones(eye, s, now, before);
     bool flow = g_useFlow && now >= 0 && before >= 0 && g_p.flowTime[eye] == s.time;
 
-    const ViewSource* views[2] = {&s.outer, &s.focus};
+    ViewSource focus = s.focus;
+    const ViewSource* views[2] = {&s.outer, &focus};
     const int count = s.hasFocus && Usable(s.focus) ? 2 : 1;
+    UINT rw = 0, rh = 0;
+    const bool reduced = count == 2 && ReducedSize(s, s.focus, rw, rh) &&
+                         MakeMap(g_p.reducedMotion, rw, rh, DXGI_FORMAT_R16G16_FLOAT, 4) &&
+                         MakeMap(g_p.reducedDepth, rw, rh, DXGI_FORMAT_R32_FLOAT, 4);
+    if (reduced) UseReduced(focus);
     bool made = true;
     for (int v = 0; v < count && made; ++v)
         made = MakeMap(g_p.pushMap[v], views[v]->w, views[v]->h, DXGI_FORMAT_R16G16_FLOAT, 4) &&
@@ -437,7 +479,8 @@ bool Draw(ID3D11DeviceContext* c, int eye, const EyeSource& s, ID3D11Texture2D* 
     const OwnState own(c);
     if (!own) return Fail("no Direct3D 11.1 context");
     const Head head = HeadOf(s.pose, s.before);
-    SetWarp(c, s, count == 2, before >= 0, flow, fraction, head);
+    if (reduced) Reduce(c, s.focus);
+    SetWarp(c, s, count == 2 ? &focus : nullptr, before >= 0, flow, fraction, head);
     if (flow)
         Compute(c, g_p.flow.Get(), vectors.w, vectors.h, 1, g_p.flowMap.uav.Get(), 10, {vectors.srv.Get()});
     ID3D11ShaderResourceView* depth[2] = {};
@@ -470,6 +513,7 @@ bool Draw(ID3D11DeviceContext* c, int eye, const EyeSource& s, ID3D11Texture2D* 
     g_st.withFocus += count == 2;
     g_st.checked += before >= 0;
     g_st.withFlow += flow;
+    g_st.focusReduced += reduced;
     return true;
 }
 
