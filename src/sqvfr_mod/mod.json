@@ -1,8 +1,8 @@
 {
   "id": "ams2-qvfr",
-  "name": "AMS2 QVFR",
+  "name": "AMS2 QVFR by HypeApps",
   "description": "Quad views foveated rendering for Automobilista 2, drawn by the game's own engine.",
-  "author": "hypeapps",
+  "author": "HypeApps",
   "dll": "sim-qvfr-ams2-qvfr.dll",
   "source": "https://github.com/hypeapps/ams2-qvfr",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -11,7 +11,7 @@
   "games": [
     {
       "id": "ams2",
-      "name": "Automobilista 2",
+      "name": "Automobilista 2 by HypeApps",
       "short": "AMS2",
       "exe": "AMS2AVX.exe",
       "launchExe": "AMS2.exe",
