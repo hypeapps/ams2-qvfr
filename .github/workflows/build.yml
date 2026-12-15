@@ -55,6 +55,9 @@ jobs:
             & build/bin/Release/qvfr_proxy_smoke.exe $t
             if ($LASTEXITCODE -ne 0) { throw "qvfr_proxy_smoke $($t): exit $LASTEXITCODE" }
           }
+          # The Sim-QVFR mod's entry with a stand-in host, alone and beside the proxy and OpenComposite.
+          & build/bin/Release/qvfr_sqvfr_mod_test.exe
+          if ($LASTEXITCODE -ne 0) { throw "qvfr_sqvfr_mod_test: exit $LASTEXITCODE" }
 
       - name: Package
         id: package

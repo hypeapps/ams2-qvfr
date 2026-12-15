@@ -1,0 +1,30 @@
+# The Sim-QVFR mod: sim-qvfr-ams2-qvfr.dll with its mod.json in build/mods/<Config>/ams2-qvfr/ (the folder Sim-QVFR's
+# developer mode points at: its developer_folder is build/mods/<Config>). The zip a player adds:
+#   cmake --build --preset release --target sqvfr_mod_zip_ams2_qvfr  ->  build/sqvfr-mod-ams2-qvfr-<version>.zip
+include(${PROJECT_SOURCE_DIR}/third_party/sqvfr-sdk-2.0.4/cmake/SqvfrMod.cmake)
+
+# mod.json in the source has no version: the mod's version is the project's.
+set(QVFR_MOD_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/mod.json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${QVFR_MOD_MANIFEST})
+file(READ ${QVFR_MOD_MANIFEST} qvfr_mod_manifest)
+string(JSON qvfr_mod_manifest SET "${qvfr_mod_manifest}" version "\"${QVFR_VERSION_FULL}\"")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mod.json.new "${qvfr_mod_manifest}\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/mod.json.new ${CMAKE_CURRENT_BINARY_DIR}/mod.json COPYONLY)
+
+sqvfr_add_mod(ams2_qvfr
+  SOURCES mod_entry.cpp checks.cpp
+  MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/mod.json)
+target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
+                           QVFR_SQVFR_SDK_VERSION="${SQVFR_SDK_VERSION}")
+target_link_libraries(sqvfr_mod_ams2_qvfr PRIVATE bcrypt)
+
+# Test without the game: loads the mod DLL and calls sqvfr_mod_entry with a stand-in host, alone, beside the
+# standalone proxy and beside OpenComposite.
+add_executable(qvfr_sqvfr_mod_test test/main.cpp)
+target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE})
+target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
+                           QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"
+                           QVFR_TEST_PROXY_DLL="$<TARGET_FILE:qvfr_proxy>"
+                           QVFR_TEST_OPENCOMPOSITE_DLL="${PROJECT_SOURCE_DIR}/third_party/opencomposite-1.0.1539/bin/win64/openvr_api.dll")
+target_compile_options(qvfr_sqvfr_mod_test PRIVATE /W4)
+add_dependencies(qvfr_sqvfr_mod_test sqvfr_mod_ams2_qvfr qvfr_proxy)
