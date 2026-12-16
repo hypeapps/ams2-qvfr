@@ -27,6 +27,7 @@
 #include "gpu.h"
 #include "modern_vr.h"
 #include "panel_input.h"
+#include "perf_wine.h"
 #include "xr_layer.h"
 
 namespace qvfr::perf {
@@ -45,6 +46,7 @@ uint64_t g_count = 0;
 Snapshot g_second;
 LUID g_luid{};
 bool g_luidOk = false;
+unsigned g_vendorId = 0, g_deviceId = 0;  // the adapter's PCI IDs (its GPU among Linux's under Wine)
 double g_vramTotalGb = -1;
 
 // Render thread only.
@@ -137,6 +139,8 @@ void NoteAdapter() {
     std::lock_guard lock(g_m);
     g_luid = desc.AdapterLuid;
     g_luidOk = ok;
+    g_vendorId = desc.VendorId;
+    g_deviceId = desc.DeviceId;
     g_vramTotalGb = ok && desc.DedicatedVideoMemory ? desc.DedicatedVideoMemory / kGb : -1;
 }
 
@@ -214,11 +218,13 @@ public:
     }
 };
 
-// The GPU (NVAPI), the counters and the memory, once a second.
+// The GPU (NVAPI), the counters and the memory, once a second; under Wine, Linux's files for what those left unknown.
 class System {
     bool nvTried_ = false;
     NvPhysicalGpuHandle gpu_ = nullptr;
     Counters counters_;
+    wine::Cpu wineCpu_;
+    wine::Gpu wineGpu_;
 
     // The physical GPU of the game's adapter (by LUID), or the only one.
     void FindGpu(const LUID& want) {
@@ -276,15 +282,22 @@ public:
     void Read(Snapshot& v) {
         LUID luid{};
         bool haveLuid = false;
+        unsigned vendor = 0, device = 0;
         {
             std::lock_guard lock(g_m);
             luid = g_luid;
             haveLuid = g_luidOk;
+            vendor = g_vendorId;
+            device = g_deviceId;
             v.vramTotalGb = g_vramTotalGb;
         }
         if (!nvTried_ && haveLuid) FindGpu(luid);
         ReadGpu(v);
         counters_.Read(v, luid, haveLuid);
+        if (wine::Running()) {
+            if (v.cpuLoad < 0 && v.cores.empty()) wineCpu_.Read(v);
+            if (haveLuid) wineGpu_.Read(v, vendor, device);
+        }
         MEMORYSTATUSEX m{sizeof(m)};
         if (GlobalMemoryStatusEx(&m)) {
             v.ramTotalGb = m.ullTotalPhys / kGb;

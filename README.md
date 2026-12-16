@@ -178,7 +178,7 @@ choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** ta
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against
 the headset's refresh rate in green, yellow or red. With frame generation it shows the game's rate and the one you get. The full overlay adds the average and the dropped frames since the
 overlay opened, the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
-GPU's temperature and clock (NVIDIA), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
+GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
 ## Requirements

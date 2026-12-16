@@ -32,6 +32,8 @@
 //                                     mismatch in a row, the stats lines, the game's compute state restored)
 //   --focus-geometry                  without SteamVR: focus window placement for a gaze point (Dream Air frusta)
 //   --focus-cull                      without SteamVR: focus culling's frustum block math on a synthetic engine block
+//   --perf-wine                       without SteamVR: the performance overlay's Linux sources under Wine (/proc/stat,
+//                                     amdgpu's files); outside Wine it passes without testing
 //   --clones                          without SteamVR and without the proxy DLL: the proxy's clones module on fake engine
 //                                     objects (learning, clones in the sets' sizes, swap of fields, sizes and bound
 //                                     views, viewports, restore, leaks, destroy; focus or outer smaller)
@@ -167,6 +169,8 @@ int RunPerfOverlay();  // perf_overlay_smoke.cpp
 #include "xr_smoke.h"
 
 namespace fs = std::filesystem;
+
+int RunPerfWine();  // perf_wine_smoke.cpp
 
 namespace {
 
@@ -2982,6 +2986,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--image-check")) imageCheckTest = true;
         else if (!strcmp(argv[i], "--focus-geometry")) return RunGeometry();
         else if (!strcmp(argv[i], "--focus-cull")) return RunFocusCull();
+        else if (!strcmp(argv[i], "--perf-wine")) return RunPerfWine();
         else if (!strcmp(argv[i], "--fwd-rec")) {
             char text[512];
             const bool ok = qvfr::fwdrec::SelfTest(text, sizeof(text));
