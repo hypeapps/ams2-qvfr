@@ -3860,6 +3860,8 @@ bool TakeViews(Views4& v, const char** why) {
     return ok;
 }
 
+bool Faulted() { return g_on && g_fault.load(std::memory_order_relaxed); }
+
 void LogStats(bool totals) {
     if (!g_installed) return;
     Safe("LogStats", [&] {

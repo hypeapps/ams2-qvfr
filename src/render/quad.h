@@ -127,6 +127,8 @@ struct Views4 {
 // counted as handed over in the stats, with the composition's watchdog. False: none (`why`, a static string): no eye
 // groups ran (a menu), quad views off or stopped.
 bool TakeViews(Views4& v, const char** why = nullptr);
+// Quad views stopped for the process after a fault in this module (the game renders outer alone from then on).
+bool Faulted();
 void LogStats(bool totals);
 // The eye groups' CPU per full frame (ms; 0 = none) of the latest stats interval (a benchmark's window after its end).
 void LastWindowCpu(double groupMs[4]);

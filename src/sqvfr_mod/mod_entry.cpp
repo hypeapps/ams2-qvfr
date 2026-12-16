@@ -1,16 +1,30 @@
 // The Sim-QVFR mod's entry: the Sim-QVFR core loads sim-qvfr-ams2-qvfr.dll in AMS2AVX.exe when the game reaches OpenXR
-// (through OpenComposite) and calls sqvfr_mod_entry. No quad views yet: has_qvfr answers 0, so the game renders as
-// without Sim-QVFR, and instance_created writes one line into the core's session log.
+// (through OpenComposite) and calls sqvfr_mod_entry. Quad views with a fixed focus: the render library patches the
+// engine and renders the focus views at the core's sizes; at each xrEndFrame the mod hands the core an atlas of the
+// four views with the frame's tangents, and the core composes them.
 //
 // The standalone release's proxy (x64\openvr_api.dll) and this mod must not run together: with the proxy loaded, the
-// mod stays off and says so.
+// mod refuses QVFR and the headset says why.
 #include <windows.h>
 
+#include <d3d11.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 
+#include "atlas.h"
 #include "checks.h"
+#include "common.h"
+#include "gpu.h"
+#include "hooks.h"
 #include "mod.hpp"
+#include "quad.h"
+#include "render.h"
+#include "views.h"
 
 #ifndef QVFR_MOD_VERSION
 #error QVFR_MOD_VERSION (the project's version) comes from CMake
@@ -23,12 +37,49 @@ namespace {
 
 constexpr char kGameId[] = "ams2";
 
+// The folder of this DLL (the developer folder's dev.ini sits beside it).
+std::wstring ModDir() {
+    HMODULE m = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&ModDir), &m);
+    wchar_t buf[MAX_PATH] = {};
+    const DWORD n = GetModuleFileNameW(m, buf, MAX_PATH);
+    std::wstring p(buf, n < MAX_PATH ? n : 0);
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring() : p.substr(0, slash);
+}
+
+// Developer switches before the mod has settings: dev.ini beside the DLL, only in a developer folder (not in the zip).
+struct DevIni {
+    bool present = false;
+    std::string resolveFail;  // [dev] resolve_fail: as qvfr.ini's [debug] resolve_fail
+};
+DevIni ReadDevIni() {
+    DevIni d;
+    const std::wstring path = ModDir() + L"\\dev.ini";
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return d;
+    d.present = true;
+    wchar_t v[512] = {};
+    GetPrivateProfileStringW(L"dev", L"resolve_fail", L"", v, 512, path.c_str());
+    d.resolveFail = qvfr::Narrow(v);
+    return d;
+}
+
 class Ams2Qvfr final : public sqvfr::Mod {
 public:
     // Checked once, at the entry: the proxy, when present, loaded OpenComposite and so came before OpenXR.
     explicit Ams2Qvfr(const SqvfrHost* host) : host_(host), proxy_(sqvfr_mod::FindStandaloneProxy()) {}
 
-    int32_t has_qvfr() override { return 0; }
+    // Asked with the proxy loaded too: qvfr_start then refuses, so the headset says why.
+    int32_t has_qvfr() override { return 1; }
+    int32_t qvfr_composable() override { return 0; }
+    int32_t qvfr_compose_d3d11() override { return 1; }
+    int32_t qvfr_eye_columns() override { return 0; }
+    int32_t qvfr_separate_views() override { return 1; }
+    int32_t qvfr_focus_own_targets() override { return 1; }
+    int32_t qvfr_live_resolution() override { return 0; }
+    int32_t qvfr_focus_dlss() override { return 0; }
+    int32_t defer_swapchain_destroy() override { return 0; }
 
     void instance_created(const wchar_t*, const wchar_t* mode) override {
         std::wstring exe(32768, L'\0');
@@ -44,15 +95,363 @@ public:
             line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
                     "), so this mod does nothing in this launch. Put OpenComposite in x64\\openvr_api.dll to use it";
         } else {
-            line += "; standing by: no quad views in this version";
+            line += "; quad views with a fixed focus";
         }
         line += " (core QVFR mode " + (mode && *mode ? sqvfr_mod::Utf8(mode) : std::string("unknown")) + ")";
-        host_->log(SQVFR_LOG_INFO, line.c_str());
+        Info(line.c_str());
+    }
+
+    bool qvfr_start(const SqvfrQvfrStart& start) override {
+        if (!proxy_.empty()) {
+            const std::string why = "the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
+                                    "): remove it from x64";
+            sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why.c_str());
+            return false;
+        }
+        const SqvfrLayout& L = *start.layout;
+        const double fx = start.focusFraction;
+        const double fy = start.focusFractionY > 0 ? start.focusFractionY : fx;
+        if (!(fx > 0 && fx <= 1 && fy > 0 && fy <= 1) || !(L.outer > 0) || !(L.focus > 0) || !(L.focusHeight > 0)) {
+            char why[160];
+            std::snprintf(why, sizeof why, "the launch's focus box %.3f x %.3f or layout (outer %.3f, focus %.3f x %.3f) "
+                          "is unusable", fx, fy, L.outer, L.focus, L.focusHeight);
+            sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why);
+            return false;
+        }
+        layout_ = L;
+        scale_ = sqvfr_mod::OfferScale(L.outer, L.focus, L.focusHeight);
+        const DevIni dev = ReadDevIni();
+        // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
+        if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
+        qvfr::Log("ams2-qvfr " QVFR_MOD_VERSION " Sim-QVFR mod (SDK " QVFR_SQVFR_SDK_VERSION "), render library log");
+        qvfr::Config& c = qvfr::WritableCfg();
+        c.quadMode = qvfr::QuadMode::Quad;
+        c.quadCompose = false;  // the core composes
+        c.followGaze = false;
+        c.peripheralMultiplier = static_cast<float>(L.outer);
+        c.focusMultiplier = static_cast<float>(L.focus / fx);
+        c.fixedSectionX = c.focusSectionX = static_cast<float>(fx);
+        c.fixedSectionY = c.focusSectionY = static_cast<float>(fy);
+        c.gazeKey = 0;
+        c.testKey = 0;
+        c.dlaa = false;
+        c.framegenMode = qvfr::FramegenMode::Off;
+        c.nrMode = 0;
+        c.warningBox = false;  // no message boxes in the headset's game
+        c.resolveFail = dev.resolveFail;
+        qvfr::Log("Sim-QVFR: layout outer %.4f, focus %.4f x %.4f, focus box %.4f x %.4f, crop %.3f x %.3f; core focus "
+                  "culling %d (scale %.2f); offer scale %.4f%s%s",
+                  L.outer, L.focus, L.focusHeight, fx, fy, L.cropWidth, L.cropHeight, start.focusCull,
+                  start.focusCullScale, scale_, dev.present ? "; dev.ini resolve_fail=" : "",
+                  dev.present ? dev.resolveFail.c_str() : "");
+        const qvfr::quad::InstallResult res = qvfr::render::Install(qvfr::quad::Composer{});
+        if (!res.on) {
+            qvfr::render::Shutdown();
+            const std::string why = "quad views can't run on this game build: " + res.why;
+            qvfr::Log("Sim-QVFR: QVFR off: %s", why.c_str());
+            sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_BUILD, why.c_str());
+            return false;
+        }
+        started_ = true;
+        char line[320];
+        std::snprintf(line, sizeof line, "ams2-qvfr: QVFR on: engine patched; layout outer %.3f, focus %.3f x %.3f, focus "
+                      "box %.3f x %.3f, offer scale %.3f; render library log in %s",
+                      L.outer, L.focus, L.focusHeight, fx, fy, scale_, qvfr::Narrow(qvfr::LogDir().wstring()).c_str());
+        Info(line);
+        return true;
+    }
+
+    double qvfr_offer_scale(const SqvfrLayout& l) override {
+        return sqvfr_mod::OfferScale(l.outer, l.focus, l.focusHeight);
+    }
+
+    void views_offered(uint32_t width, uint32_t height) override {
+        if (!started_) return;
+        sizes_ = sqvfr_mod::SizesFromOffer(width, height, layout_.outer, layout_.focus, layout_.focusHeight, scale_);
+        char line[320];
+        std::snprintf(line, sizeof line, "ams2-qvfr: the core offers the game %u x %u: native eye %u x %u, outer %u x %u, "
+                      "focus %u x %u%s%s%s",
+                      width, height, sizes_.nativeW, sizes_.nativeH, sizes_.outerW, sizes_.outerH, sizes_.focusW,
+                      sizes_.focusH, *sizes_.grown ? " (" : "", sizes_.grown,
+                      !sizes_.ok ? " (unusable: no quad views)" : *sizes_.grown ? " at the game's size: one set in clones)" : "");
+        Info(line);
+        qvfr::Log("Sim-QVFR: %s", line + 11);
+    }
+
+    void session_created(bool) override {
+        ++session_;
+        if (started_) qvfr::Log("Sim-QVFR: session %d created (thread %lu)", session_, GetCurrentThreadId());
+    }
+
+    void d3d11_session(void* device) override {
+        if (!started_ || !device) return;
+        ReleaseDevice();
+        device_ = static_cast<ID3D11Device*>(device);
+        device_->AddRef();
+        qvfr::Log("Sim-QVFR: session %d's D3D11 device %p (thread %lu)", session_, device, GetCurrentThreadId());
+    }
+
+    void session_destroyed() override {
+        if (!started_) return;
+        // The game's session (the one that ended frames) ended without a crash: an unverified build keeps its chance.
+        if (deviceGiven_) qvfr::hooks::SessionEnded();
+        qvfr::render::OnDevice(nullptr);
+        atlas_.Release();
+        ReleaseDevice();
+        inFrame_ = endMark_ = false;
+        {
+            std::lock_guard lock(recM_);
+            recCount_ = 0;
+        }
+        qvfr::quad::LogStats(true);
+        qvfr::Log("Sim-QVFR: session %d destroyed (thread %lu)", session_, GetCurrentThreadId());
+    }
+
+    void qvfr_note_views(const SqvfrView* views, uint32_t count) override {
+        if (!started_) return;
+        if (!setupDone_ && sizes_.ok && views && count >= 2) {
+            setupDone_ = true;
+            qvfr::focus::Views fv;
+            fv.gridW = sizes_.nativeW;
+            fv.gridH = sizes_.nativeH;
+            for (int e = 0; e < 2; ++e) {
+                // focus::Frustum's b is the upper edge and t the lower one (y up).
+                qvfr::focus::Frustum& f = fv.eye[e];
+                f.l = std::tan(views[e].fov[0]);
+                f.r = std::tan(views[e].fov[1]);
+                f.b = std::tan(views[e].fov[2]);
+                f.t = std::tan(views[e].fov[3]);
+            }
+            const qvfr::quad::Sizes s{sizes_.gameW, sizes_.gameH, sizes_.outerW, sizes_.outerH, sizes_.focusW,
+                                      sizes_.focusH};
+            const bool on = qvfr::quad::SetupSizes([fv](qvfr::focus::Views& out) { out = fv; return true; }, s);
+            const qvfr::quad::Info i = qvfr::quad::GetInfo();
+            char line[320];
+            std::snprintf(line, sizeof line, "ams2-qvfr: %s: 1:1 grid %u x %u, outer %u x %u, focus %u x %u for a window "
+                          "of %u x %u grid pixels (fixed, centred on each eye's axis), the game's targets %u x %u",
+                          on ? "quad views set up" : "NO quad views (see the render library log)", i.gridW, i.gridH,
+                          i.outerW, i.outerH, i.focusW, i.focusH, i.windowW, i.windowH, sizes_.gameW, sizes_.gameH);
+            Info(line);
+        }
+        // The frame's boundary: the first xrLocateViews after an xrEndFrame ends that frame and starts the next.
+        if (inFrame_ && !endMark_) return;
+        if (inFrame_) {
+            qvfr::render::EndFrame();
+            FlushOrder();
+        }
+        endMark_ = false;
+        inFrame_ = true;
+        qvfr::render::BeginFrame(false, qvfr::quad::FrameInputs{});
+        qvfr::gpu::FrameStart(++frameNo_);
+        const float centre[2] = {0, 0};
+        qvfr::quad::SetGaze(false, centre, centre, false);
+        Note("views");
+    }
+
+    void frame_end() override {
+        if (!started_) return;
+        // The session that ends frames has the game's device; the library takes it once the game draws its eyes.
+        if (device_ && !deviceGiven_) {
+            deviceGiven_ = true;
+            qvfr::render::OnDevice(device_);
+            qvfr::Log("Sim-QVFR: session %d's device %p to the render library at its first xrEndFrame (thread %lu)",
+                      session_, (void*)device_, GetCurrentThreadId());
+        }
+        endMark_ = true;
+        Note("frame_end");
+    }
+
+    void* qvfr_views_atlas_rects(void* const (&eyes)[2], const int32_t (&rects)[2][4], float (&uv)[4][4]) override {
+        if (!started_ || !deviceGiven_) return nullptr;
+        TakeFrameViews();
+        if (frameAtlas_) std::memcpy(uv, frameUv_, sizeof(frameUv_));
+        if (frameAtlas_ && !rectsLogged_) {
+            rectsLogged_ = true;
+            D3D11_TEXTURE2D_DESC e{};
+            if (eyes[0]) static_cast<ID3D11Texture2D*>(eyes[0])->GetDesc(&e);
+            qvfr::Log("Sim-QVFR: first atlas (frame %llu); the eyes' image rects %d,%d %dx%d and %d,%d %dx%d, the core's "
+                      "eye image %ux%u fmt %d",
+                      (unsigned long long)frameNo_, rects[0][0], rects[0][1], rects[0][2], rects[0][3], rects[1][0],
+                      rects[1][1], rects[1][2], rects[1][3], e.Width, e.Height, (int)e.Format);
+        }
+        Note(frameAtlas_ ? (frameOuterOnly_ ? "atlas(outer alone)" : "atlas") : "atlas(none)");
+        return frameAtlas_;
+    }
+
+    // The core takes the record before it asks for the atlas: both come from this frame's views.
+    bool qvfr_take_frame(SqvfrViews4Frame& f) override {
+        if (started_ && deviceGiven_) TakeFrameViews();
+        std::lock_guard lock(recM_);
+        Note("take_frame");
+        if (!recCount_) return false;
+        f = rec_[recHead_];
+        recHead_ = (recHead_ + 1) % kRecs;
+        --recCount_;
+        return true;
+    }
+
+    bool qvfr_latest_frame(SqvfrViews4Frame& f) override {
+        std::lock_guard lock(recM_);
+        if (!haveLatest_) return false;
+        f = latest_;
+        return true;
+    }
+
+    void qvfr_frame_end() override {
+        if (!started_) return;
+        Note("qvfr_frame_end");
+        if (qvfr::quad::Faulted() && !offReported_) {
+            offReported_ = true;
+            sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_RENDERING, "quad views stopped after a fault in the render library");
+        }
+        qvfr::gpu::Result r[16];
+        int n;
+        while ((n = qvfr::gpu::Take(r, 16)) > 0)
+            for (int i = 0; i < n; ++i)
+                for (int p = 0; p < qvfr::gpu::kPhases; ++p)
+                    if (r[i].phaseMs[p] >= 0) {
+                        gpuMs_[p] += r[i].phaseMs[p];
+                        ++gpuN_[p];
+                    }
+        const double now = qvfr::NowMs();
+        if (!statsT0_) statsT0_ = now;
+        const int interval = qvfr::Cfg().statsIntervalS;
+        if (interval <= 0 || now - statsT0_ < interval * 1000.0) return;
+        qvfr::quad::LogStats(false);
+        double ms[qvfr::gpu::kPhases] = {};
+        for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
+        char line[320];
+        std::snprintf(line, sizeof line, "ams2-qvfr: last %.0f s: %llu atlases (%llu of them outer alone), %llu frames "
+                      "without one; GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
+                      (now - statsT0_) / 1000, (unsigned long long)atlas_.TakeFrames(), (unsigned long long)outerOnly_,
+                      (unsigned long long)noViews_, ms[0], ms[1], ms[2], ms[3]);
+        Info(line);
+        qvfr::Log("Sim-QVFR: %s", line + 11);
+        statsT0_ = now;
+        outerOnly_ = noViews_ = 0;
+        std::fill(std::begin(gpuMs_), std::end(gpuMs_), 0.0);
+        std::fill(std::begin(gpuN_), std::end(gpuN_), 0u);
+    }
+
+    void qvfr_set_live(double focusFraction, double focusFractionY, double, bool) override {
+        if (!started_ || liveLogged_) return;
+        liveLogged_ = true;
+        char line[200];
+        std::snprintf(line, sizeof line, "ams2-qvfr: focus box %.3f x %.3f from the headset menu applies at the next "
+                      "start of the game (the engine's targets are made once)", focusFraction, focusFractionY);
+        Info(line);
     }
 
 private:
+    static constexpr int kRecs = 2;
+
+    void Info(const char* line) { host_->log(SQVFR_LOG_INFO, line); }
+
+    void ReleaseDevice() {
+        if (device_) device_->Release();
+        device_ = nullptr;
+        deviceGiven_ = false;
+    }
+
+    // Once per frame, at the first of take_frame and the atlas in xrEndFrame: the frame's views into the atlas and its
+    // record into the queue.
+    void TakeFrameViews() {
+        if (viewsFrame_ == frameNo_) return;
+        viewsFrame_ = frameNo_;
+        frameAtlas_ = nullptr;
+        frameOuterOnly_ = false;
+        const char* why = nullptr;
+        qvfr::quad::Views4 v;
+        if (qvfr::quad::TakeViews(v, &why)) {
+            frameAtlas_ = atlas_.Build(qvfr::gpu::Context(), v, frameUv_, &why);
+            if (frameAtlas_) {
+                SqvfrViews4Frame f = sqvfr::sized<SqvfrViews4Frame>();
+                for (int e = 0; e < 2; ++e) {
+                    std::memcpy(f.outerTan[e], v.eye[e].outerTan, sizeof(f.outerTan[e]));
+                    std::memcpy(f.focusTan[e], v.eye[e].focusTan, sizeof(f.focusTan[e]));
+                    f.turn[e][3] = 1;
+                }
+                Push(f);
+                frameOuterOnly_ = v.outerOnly;
+                if (v.outerOnly) ++outerOnly_;
+                if (!recordLogged_) {
+                    recordLogged_ = true;
+                    qvfr::Log("Sim-QVFR: first frame record (frame %llu): L outer %.4f %.4f %.4f %.4f focus %.4f %.4f "
+                              "%.4f %.4f",
+                              (unsigned long long)frameNo_, f.outerTan[0][0], f.outerTan[0][1], f.outerTan[0][2],
+                              f.outerTan[0][3], f.focusTan[0][0], f.focusTan[0][1], f.focusTan[0][2], f.focusTan[0][3]);
+                }
+            }
+        }
+        if (!frameAtlas_) {
+            ++noViews_;
+            if (why && std::strcmp(why, lastWhy_) != 0) {
+                std::snprintf(lastWhy_, sizeof lastWhy_, "%s", why);
+                qvfr::Log("Sim-QVFR: frame %llu goes out without an atlas (%s): the core sends the eyes whole",
+                          (unsigned long long)frameNo_, why);
+            }
+        } else {
+            lastWhy_[0] = 0;
+        }
+    }
+
+    void Push(const SqvfrViews4Frame& f) {
+        std::lock_guard lock(recM_);
+        if (recCount_ == kRecs) {
+            recHead_ = (recHead_ + 1) % kRecs;
+            --recCount_;
+        }
+        rec_[(recHead_ + recCount_) % kRecs] = f;
+        ++recCount_;
+        latest_ = f;
+        haveLatest_ = true;
+    }
+
+    // The order of the core's calls in the first frames with an atlas, for the log.
+    void Note(const char* what) {
+        if (orderLeft_ <= 0) return;
+        char part[64];
+        std::snprintf(part, sizeof part, "%s%s(%lu)", order_.empty() ? "" : " ", what, GetCurrentThreadId());
+        order_ += part;
+    }
+    void FlushOrder() {
+        if (orderLeft_ > 0 && order_.find("atlas(") != std::string::npos && order_.find("atlas(none)") == std::string::npos) {
+            --orderLeft_;
+            qvfr::Log("Sim-QVFR: calls of frame %llu (thread): %s", (unsigned long long)frameNo_ - 1, order_.c_str());
+        }
+        order_.clear();
+    }
+
     const SqvfrHost* host_;
     const std::wstring proxy_;
+    bool started_ = false;
+    SqvfrLayout layout_{};
+    double scale_ = 1;
+    sqvfr_mod::SessionSizes sizes_;
+    bool setupDone_ = false;
+    int session_ = 0;
+    ID3D11Device* device_ = nullptr;  // referenced
+    bool deviceGiven_ = false;
+    bool inFrame_ = false, endMark_ = false;
+    uint64_t frameNo_ = 0;
+    sqvfr_mod::Atlas atlas_;
+    std::mutex recM_;
+    SqvfrViews4Frame rec_[kRecs] = {};
+    int recHead_ = 0, recCount_ = 0;
+    SqvfrViews4Frame latest_{};
+    bool haveLatest_ = false;
+    bool rectsLogged_ = false, recordLogged_ = false, liveLogged_ = false, offReported_ = false;
+    uint64_t viewsFrame_ = 0;  // the frame TakeFrameViews last ran in
+    ID3D11Texture2D* frameAtlas_ = nullptr;
+    float frameUv_[4][4] = {};
+    bool frameOuterOnly_ = false;
+    char lastWhy_[160] = "";
+    uint64_t outerOnly_ = 0, noViews_ = 0;
+    double statsT0_ = 0;
+    double gpuMs_[qvfr::gpu::kPhases] = {};
+    uint32_t gpuN_[qvfr::gpu::kPhases] = {};
+    std::string order_;
+    int orderLeft_ = 3;
 };
 
 }  // namespace

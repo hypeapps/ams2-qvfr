@@ -1,7 +1,7 @@
 // Test of the Sim-QVFR mod without the game or Sim-QVFR: loads sim-qvfr-ams2-qvfr.dll, calls sqvfr_mod_entry with a
 // stand-in host and checks the table and the instance_created log line. Each case runs in a process of its own (this
 // exe started again with --case), since the mod checks for the proxy once per process:
-//   alone          the mod alone: entry refusals, then "standing by"
+//   alone          the mod alone: entry refusals, then quad views with a fixed focus
 //   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first: the mod says it is off
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
@@ -134,7 +134,16 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         return 1;
     Check(table->size == sizeof(SqvfrMod) && table->abi == SQVFR_ABI_VERSION, "table: size and ABI of this SDK");
     Check(table->gameId && std::strcmp(table->gameId, "ams2") == 0, "table: gameId ams2");
-    Check(table->has_qvfr && table->has_qvfr(table->self) == 0, "has_qvfr answers 0 (no quad views yet)");
+    Check(table->has_qvfr && table->has_qvfr(table->self) == 1, "has_qvfr answers 1 (also with the proxy: its start says why not)");
+    auto answers = [&](int32_t (*query)(void*), int32_t want) { return query && query(table->self) == want; };
+    Check(answers(table->qvfr_composable, 0) && answers(table->qvfr_compose_d3d11, 1),
+          "composed by the core's D3D11 compositor");
+    Check(answers(table->qvfr_separate_views, 1) && answers(table->qvfr_focus_own_targets, 1) &&
+              answers(table->qvfr_eye_columns, 0),
+          "separate views, the focus views in the mod's own textures");
+    Check(answers(table->qvfr_live_resolution, 0) && answers(table->qvfr_focus_dlss, 0) &&
+              answers(table->defer_swapchain_destroy, 0),
+          "no live resolution, no focus DLSS, swapchains destroyed as the game does");
     Check(entry(&host) == table, "a second entry call: the same table");
 
     const size_t before = g_lines.size();
@@ -153,9 +162,9 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     if (name == "proxy") {
         Check(Contains(line, "; off: the standalone AMS2 QVFR proxy is loaded (") && Contains(line, "openvr_api.dll)"),
               "line: off, the proxy named");
-        Check(!Contains(line, "standing by"), "line: not standing by");
+        Check(!Contains(line, "fixed focus"), "line: no quad views");
     } else {
-        Check(Contains(line, "; standing by: no quad views in this version"), "line: standing by");
+        Check(Contains(line, "; quad views with a fixed focus"), "line: quad views with a fixed focus");
         Check(!Contains(line, "proxy"), "line: no proxy");
     }
     return g_failures ? 1 : 0;
