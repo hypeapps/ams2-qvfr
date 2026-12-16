@@ -14,7 +14,6 @@
       "name": "Automobilista 2",
       "short": "AMS2",
       "exe": "AMS2AVX.exe",
-      "launchExe": "AMS2.exe",
       "steamFolder": "Automobilista 2",
       "steamAppId": "1066890",
       "openvr": { "dll": "x64\\openvr_api.dll", "provide": "opencomposite" }
