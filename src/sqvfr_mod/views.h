@@ -37,4 +37,57 @@ struct AtlasLayout {
 // `window[e]` (x, y, w, h as shares of the outer view) inside its eye's outer view; `focus` unused.
 AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], bool outerOnly, const float window[2][4]);
 
+// A point given as tangents off the eye's axis (x right, y up) as NDC of the eye's full projection, whose edges are
+// fov's tangents: left, right, up, down (left and down negative). The core's box centres come as tangents, the render
+// library places the focus window from NDC.
+void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]);
+
+// The frame records for the core, one per frame, taken in drawing order. A record the core did not take before the next
+// frame's is dropped (counted): with the focus window moving every frame an older one would make the box swim.
+template <class Record, int N = 2>
+class RecordQueue {
+public:
+    // Frame `frame`'s record. Returns the records dropped (of earlier frames, not taken).
+    int Push(uint64_t frame, const Record& r) {
+        int dropped = 0;
+        while (count_ && frame_[head_] < frame) {
+            head_ = (head_ + 1) % N;
+            --count_;
+            ++dropped;
+        }
+        if (count_ == N) {
+            head_ = (head_ + 1) % N;
+            --count_;
+            ++dropped;
+        }
+        const int i = (head_ + count_) % N;
+        rec_[i] = r;
+        frame_[i] = frame;
+        ++count_;
+        latest_ = r;
+        haveLatest_ = true;
+        return dropped;
+    }
+    bool Take(Record& r) {
+        if (!count_) return false;
+        r = rec_[head_];
+        head_ = (head_ + 1) % N;
+        --count_;
+        return true;
+    }
+    bool Latest(Record& r) const {
+        if (haveLatest_) r = latest_;
+        return haveLatest_;
+    }
+    void Clear() { count_ = 0; }
+    int Count() const { return count_; }
+
+private:
+    Record rec_[N] = {};
+    uint64_t frame_[N] = {};
+    int head_ = 0, count_ = 0;
+    Record latest_{};
+    bool haveLatest_ = false;
+};
+
 }  // namespace sqvfr_mod

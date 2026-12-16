@@ -1,7 +1,8 @@
 // The Sim-QVFR mod's entry: the Sim-QVFR core loads sim-qvfr-ams2-qvfr.dll in AMS2AVX.exe when the game reaches OpenXR
-// (through OpenComposite) and calls sqvfr_mod_entry. Quad views with a fixed focus: the render library patches the
-// engine and renders the focus views at the core's sizes; at each xrEndFrame the mod hands the core an atlas of the
-// four views with the frame's tangents, and the core composes them.
+// (through OpenComposite) and calls sqvfr_mod_entry. Quad views: the render library patches the engine and renders the
+// focus views at the core's sizes, each eye's where the core places its box (qvfr_set_gaze: converged, offset by the
+// player, on the gaze with eye tracking); at each xrEndFrame the mod hands the core an atlas of the four views with the
+// frame's tangents, and the core composes them.
 //
 // The standalone release's proxy (x64\openvr_api.dll) and this mod must not run together: with the proxy loaded, the
 // mod refuses QVFR and the headset says why.
@@ -95,7 +96,7 @@ public:
             line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
                     "), so this mod does nothing in this launch. Put OpenComposite in x64\\openvr_api.dll to use it";
         } else {
-            line += "; quad views with a fixed focus";
+            line += "; quad views, the focus where Sim-QVFR places the boxes";
         }
         line += " (core QVFR mode " + (mode && *mode ? sqvfr_mod::Utf8(mode) : std::string("unknown")) + ")";
         Info(line.c_str());
@@ -127,7 +128,11 @@ public:
         qvfr::Config& c = qvfr::WritableCfg();
         c.quadMode = qvfr::QuadMode::Quad;
         c.quadCompose = false;  // the core composes
-        c.followGaze = false;
+        // The window follows the core's box centres, which carry the player's offset already.
+        c.followGaze = true;
+        c.focusOffsetX = c.focusOffsetY = 0;
+        c.fixedOffsetX = c.fixedOffsetY = 0;
+        c.quadCenterX = c.quadCenterY = 0;
         c.peripheralMultiplier = static_cast<float>(L.outer);
         c.focusMultiplier = static_cast<float>(L.focus / fx);
         c.fixedSectionX = c.focusSectionX = static_cast<float>(fx);
@@ -201,7 +206,7 @@ public:
         inFrame_ = endMark_ = false;
         {
             std::lock_guard lock(recM_);
-            recCount_ = 0;
+            records_.Clear();
         }
         qvfr::quad::LogStats(true);
         qvfr::Log("Sim-QVFR: session %d destroyed (thread %lu)", session_, GetCurrentThreadId());
@@ -228,7 +233,7 @@ public:
             const qvfr::quad::Info i = qvfr::quad::GetInfo();
             char line[320];
             std::snprintf(line, sizeof line, "ams2-qvfr: %s: 1:1 grid %u x %u, outer %u x %u, focus %u x %u for a window "
-                          "of %u x %u grid pixels (fixed, centred on each eye's axis), the game's targets %u x %u",
+                          "of %u x %u grid pixels (each frame where Sim-QVFR places the box), the game's targets %u x %u",
                           on ? "quad views set up" : "NO quad views (see the render library log)", i.gridW, i.gridH,
                           i.outerW, i.outerH, i.focusW, i.focusH, i.windowW, i.windowH, sizes_.gameW, sizes_.gameH);
             Info(line);
@@ -243,9 +248,27 @@ public:
         inFrame_ = true;
         qvfr::render::BeginFrame(false, qvfr::quad::FrameInputs{});
         qvfr::gpu::FrameStart(++frameNo_);
-        const float centre[2] = {0, 0};
-        qvfr::quad::SetGaze(false, centre, centre, false);
+        if (views && count >= 2)
+            for (int e = 0; e < 2; ++e)
+                for (int k = 0; k < 4; ++k) fov_[e][k] = std::tan(views[e].fov[k]);
+        // qvfr_set_gaze follows in this xrLocateViews; without it in the last frame the window goes where it was.
+        if (gazeFrame_ + 1 != frameNo_) PlaceWindow();
         Note("views");
+    }
+
+    // Every stereo xrLocateViews, after qvfr_note_views: the frame's first places its focus windows.
+    void qvfr_set_gaze(const float (&tan)[2][2], const int32_t (&valid)[2], bool gazeSample) override {
+        if (!started_ || !inFrame_) return;
+        for (int e = 0; e < 2; ++e) {
+            gaze_[e][0] = valid[e] ? tan[e][0] : 0.0f;  // no turn: the box on the eye's axis
+            gaze_[e][1] = valid[e] ? tan[e][1] : 0.0f;
+        }
+        if (gazeFrame_ == frameNo_) return;
+        gazeFrame_ = frameNo_;
+        if (gazeSample) ++gazeSamples_;
+        ++gazeFrames_;
+        PlaceWindow();
+        Note(gazeSample ? "gaze(eyes)" : "gaze");
     }
 
     void frame_end() override {
@@ -283,18 +306,12 @@ public:
         if (started_ && deviceGiven_) TakeFrameViews();
         std::lock_guard lock(recM_);
         Note("take_frame");
-        if (!recCount_) return false;
-        f = rec_[recHead_];
-        recHead_ = (recHead_ + 1) % kRecs;
-        --recCount_;
-        return true;
+        return records_.Take(f);
     }
 
     bool qvfr_latest_frame(SqvfrViews4Frame& f) override {
         std::lock_guard lock(recM_);
-        if (!haveLatest_) return false;
-        f = latest_;
-        return true;
+        return records_.Latest(f);
     }
 
     void qvfr_frame_end() override {
@@ -322,13 +339,15 @@ public:
         for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
         char line[320];
         std::snprintf(line, sizeof line, "ams2-qvfr: last %.0f s: %llu atlases (%llu of them outer alone), %llu frames "
-                      "without one; GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
+                      "without one, %llu frame records dropped untaken; box centres in %llu frames (%llu from eye "
+                      "tracking); GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
                       (now - statsT0_) / 1000, (unsigned long long)atlas_.TakeFrames(), (unsigned long long)outerOnly_,
-                      (unsigned long long)noViews_, ms[0], ms[1], ms[2], ms[3]);
+                      (unsigned long long)noViews_, (unsigned long long)dropped_, (unsigned long long)gazeFrames_,
+                      (unsigned long long)gazeSamples_, ms[0], ms[1], ms[2], ms[3]);
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
         statsT0_ = now;
-        outerOnly_ = noViews_ = 0;
+        outerOnly_ = noViews_ = dropped_ = gazeFrames_ = gazeSamples_ = 0;
         std::fill(std::begin(gpuMs_), std::end(gpuMs_), 0.0);
         std::fill(std::begin(gpuN_), std::end(gpuN_), 0u);
     }
@@ -343,9 +362,14 @@ public:
     }
 
 private:
-    static constexpr int kRecs = 2;
-
     void Info(const char* line) { host_->log(SQVFR_LOG_INFO, line); }
+
+    // This frame's focus windows at the latest box centres (the library keeps them for the frame's focus groups).
+    void PlaceWindow() {
+        float ndc[2][2];
+        for (int e = 0; e < 2; ++e) sqvfr_mod::TangentToNdc(fov_[e], gaze_[e][0], gaze_[e][1], ndc[e]);
+        qvfr::quad::SetGaze(true, ndc[0], ndc[1], false);
+    }
 
     void ReleaseDevice() {
         if (device_) device_->Release();
@@ -397,14 +421,7 @@ private:
 
     void Push(const SqvfrViews4Frame& f) {
         std::lock_guard lock(recM_);
-        if (recCount_ == kRecs) {
-            recHead_ = (recHead_ + 1) % kRecs;
-            --recCount_;
-        }
-        rec_[(recHead_ + recCount_) % kRecs] = f;
-        ++recCount_;
-        latest_ = f;
-        haveLatest_ = true;
+        dropped_ += records_.Push(frameNo_, f);
     }
 
     // The order of the core's calls in the first frames with an atlas, for the log.
@@ -436,10 +453,12 @@ private:
     uint64_t frameNo_ = 0;
     sqvfr_mod::Atlas atlas_;
     std::mutex recM_;
-    SqvfrViews4Frame rec_[kRecs] = {};
-    int recHead_ = 0, recCount_ = 0;
-    SqvfrViews4Frame latest_{};
-    bool haveLatest_ = false;
+    sqvfr_mod::RecordQueue<SqvfrViews4Frame> records_;
+    uint64_t dropped_ = 0;
+    float fov_[2][4] = {{-1, 1, 1, -1}, {-1, 1, 1, -1}};  // the eyes' tangents this frame: left, right, up, down
+    float gaze_[2][2] = {};                               // the latest box centres (tangents)
+    uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
+    uint64_t gazeFrames_ = 0, gazeSamples_ = 0;
     bool rectsLogged_ = false, recordLogged_ = false, liveLogged_ = false, offReported_ = false;
     uint64_t viewsFrame_ = 0;  // the frame TakeFrameViews last ran in
     ID3D11Texture2D* frameAtlas_ = nullptr;

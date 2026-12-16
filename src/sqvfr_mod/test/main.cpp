@@ -1,7 +1,7 @@
 // Test of the Sim-QVFR mod without the game or Sim-QVFR: loads sim-qvfr-ams2-qvfr.dll, calls sqvfr_mod_entry with a
 // stand-in host and checks the table, the instance_created log line and qvfr_start's refusals. Each case runs in a
 // process of its own (this exe started again with --case), since the mod checks for the proxy once per process:
-//   alone          the mod alone: entry refusals, then quad views with a fixed focus; qvfr_start refuses this exe (not
+//   alone          the mod alone: entry refusals, then quad views; qvfr_start refuses this exe (not
 //                  AMS2: no engine) as a game build it can't run on
 //   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first: the mod says it is off
 //                  and qvfr_start refuses as a game setting, naming the proxy
@@ -190,9 +190,9 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     if (name == "proxy") {
         Check(Contains(line, "; off: the standalone AMS2 QVFR proxy is loaded (") && Contains(line, "openvr_api.dll)"),
               "line: off, the proxy named");
-        Check(!Contains(line, "fixed focus"), "line: no quad views");
+        Check(!Contains(line, "; quad views"), "line: no quad views");
     } else {
-        Check(Contains(line, "; quad views with a fixed focus"), "line: quad views with a fixed focus");
+        Check(Contains(line, "; quad views, the focus where Sim-QVFR places the boxes"), "line: quad views");
         Check(!Contains(line, "proxy"), "line: no proxy");
     }
 
