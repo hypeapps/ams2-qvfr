@@ -137,6 +137,10 @@ fs::path BaseDir() {
     return g_base;
 }
 
+void SetBaseDir(const fs::path& dir) {
+    if (!dir.empty() && Writable(dir)) g_base = dir;
+}
+
 bool BaseDirIsFallback() {
     BaseDir();
     return g_baseFallback;

@@ -475,6 +475,9 @@ bool Upscales(float outer, float focus);
 
 fs::path ModuleDir();                 // folder of the proxy DLL (the game's x64\)
 fs::path BaseDir();                   // %QVFR_HOME% (tests) or x64\qvfr; %TEMP%\ams2-qvfr when x64\qvfr is not writable
+// An entry's own folder in place of BaseDir's default (the log, the resolver's memory), before anything logs; when it is
+// not writable, BaseDir's default.
+void SetBaseDir(const fs::path& dir);
 bool BaseDirIsFallback();             // BaseDir is the %TEMP% fallback
 fs::path LogDir();
 fs::path LogFile();                   // this session's log

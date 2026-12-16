@@ -48,14 +48,37 @@ struct Composer {
 };
 
 // All functions guard themselves (SEH); call them outside Guarded.
+// What Install did: `on` the engine hooks and the builder patch are in; else `why` not (the settings, the game build).
+struct InstallResult {
+    bool on = false;
+    std::string why;
+};
 // VR_Init: engine hooks and the builder patch (only on the supported exe). A composer without `draw`: the entry's
 // runtime composes, and the entry takes each frame's views with TakeViews.
-void Install(const Composer& composer);
+InstallResult Install(const Composer& composer);
 // The entry's views: the 1:1 grid and both eye frusta, read when the first size query of a VR session places the
 // focus window. Empty: none, the game keeps its size.
 using ReadViews = std::function<bool(focus::Views&)>;
 // The first call of a VR session places the focus window; with the hooks in place the game gets the focus size.
 void AdjustSize(const ReadViews& read, uint32_t* w, uint32_t* h);
+// The texture sizes of a session as the entry's runtime offers them (AdjustSize derives them from the settings): the
+// game's (its eye targets), outer's and focus's.
+struct Sizes {
+    uint32_t gameW = 0, gameH = 0, outerW = 0, outerH = 0, focusW = 0, focusH = 0;
+};
+// As AdjustSize, with the sizes given: the first call of a VR session places the focus window. True: quad views run
+// with these sizes this session.
+bool SetupSizes(const ReadViews& read, const Sizes& sizes);
+// The game's D3D11 device is known (gpu.h): a new one drops the objects made with the old one; the first puts the D3D11
+// hooks in. OnSubmitBegin does the same at the first Submit.
+void OnDevice();
+// The entry's session ended: the copies and the composition's objects go (the hooks stay).
+void ReleaseDeviceObjects();
+// An entry without eye images and its device before the game draws its eyes (Sim-QVFR gives it at a menu): only the
+// OMSetRenderTargets hook goes in, to see what the eye groups write; nothing else changes. EyeOutputSeen: outer L wrote a
+// target in the game's or outer's size (the track's first frame, the standalone proxy's first Submit); then OnDevice.
+void WatchEyeOutputs(void* device);
+bool EyeOutputSeen();
 bool Engaged();       // the game got the focus size this session: the wrappers must stay in place
 // WaitGetPoses entry (render thread): frame bookkeeping, hotkeys (shot, overlay, gaze freeze, quad <-> outer only), shot
 // read-back. M4.5: in outer-only mode (hotkey or watchdog) the focus groups' tasks are not executed and SteamVR gets outer.

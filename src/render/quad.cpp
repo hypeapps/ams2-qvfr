@@ -283,6 +283,10 @@ struct Focus {
 constexpr int kProjMissLimit = 144;
 // Each eye group's vertical field of view in radians in the latest frame (0: not known), for any thread (ViewFovY).
 std::atomic<float> g_fovY[kGroups] = {};
+// An entry without eye images (WatchEyeOutputs): its device's immediate context, watched for the eye groups' outputs
+// until the first one in the game's or outer's size (the standalone proxy's first Submit).
+ID3D11DeviceContext* g_watchCtx = nullptr;  // referenced
+std::atomic<bool> g_eyeSeen{false};
 // Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
 constexpr uint64_t kConfirmFrames = 900;
 
@@ -2527,6 +2531,15 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         gpu::End((gpu::Phase)g);
         run.out = res;
         if (!res) return;
+        if (g == OuterL && g_watchCtx && !g_eyeSeen.load(std::memory_order_relaxed) && g_focus.on) {
+            uint32_t w = 0, h = 0;
+            if (TexSize(res, w, h) && ((w == g_focus.gameW && h == g_focus.gameH) ||
+                                       (w == g_focus.outerW && h == g_focus.outerH))) {
+                g_eyeSeen = true;
+                Log("Quad: outer L writes an eye target (%u x %u) in frame %llu: the device's D3D11 hooks go in at the "
+                    "next frame", w, h, (unsigned long long)g_frameNo);
+            }
+        }
         if (!g_outLogged[g]) {
             g_outLogged[g] = true;
             Log("Quad: %s writes its final image into %s", kGroupNames[g], DescribeTex(res).c_str());
@@ -2931,6 +2944,13 @@ void STDMETHODCALLTYPE D_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D
                                             ID3D11DepthStencilView* dsv) {
     hookprof::Scope prof(hookprof::KTargets);
     void* caller = _ReturnAddress();
+    // An entry's device that is only watched (WatchEyeOutputs): CEndEye's target, nothing else changes.
+    if (!gpu::Context()) {
+        if (t_inEndEye && !t_endRes && n && rtv && rtv[0] && c == g_watchCtx) rtv[0]->GetResource(&t_endRes);
+        hookprof::Orig o;
+        o_omSetRt(c, n, rtv, dsv);
+        return;
+    }
     // Clones' bind fix: a pass with its own views of a cloned target binds the clone.
     ID3D11RenderTargetView* trtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
     ID3D11DepthStencilView* tdsv = nullptr;
@@ -3134,8 +3154,8 @@ void TurnSrOnLocked() {
 }
 
 // First size query of a VR session: the focus window. Only with the engine hooks and the builder patch in place, so a
-// game without focus groups keeps its full size.
-void SetupLocked(const ReadViews& read) {
+// game without focus groups keeps its full size. `given`: the sizes from the entry, else from the settings.
+void SetupLocked(const ReadViews& read, const Sizes* given = nullptr) {
     if (g_focus.setupDone) return;
     g_focus.setupDone = true;
     static const char* const plain[2] = {"focus L vs outer L", "focus R vs outer R"};
@@ -3157,14 +3177,24 @@ void SetupLocked(const ReadViews& read) {
             "eye views");
         return;
     }
-    // Texture sizes as in mbucchia: multiplier x SteamVR size (focus: x section too). The game renders all four views
-    // at its one size, so it gets the larger per axis.
-    g_focus.outerW = SizePx(c.peripheralMultiplier * g.gridW);
-    g_focus.outerH = SizePx(c.peripheralMultiplier * g.gridH);
-    g_focus.focusTexW = SizePx((double)c.focusMultiplier * secX * g.gridW);
-    g_focus.focusTexH = SizePx((double)c.focusMultiplier * secY * g.gridH);
-    g_focus.gameW = std::max(g_focus.outerW, g_focus.focusTexW);
-    g_focus.gameH = std::max(g_focus.outerH, g_focus.focusTexH);
+    if (given) {
+        // The entry's runtime offers the game its size: the larger of outer and focus may differ per axis from it.
+        g_focus.outerW = SizePx(given->outerW);
+        g_focus.outerH = SizePx(given->outerH);
+        g_focus.focusTexW = SizePx(given->focusW);
+        g_focus.focusTexH = SizePx(given->focusH);
+        g_focus.gameW = SizePx(given->gameW);
+        g_focus.gameH = SizePx(given->gameH);
+    } else {
+        // Texture sizes as in mbucchia: multiplier x SteamVR size (focus: x section too). The game renders all four
+        // views at its one size, so it gets the larger per axis.
+        g_focus.outerW = SizePx(c.peripheralMultiplier * g.gridW);
+        g_focus.outerH = SizePx(c.peripheralMultiplier * g.gridH);
+        g_focus.focusTexW = SizePx((double)c.focusMultiplier * secX * g.gridW);
+        g_focus.focusTexH = SizePx((double)c.focusMultiplier * secY * g.gridH);
+        g_focus.gameW = std::max(g_focus.outerW, g_focus.focusTexW);
+        g_focus.gameH = std::max(g_focus.outerH, g_focus.focusTexH);
+    }
     g_focus.on = true;
     clones::SetSizes(g_focus.gameW, g_focus.gameH, g_focus.outerW, g_focus.outerH, g_focus.focusTexW,
                      g_focus.focusTexH);
@@ -3177,11 +3207,18 @@ void SetupLocked(const ReadViews& read) {
         WindowCenter(g.eye[i], i, nullptr, cx, cy);
         focus::Place(g, g.eye[i], cx, cy);
     }
-    Log("Quad: SteamVR size (1:1 grid) %u x %u; outer wants %u x %u (peripheral_multiplier %.3f); focus window %u x %u "
-        "grid pixels (%s section %.3f x %.3f) wants %u x %u (focus_multiplier %.3f); size returned to the game %u x %u",
-        g.gridW, g.gridH, g_focus.outerW, g_focus.outerH, c.peripheralMultiplier, g.focusW, g.focusH,
-        g_focus.dfr ? "DFR" : "FFR", secX, secY, g_focus.focusTexW, g_focus.focusTexH, c.focusMultiplier, g_focus.gameW,
-        g_focus.gameH);
+    if (given)
+        Log("Quad: native eye size (1:1 grid) %u x %u; sizes from the entry: outer %u x %u, focus window %u x %u grid "
+            "pixels (%s section %.3f x %.3f) at %u x %u, the game's %u x %u",
+            g.gridW, g.gridH, g_focus.outerW, g_focus.outerH, g.focusW, g.focusH, g_focus.dfr ? "DFR" : "FFR", secX,
+            secY, g_focus.focusTexW, g_focus.focusTexH, g_focus.gameW, g_focus.gameH);
+    else
+        Log("Quad: SteamVR size (1:1 grid) %u x %u; outer wants %u x %u (peripheral_multiplier %.3f); focus window %u x "
+            "%u grid pixels (%s section %.3f x %.3f) wants %u x %u (focus_multiplier %.3f); size returned to the game %u "
+            "x %u",
+            g.gridW, g.gridH, g_focus.outerW, g_focus.outerH, c.peripheralMultiplier, g.focusW, g.focusH,
+            g_focus.dfr ? "DFR" : "FFR", secX, secY, g_focus.focusTexW, g_focus.focusTexH, c.focusMultiplier,
+            g_focus.gameW, g_focus.gameH);
     const bool outerOwn = g_focus.outerW != g_focus.gameW || g_focus.outerH != g_focus.gameH;
     const bool focusOwn = g_focus.focusTexW != g_focus.gameW || g_focus.focusTexH != g_focus.gameH;
     Log("Quad: smaller targets (M7.4): %s; with clones the density of 1:1 is %.0f%% x %.0f%% for outer and "
@@ -3231,6 +3268,8 @@ void SetupLocked(const ReadViews& read) {
                 Log("Quad: WARNING: margin_px = %d is half the focus window or more; the focus never shows",
                     c.quadMarginPx);
         }
+    } else if (!g_composer.draw) {
+        Log("Quad: the entry's runtime composes the four views (TakeViews)");
     } else {
         Log("Quad: composition off (compose=0): SteamVR gets outer at the game's render size");
     }
@@ -3238,24 +3277,37 @@ void SetupLocked(const ReadViews& read) {
 
 }  // namespace
 
-void Install(const Composer& composer) {
+InstallResult Install(const Composer& composer) {
     g_composer = composer;
-    if (Cfg().quadMode != QuadMode::Quad || !Cfg().wrap) return;
-    if (!hooks::Init()) return;
+    InstallResult res;
+    if (Cfg().quadMode != QuadMode::Quad || !Cfg().wrap) {
+        res.why = "quad views are off in the settings";
+        return res;
+    }
+    if (!hooks::Init()) {
+        res.why = "the hooking library did not start";
+        return res;
+    }
     static bool first = true;
     if (!first) {
-        if (!g_installed) return;
+        if (!g_installed) {
+            res.why = "the engine hooks did not go in at the first start";
+            return res;
+        }
         hooks::EnableAll();
         if (!g_patched) Guard("Install (again)", [&] { g_patched = WritePatch(true); });
         g_on = true;
-        return;
+        res.on = g_patched;
+        if (!res.on) res.why = "the builder patch could not be written";
+        return res;
     }
     first = false;
     if (!hooks::Ready(Module::Core)) {
+        res.why = hooks::Lacks(Module::Core);
         Log("Quad: off on this game build (%s; see the Resolve lines); no engine hooks, the game renders stereo as "
             "usual",
-            hooks::Lacks(Module::Core).c_str());
-        return;
+            res.why.c_str());
+        return res;
     }
     g_taskCtx = hooks::Value(Id::TaskCtx);
     g_taskView = hooks::Value(Id::TaskView);
@@ -3267,7 +3319,8 @@ void Install(const Composer& composer) {
         Log("ERROR: Quad: VR device eye data stride 0x%zX is outside 0x%zX..0x%zX; no engine hooks, the game renders "
             "stereo as usual",
             g_vrEyeSize, kEyeProj + kMatSize, kVrEyeMax);
-        return;
+        res.why = "the VR device's eye data stride is out of range";
+        return res;
     }
     Guard("Install", [&] {
         bool ok = true;
@@ -3374,6 +3427,12 @@ void Install(const Composer& composer) {
     g_qpcFreq = qf.QuadPart;
     g_profOn = g_profCfg = Cfg().taskProfile;
     g_on = g_installed;
+    res.on = g_installed && g_patched;
+    if (!g_installed)
+        res.why = "the engine hooks are incomplete";
+    else if (!g_patched)
+        res.why = "the builder patch could not be written";
+    return res;
 }
 
 void OnFrameStart(const FrameInputs& in) {
@@ -3512,40 +3571,94 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
     return fw;
 }
 
+namespace {
+
+void ReleaseDeviceObjectsLocked() {
+    ReleaseCopies();
+    if (g_composer.release) g_composer.release();
+    shots::Cancel();
+    g_shotFrame = false;
+}
+
+// The OMSetRenderTargets hook, once: the vtable is shared by every immediate context of d3d11.dll, so it survives a
+// device change.
+bool OmHookLocked(ID3D11DeviceContext* imm) {
+    static bool tried = false;
+    if (tried) return g_d3dHooked;
+    tried = true;
+    void** vt = *(void***)imm;
+    g_d3dHooked = hooks::CreateAt(vt[kSlotOMSetRenderTargets], (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
+                                  "OMSetRenderTargets");
+    Log("Quad: D3D11 hook %s (OMSetRenderTargets, finds the texture each CEndEye writes)",
+        g_d3dHooked ? "installed" : "FAILED");
+    return g_d3dHooked;
+}
+
+// After gpu::OnSubmitTexture or gpu::OnDevice: a new device invalidates every object made with the old one; the first
+// device gets the D3D11 hooks.
+void DeviceLocked() {
+    const uint32_t gen = gpu::Generation();
+    if (gen != g_gen) {
+        if (g_gen) Log("Quad: D3D11 device changed: copies, composition and a pending shot dropped");
+        ReleaseDeviceObjectsLocked();
+        g_gen = gen;
+    }
+    static bool tried = false;
+    ID3D11DeviceContext* imm = gpu::Context();
+    if (!imm || tried) return;
+    tried = true;
+    if (!OmHookLocked(imm)) return;
+    if (g_d3dHooked) clones::InstallD3DHooks(imm);
+    if (g_d3dHooked) mvrpass::InstallD3DHooks(imm);
+    // S2.1: constants after TAA at the view size (S2.2: the instanced draws through mvr_pass's hooks when it has them)
+    if (g_d3dHooked) srcb::Prepare(imm);
+    if (g_d3dHooked && g_srOn) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
+    if (g_d3dHooked && g_srOn) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
+}
+
+}  // namespace
+
 void OnSubmitBegin(int eye, void* tex) {
     if (!g_on) return;
     Safe("Submit", [&] {
         if (!tex) return;
         std::lock_guard lock(g_m);
         g_lastSubmit[eye == 1 ? 1 : 0] = tex;
-        // gpu::OnSubmitTexture ran just before: a new device invalidates every object made with the old one.
-        const uint32_t gen = gpu::Generation();
-        if (gen != g_gen) {
-            if (g_gen) Log("Quad: D3D11 device changed: copies, composition and a pending shot dropped");
-            ReleaseCopies();
-            if (g_composer.release) g_composer.release();
-            shots::Cancel();
-            g_shotFrame = false;
-            g_gen = gen;
-        }
-        static bool tried = false;
-        ID3D11DeviceContext* imm = gpu::Context();
-        if (!imm || tried) return;
-        tried = true;
-        // The vtable is shared by every immediate context of d3d11.dll, so the hook survives a device change.
-        void** vt = *(void***)imm;
-        g_d3dHooked = hooks::CreateAt(vt[kSlotOMSetRenderTargets], (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
-                                      "OMSetRenderTargets");
-        Log("Quad: D3D11 hook %s (OMSetRenderTargets, finds the texture each CEndEye writes)",
-            g_d3dHooked ? "installed" : "FAILED");
-        if (g_d3dHooked) clones::InstallD3DHooks(imm);
-        if (g_d3dHooked) mvrpass::InstallD3DHooks(imm);
-        // S2.1: constants after TAA at the view size (S2.2: the instanced draws through mvr_pass's hooks when it has them)
-        if (g_d3dHooked) srcb::Prepare(imm);
-        if (g_d3dHooked && g_srOn) srcb::Install(imm, !mvrpass::InstancedDrawHooks());
-        if (g_d3dHooked && g_srOn) srprobe::Install(imm);  // S2.1 probe (only with [debug] sr_probe_key)
+        DeviceLocked();
     });
 }
+
+void OnDevice() {
+    if (!g_on) return;
+    Safe("device", [&] {
+        std::lock_guard lock(g_m);
+        DeviceLocked();
+    });
+}
+
+void ReleaseDeviceObjects() {
+    if (!g_on) return;
+    Guard("ReleaseDeviceObjects", [&] {
+        std::lock_guard lock(g_m);
+        ReleaseDeviceObjectsLocked();
+    });
+}
+
+void WatchEyeOutputs(void* device) {
+    if (!g_on || !device) return;
+    Safe("WatchEyeOutputs", [&] {
+        std::lock_guard lock(g_m);
+        if (g_watchCtx) return;
+        ID3D11Device* dev = nullptr;
+        if (FAILED(static_cast<IUnknown*>(device)->QueryInterface(__uuidof(ID3D11Device), (void**)&dev)) || !dev) return;
+        dev->GetImmediateContext(&g_watchCtx);
+        dev->Release();
+        if (g_watchCtx && OmHookLocked(g_watchCtx))
+            Log("Quad: the entry's device %p is watched until the eye groups write an eye target", device);
+    });
+}
+
+bool EyeOutputSeen() { return g_eyeSeen.load(std::memory_order_relaxed); }
 
 void AdjustSize(const ReadViews& read, uint32_t* w, uint32_t* h) {
     if (Cfg().quadMode != QuadMode::Quad) return;
@@ -3556,6 +3669,17 @@ void AdjustSize(const ReadViews& read, uint32_t* w, uint32_t* h) {
         *w = g_focus.gameW;
         *h = g_focus.gameH;
     });
+}
+
+bool SetupSizes(const ReadViews& read, const Sizes& sizes) {
+    if (Cfg().quadMode != QuadMode::Quad) return false;
+    bool on = false;
+    Guard("SetupSizes", [&] {
+        std::lock_guard lock(g_m);
+        SetupLocked(read, &sizes);
+        on = g_focus.on;
+    });
+    return on;
 }
 
 bool Engaged() { return g_focus.engaged; }

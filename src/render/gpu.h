@@ -18,6 +18,8 @@ ID3D11DeviceContext* Context();
 uint32_t Generation();  // 0 before the first device; +1 at every device change
 // Every Submit with a D3D11 texture (before the proxy draws for it). Returns true when the device changed.
 bool OnSubmitTexture(void* d3dTexture);
+// The same for an entry that gets the game's ID3D11Device itself (no reference taken over from the caller).
+bool OnDevice(void* d3d11Device);
 
 enum Phase { OuterL, OuterR, FocusL, FocusR, ComposeL, ComposeR, kPhases };
 const char* PhaseName(int p);  // CSV column part: outer_l, ..., compose_r
