@@ -4,6 +4,9 @@
 // player, on the gaze with eye tracking); at each xrEndFrame the mod hands the core an atlas of the four views with the
 // frame's tangents, and the core composes them.
 //
+// Convergence: the core turns the boxes by the distance qvfr_fixation_m gives, which its fixation reader takes from the
+// scene depth along qvfr_set_fixation_aim's direction; the render library hands that depth over at outer L's end.
+//
 // The standalone release's proxy (x64\openvr_api.dll) and this mod must not run together: with the proxy loaded, the
 // mod refuses QVFR and the headset says why.
 #include <windows.h>
@@ -11,7 +14,9 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -65,6 +70,9 @@ DevIni ReadDevIni() {
     d.resolveFail = qvfr::Narrow(v);
     return d;
 }
+
+class Ams2Qvfr;
+Ams2Qvfr* g_mod = nullptr;
 
 class Ams2Qvfr final : public sqvfr::Mod {
 public:
@@ -198,6 +206,7 @@ public:
 
     void session_destroyed() override {
         if (!started_) return;
+        StopFixation();
         // The game's session (the one that ended frames) ended without a crash: an unverified build keeps its chance.
         if (deviceGiven_) qvfr::hooks::SessionEnded();
         qvfr::render::OnDevice(nullptr);
@@ -256,6 +265,19 @@ public:
         Note("views");
     }
 
+    // Every stereo xrLocateViews, before qvfr_set_gaze: where the depth is read (the left eye, without convergence).
+    void qvfr_set_fixation_aim(const float (&tan)[2], bool valid) override {
+        if (!started_) return;
+        qvfr::quad::SetFixationAim(valid, tan[0], tan[1]);
+        Note(valid ? "aim" : "aim(none)");
+    }
+
+    // Any thread.
+    double qvfr_fixation_m() override {
+        std::lock_guard lock(fixM_);
+        return fixOn_ ? fixation_.metres() : 0.0;
+    }
+
     // Every stereo xrLocateViews, after qvfr_note_views: the frame's first places its focus windows.
     void qvfr_set_gaze(const float (&tan)[2][2], const int32_t (&valid)[2], bool gazeSample) override {
         if (!started_ || !inFrame_) return;
@@ -279,6 +301,7 @@ public:
             qvfr::render::OnDevice(device_);
             qvfr::Log("Sim-QVFR: session %d's device %p to the render library at its first xrEndFrame (thread %lu)",
                       session_, (void*)device_, GetCurrentThreadId());
+            StartFixation();
         }
         endMark_ = true;
         Note("frame_end");
@@ -337,13 +360,16 @@ public:
         qvfr::quad::LogStats(false);
         double ms[qvfr::gpu::kPhases] = {};
         for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
-        char line[320];
+        char line[512];
+        const uint64_t requests = fixRequests_.exchange(0), refused = fixRefused_.exchange(0);
         std::snprintf(line, sizeof line, "ams2-qvfr: last %.0f s: %llu atlases (%llu of them outer alone), %llu frames "
                       "without one, %llu frame records dropped untaken; box centres in %llu frames (%llu from eye "
-                      "tracking); GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
+                      "tracking); depth reads %llu (%llu refused), distance %.2f m; GPU per frame outer L %.2f, outer R "
+                      "%.2f, focus L %.2f, focus R %.2f ms",
                       (now - statsT0_) / 1000, (unsigned long long)atlas_.TakeFrames(), (unsigned long long)outerOnly_,
                       (unsigned long long)noViews_, (unsigned long long)dropped_, (unsigned long long)gazeFrames_,
-                      (unsigned long long)gazeSamples_, ms[0], ms[1], ms[2], ms[3]);
+                      (unsigned long long)gazeSamples_, (unsigned long long)requests, (unsigned long long)refused,
+                      qvfr_fixation_m(), ms[0], ms[1], ms[2], ms[3]);
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
         statsT0_ = now;
@@ -363,6 +389,48 @@ public:
 
 private:
     void Info(const char* line) { host_->log(SQVFR_LOG_INFO, line); }
+
+    // The core's fixation reader on the game's device, once the library has it; the library then hands over the depth.
+    void StartFixation() {
+        bool on;
+        {
+            std::lock_guard lock(fixM_);
+            on = fixOn_ = fixation_.start(host_, device_, "ams2-qvfr fixation");
+        }
+        if (on) qvfr::quad::SetFixationSink(&FixationSink);
+        qvfr::Log("Sim-QVFR: convergence %s", on ? "on: the scene depth goes to the core's fixation reader each frame"
+                                                 : "off: the core has no fixation reader for this device (parallel boxes)");
+        if (!on) Info("ams2-qvfr: convergence off: the core's fixation reader is unavailable, the focus boxes stay parallel");
+    }
+
+    void StopFixation() {
+        qvfr::quad::SetFixationSink(nullptr);
+        std::lock_guard lock(fixM_);
+        fixation_.stop();
+        fixOn_ = false;
+    }
+
+    // Render thread, at outer L's end (the library's sink): the frame's depth read to the core.
+    static void FixationSink(const qvfr::quad::FixationRead& r) {
+        if (g_mod) g_mod->RequestFixation(r);
+    }
+    void RequestFixation(const qvfr::quad::FixationRead& r) {
+        std::lock_guard lock(fixM_);
+        if (!fixOn_) return;
+        const bool bypass = host_->size >= offsetof(SqvfrHost, d3d11_hooks_bypass) + sizeof(host_->d3d11_hooks_bypass) &&
+                            host_->d3d11_hooks_bypass;
+        if (bypass) host_->d3d11_hooks_bypass(1);
+        const bool ok = fixation_.request(r.depth, r.rect, r.px, r.py, r.step, r.tanX, r.tanY, r.a, r.b);
+        fixation_.frame_end();
+        if (bypass) host_->d3d11_hooks_bypass(0);
+        fixRequests_.fetch_add(1, std::memory_order_relaxed);
+        if (!ok) fixRefused_.fetch_add(1, std::memory_order_relaxed);
+        if (!fixLogged_) {
+            fixLogged_ = true;
+            qvfr::Log("Sim-QVFR: first depth read to the core %s (outer L texel %d,%d, tangents %.4f %.4f)",
+                      ok ? "queued" : "REFUSED", r.outerPx, r.outerPy, r.tanX, r.tanY);
+        }
+    }
 
     // This frame's focus windows at the latest box centres (the library keeps them for the frame's focus groups).
     void PlaceWindow() {
@@ -459,6 +527,10 @@ private:
     float gaze_[2][2] = {};                               // the latest box centres (tangents)
     uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
     uint64_t gazeFrames_ = 0, gazeSamples_ = 0;
+    std::recursive_mutex fixM_;  // the reader: started and stopped on the session's thread, asked from any (also inside it)
+    sqvfr::Fixation fixation_;
+    bool fixOn_ = false, fixLogged_ = false;
+    std::atomic<uint64_t> fixRequests_{0}, fixRefused_{0};
     bool rectsLogged_ = false, recordLogged_ = false, liveLogged_ = false, offReported_ = false;
     uint64_t viewsFrame_ = 0;  // the frame TakeFrameViews last ran in
     ID3D11Texture2D* frameAtlas_ = nullptr;
@@ -485,6 +557,7 @@ extern "C" __declspec(dllexport) const SqvfrMod* sqvfr_mod_entry(const SqvfrHost
         return nullptr;
     }
     static Ams2Qvfr mod(host);
+    g_mod = &mod;
     static const SqvfrMod table = sqvfr::mod_table(mod, kGameId);
     return &table;
 }
