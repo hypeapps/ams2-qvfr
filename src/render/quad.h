@@ -48,7 +48,9 @@ struct Composer {
 };
 
 // All functions guard themselves (SEH); call them outside Guarded.
-void Install(const Composer& composer);  // VR_Init: engine hooks and the builder patch (only on the supported exe)
+// VR_Init: engine hooks and the builder patch (only on the supported exe). A composer without `draw`: the entry's
+// runtime composes, and the entry takes each frame's views with TakeViews.
+void Install(const Composer& composer);
 // The entry's views: the 1:1 grid and both eye frusta, read when the first size query of a VR session places the
 // focus window. Empty: none, the game keeps its size.
 using ReadViews = std::function<bool(focus::Views&)>;
@@ -84,6 +86,24 @@ void OnSubmitBegin(int eye, void* tex);
 // outer at the focus size (right eye: this frame's outer R copy); otherwise null (submit `tex` unchanged). `fullBounds`:
 // the Submit has no texture bounds, or bounds of the whole texture.
 void* PrepareSubmit(int eye, void* tex, bool fullBounds);
+// One eye's views of a frame for an entry whose runtime composes them. Each texture is the whole view (no reference
+// for the caller; valid until the next frame's groups run). Tangents of the view's edges off the eye's axis, x right
+// and y up: left, right, up, down.
+struct EyeViews {
+    ID3D11Texture2D* outer = nullptr;
+    ID3D11Texture2D* focus = nullptr;  // with Views4::outerOnly the outer texture, the window at layout's x0, y0
+    EyeLayout layout;                  // the grid, both texture sizes and the focus window in the grid
+    float outerTan[4] = {};
+    float focusTan[4] = {};            // the window the focus group rendered (outerOnly: the frame's window)
+};
+struct Views4 {
+    EyeViews eye[2];
+    bool outerOnly = false;  // no focus views this frame (outer only, watchdog, a view missing): outer alone
+};
+// Render thread, after the frame's eye groups ran and before the next OnFrameStart: both eyes' views of this frame,
+// counted as handed over in the stats, with the composition's watchdog. False: none (`why`, a static string): no eye
+// groups ran (a menu), quad views off or stopped.
+bool TakeViews(Views4& v, const char** why = nullptr);
 void LogStats(bool totals);
 // The eye groups' CPU per full frame (ms; 0 = none) of the latest stats interval (a benchmark's window after its end).
 void LastWindowCpu(double groupMs[4]);

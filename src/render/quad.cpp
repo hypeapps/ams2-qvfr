@@ -230,6 +230,7 @@ struct Run {
     bool eyeSwapped = false;  // VR device eye data of view 2 replaced
     bool projected = false;   // focus projection in the camera and in the eye data
     uint32_t x0 = 0, y0 = 0;  // with `projected`: the focus window it rendered (grid pixels), for the composition
+    focus::Eye win;           // with `projected`: that window's tangents (TakeViews)
     bool culled = false;      // the draw queue was culled for the focus window (M9.3)
     focus_cull::Result cull;
 };
@@ -1623,6 +1624,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
         proj = CameraReady(cam, srcEye, why, sizeof(why)) && FocusEyeData(srcEye, win, data, why, sizeof(why));
         run.x0 = win.x0;
         run.y0 = win.y0;
+        run.win = win;
         if (!proj) {
             if (!g_focus.missLogged) {
                 g_focus.missLogged = true;
@@ -2201,10 +2203,69 @@ bool TexSize(void* res, uint32_t& w, uint32_t& h) {
     return true;
 }
 
+// Without the Submit textures (an entry whose runtime composes): this frame's outputs fit together, outer L in its
+// own texture, outer R, focus L and focus R in one other (or its clones).
+bool OutputsConsistentLocked() {
+    void* left = g_run[OuterL].out;
+    void* right = g_run[OuterR].out;
+    void* focus = g_run[FocusR].out;
+    if (!left || !right || !focus || g_run[FocusL].out != focus || clones::Original(focus) != clones::Original(right))
+        return false;
+    return clones::Original(left) != clones::Original(right);
+}
+
+// One eye's sources of this frame for the composition or TakeViews. `game` holds a reference (outer L's or focus R's
+// output), the other two point at it or at this frame's copy.
+struct EyeSrc {
+    ID3D11Texture2D* game = nullptr;
+    ID3D11Texture2D* outer = nullptr;
+    ID3D11Texture2D* focus = nullptr;
+    EyeLayout l;  // the grid, the texture sizes and the window; no edge or overlay
+};
+
+// Eye e's outer and focus of this frame, or why not. `submitTex`: the eye's Submit texture, which the groups must have
+// written; null: their outputs must fit together (OutputsConsistentLocked).
+const char* ViewsLocked(int e, void* submitTex, EyeSrc& v) {
+    const Copy& copy = g_copy[e ? CopyOuterR : CopyFocusL];
+    if (!gpu::Context()) return "no D3D11 device yet";
+    if (g_began != 0xF || g_ended != 0xF) return "not all four eye groups ran in this frame";
+    if (submitTex && !OutputsMatchLocked(e, submitTex)) return "the eye groups did not write this frame's Submit textures";
+    if (!submitTex && !OutputsConsistentLocked()) return "the eye groups' outputs of this frame do not fit together";
+    if (!g_run[e ? FocusR : FocusL].projected) return "no focus projection in this frame";
+    if (!copy.frame || !copy.tex) return e ? "no outer R copy in this frame" : "no focus L copy in this frame";
+    // Left eye: outer L is what its CEndEye wrote (the left Submit texture, or its clone). Right eye: focus R is what its
+    // CEndEye wrote (the right Submit texture, or its clone).
+    void* src = e ? g_run[FocusR].out : g_run[OuterL].out;
+    ID3D11Texture2D* game = nullptr;
+    if (FAILED(static_cast<IUnknown*>(src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&game)) || !game)
+        return e ? "the focus R output is not an ID3D11Texture2D" : "the outer L output is not an ID3D11Texture2D";
+    ID3D11Texture2D* outerTex = e ? copy.tex : game;
+    ID3D11Texture2D* focusTex = e ? game : copy.tex;
+    const focus::Geometry& g = g_focus.geo;
+    EyeLayout& l = v.l;
+    l.gridW = g.gridW;
+    l.gridH = g.gridH;
+    // The sizes the groups rendered at: their own with clones (M7.4), else the game's.
+    if (!TexSize(outerTex, l.outerW, l.outerH) || !TexSize(focusTex, l.focusTexW, l.focusTexH)) {
+        game->Release();
+        return "no size of the outer or focus texture";
+    }
+    l.focusW = g.focusW;
+    l.focusH = g.focusH;
+    // The window the eye's focus group rendered (this frame's, checked above through `projected`).
+    const Run& foc = g_run[e ? FocusR : FocusL];
+    l.x0 = foc.x0;
+    l.y0 = foc.y0;
+    v.game = game;
+    v.outer = outerTex;
+    v.focus = focusTex;
+    return nullptr;
+}
+
 ID3D11Texture2D* ComposeLocked(int e, void* tex, bool fullBounds) {
     ID3D11DeviceContext* imm = gpu::Context();
-    const Copy& copy = g_copy[e ? CopyOuterR : CopyFocusL];
     const char* why = nullptr;
+    EyeSrc v;
     if (!imm)
         why = "no D3D11 device yet";
     else if (g_began != 0xF || g_ended != 0xF)
@@ -2213,42 +2274,17 @@ ID3D11Texture2D* ComposeLocked(int e, void* tex, bool fullBounds) {
         why = "Submit with texture bounds";
     else if (!g_composer.draw)
         why = "no composition in this entry";
-    else if (!OutputsMatchLocked(e, tex))
-        why = "the eye groups did not write this frame's Submit textures";
-    else if (!g_run[e ? FocusR : FocusL].projected)
-        why = "no focus projection in this frame";
-    else if (!copy.frame || !copy.tex)
-        why = e ? "no outer R copy in this frame" : "no focus L copy in this frame";
+    else
+        why = ViewsLocked(e, tex, v);
     if (why) {
         NoComposeLocked(e, why);
         return nullptr;
     }
-    // Left eye: outer L is what its CEndEye wrote (the left Submit texture, or its clone). Right eye: focus R is what its
-    // CEndEye wrote (the right Submit texture, or its clone).
-    void* src = e ? g_run[FocusR].out : g_run[OuterL].out;
-    ID3D11Texture2D* game = nullptr;
-    if (FAILED(static_cast<IUnknown*>(src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&game)) || !game) {
-        NoComposeLocked(e, e ? "the focus R output is not an ID3D11Texture2D" : "the outer L output is not an ID3D11Texture2D");
-        return nullptr;
-    }
-    ID3D11Texture2D* outerTex = e ? copy.tex : game;
-    ID3D11Texture2D* focusTex = e ? game : copy.tex;
+    ID3D11Texture2D* game = v.game;
+    ID3D11Texture2D* outerTex = v.outer;
+    ID3D11Texture2D* focusTex = v.focus;
     const focus::Geometry& g = g_focus.geo;
-    EyeLayout l;
-    l.gridW = g.gridW;
-    l.gridH = g.gridH;
-    // The sizes the groups rendered at: their own with clones (M7.4), else the game's.
-    if (!TexSize(outerTex, l.outerW, l.outerH) || !TexSize(focusTex, l.focusTexW, l.focusTexH)) {
-        game->Release();
-        NoComposeLocked(e, "no size of the outer or focus texture");
-        return nullptr;
-    }
-    l.focusW = g.focusW;
-    l.focusH = g.focusH;
-    // The window the eye's focus group rendered (this frame's, checked above through `projected`).
-    const Run& foc = g_run[e ? FocusR : FocusL];
-    l.x0 = foc.x0;
-    l.y0 = foc.y0;
+    EyeLayout l = v.l;
     const Config& c = Cfg();
     l.marginPx = (float)c.quadMarginPx;
     l.smoothen = nr::Smoothen(c.smoothen);  // the ini's, the settings panel's or the NR test step's
@@ -2504,7 +2540,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         const unsigned upTo = (2u << g) - 1;
         if (g_focus.on && g_graph.ok && !g_frameSkip && (g_began & upTo) == upTo) {
             if (g == OuterR) CopyLocked(CopyOuterR, res);
-            if (g == FocusL && Cfg().quadCompose) CopyLocked(CopyFocusL, res);
+            if (g == FocusL && (Cfg().quadCompose || !g_composer.draw)) CopyLocked(CopyFocusL, res);
         }
     });
     hookprof::SetGroup(-1);
@@ -2924,12 +2960,13 @@ void LogStatsLocked(const Stats& s, const char* what) {
     double f = s.full ? (double)s.full : 1;
     Log("Quad stats%s: %llu in-game frames, %llu with all four eye groups, %llu partial; focus L swaps %llu (with VR eye "
         "data %llu), frames with the focus projection %llu, late restores %llu, frames with outputs other than the "
-        "Submit textures %llu; Submit composed L/R %llu/%llu, outer only L/R %llu/%llu, right game texture %llu; "
+        "Submit textures %llu; %s L/R %llu/%llu, outer only L/R %llu/%llu, right game texture %llu; "
         "outer-only frames %llu (focus group leaks %llu, tasks skipped so far %llu); CPU per group (CBeginEye to "
         "CEndEye, full frames): outer L %.2f ms, outer R %.2f ms, focus L %.2f ms, focus R %.2f ms",
         what, (unsigned long long)s.frames, (unsigned long long)s.full, (unsigned long long)s.partial,
         (unsigned long long)s.swaps, (unsigned long long)s.eyeSwaps, (unsigned long long)s.projected,
-        (unsigned long long)s.lateRestores, (unsigned long long)s.outNotSubmit, (unsigned long long)s.composed[0],
+        (unsigned long long)s.lateRestores, (unsigned long long)s.outNotSubmit,
+        g_composer.draw ? "Submit composed" : "views handed", (unsigned long long)s.composed[0],
         (unsigned long long)s.composed[1], (unsigned long long)s.outerOnly[0], (unsigned long long)s.outerOnly[1],
         (unsigned long long)s.rightAsIs, (unsigned long long)s.outerFrames, (unsigned long long)s.skipLeaks,
         (unsigned long long)g_skipped.load(), s.cpuMs[0] / f, s.cpuMs[1] / f, s.cpuMs[2] / f, s.cpuMs[3] / f);
@@ -3590,6 +3627,113 @@ void* PrepareSubmit(int eye, void* tex, bool fullBounds) {
         }
     });
     return out;
+}
+
+namespace {
+
+char g_noViews[160] = "";  // TakeViews: the last reason logged
+
+void NoViewsLocked(const char* why) {
+    if (strcmp(g_noViews, why) == 0) return;
+    snprintf(g_noViews, sizeof(g_noViews), "%s", why);
+    Log("Quad: no focus views for the runtime (%s): outer alone where this frame has it", why);
+}
+
+void Tangents(const focus::Eye& w, float outer[4], float focus[4]) {
+    // focus::Eye's b is the upper edge and t the lower one (y up).
+    const float o[4] = {w.l, w.r, w.b, w.t}, f[4] = {w.fl, w.fr, w.fb, w.ft};
+    memcpy(outer, o, sizeof(o));
+    memcpy(focus, f, sizeof(f));
+}
+
+const char* TakeViewsLocked(Views4& v) {
+    if (!g_focus.on || !g_graph.ok) return "no focus groups (no session sizes, a menu or a track loading)";
+    if (!g_began && !g_ended) return "no eye groups ran in this frame";
+    const bool fullFrame = g_began == 0xF && g_ended == 0xF;
+    if (!g_frameSkip) {
+        EyeSrc s[2];
+        const char* why = ViewsLocked(0, nullptr, s[0]);
+        if (!why) why = ViewsLocked(1, nullptr, s[1]);
+        // Watchdog: the focus groups ran, but their views keep missing.
+        if (fullFrame) {
+            g_noComposeRun = why ? g_noComposeRun + 1 : 0;
+            if (g_noComposeRun == kWatchFrames && g_execPatched && !g_autoOuter[0]) {
+                snprintf(g_autoOuter, sizeof(g_autoOuter), "%d frames without the focus views (%s)", kWatchFrames,
+                         why ? why : "see the Quad lines");
+                Log("Quad: watchdog: %s; OUTER ONLY from the next frame until the next builder call or the outer-only "
+                    "hotkey", g_autoOuter);
+            }
+        }
+        for (int e = 0; e < 2; ++e)
+            if (s[e].game) s[e].game->Release();  // the groups' own output, alive while the game keeps it
+        if (!why) {
+            for (int e = 0; e < 2; ++e) {
+                EyeViews& ev = v.eye[e];
+                ev.outer = s[e].outer;
+                ev.focus = s[e].focus;
+                ev.layout = s[e].l;
+                Tangents(g_run[e ? FocusR : FocusL].win, ev.outerTan, ev.focusTan);
+                ++g_st.composed[e];
+            }
+            g_noViews[0] = 0;
+            return nullptr;
+        }
+        NoViewsLocked(why);
+    }
+    // Outer alone: outer L as its group wrote it; outer R as its group wrote it in an outer-only frame, else this
+    // frame's copy (focus R wrote over it).
+    const Copy& copyR = g_copy[CopyOuterR];
+    void* outer[2] = {g_run[OuterL].out, g_frameSkip ? g_run[OuterR].out : copyR.frame ? copyR.tex : nullptr};
+    if ((g_ended & 0x3u) != 0x3u || !outer[0] || !outer[1]) {
+        ++g_st.rightAsIs;
+        return "no outer images of this frame";
+    }
+    for (int e = 0; e < 2; ++e) {
+        ID3D11Texture2D* t = nullptr;
+        if (FAILED(static_cast<IUnknown*>(outer[e])->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t)
+            return "an outer output is not an ID3D11Texture2D";
+        t->Release();
+        EyeViews& ev = v.eye[e];
+        const focus::Eye& w = WindowEyeLocked(e);
+        EyeLayout& l = ev.layout;
+        l.gridW = g_focus.geo.gridW;
+        l.gridH = g_focus.geo.gridH;
+        if (!TexSize(t, l.outerW, l.outerH)) return "no size of an outer texture";
+        l.focusTexW = l.outerW;
+        l.focusTexH = l.outerH;
+        l.focusW = g_focus.geo.focusW;
+        l.focusH = g_focus.geo.focusH;
+        l.x0 = w.x0;
+        l.y0 = w.y0;
+        ev.outer = ev.focus = t;
+        Tangents(w, ev.outerTan, ev.focusTan);
+    }
+    ++g_st.outerOnly[0];
+    ++g_st.outerOnly[1];
+    v.outerOnly = true;
+    return nullptr;
+}
+
+}  // namespace
+
+bool TakeViews(Views4& v, const char** why) {
+    v = Views4{};
+    const char* reason = "a fault in the render library";
+    bool ok = false;
+    if (!g_on)
+        reason = "quad views off";
+    else if (g_fault.load(std::memory_order_relaxed))
+        reason = "quad views stopped after a fault";
+    else
+        Guard("TakeViews", [&] {
+            std::lock_guard lock(g_m);
+            const char* r = TakeViewsLocked(v);
+            ok = !r;
+            reason = r ? r : "";
+        });
+    if (!ok) v = Views4{};
+    if (why) *why = ok ? "" : reason;
+    return ok;
 }
 
 void LogStats(bool totals) {
