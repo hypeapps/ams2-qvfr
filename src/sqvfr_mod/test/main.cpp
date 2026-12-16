@@ -173,6 +173,8 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
               answers(table->defer_swapchain_destroy, 0),
           "no live resolution, no focus DLSS, swapchains destroyed as the game does");
     Check(entry(&host) == table, "a second entry call: the same table");
+    Check(table->qvfr_set_gaze && table->qvfr_set_fixation_aim && table->qvfr_fixation_m && table->qvfr_note_views,
+          "convergence entries set (box centres, the depth's aim, the distance)");
 
     const size_t before = g_lines.size();
     Check(table->instance_created != nullptr, "instance_created set");
@@ -220,6 +222,12 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         Check(g_off.reason == SQVFR_QVFR_OFF_GAME_BUILD && Contains(g_off.detail, "can't run on this game build"),
               "qvfr_off: a game build the mod can't run on");
     }
+    // After a refused start the convergence entries do nothing: no boxes moved, no distance.
+    const float tan[2][2] = {{0.1f, 0}, {-0.1f, 0}};
+    const int32_t valid[2] = {1, 1};
+    table->qvfr_set_fixation_aim(table->self, tan[0], 1);
+    table->qvfr_set_gaze(table->self, tan, valid, 0);
+    Check(table->qvfr_fixation_m(table->self) == 0.0, "refused: qvfr_fixation_m answers 0 (parallel boxes)");
     return g_failures ? 1 : 0;
 }
 
@@ -280,6 +288,36 @@ int RunMaths() {
     Check(Near(a.uv[2][0], 0.25 * 0.5) && Near(a.uv[2][1], 0.3) && Near(a.uv[2][2], 0.25) && Near(a.uv[2][3], 0.4) &&
               Near(a.uv[3][0], 0.5 + 0.25 * 0.5),
           "atlas outer alone: each focus view is its window in its outer view");
+
+    // Box centres: tangents off the eye's axis to NDC of the eye's projection (left, right, up, down tangents).
+    const float fov[4] = {-1.2f, 0.9f, 1.0f, -1.1f};
+    float ndc[2];
+    TangentToNdc(fov, -0.15f, -0.05f, ndc);
+    Check(Near(ndc[0], 0) && Near(ndc[1], 0), "box centre: the projection's middle is NDC 0, 0");
+    TangentToNdc(fov, 0.9f, 1.0f, ndc);
+    Check(Near(ndc[0], 1) && Near(ndc[1], 1), "box centre: the right and upper edges are NDC 1, 1");
+    TangentToNdc(fov, -1.2f, -1.1f, ndc);
+    Check(Near(ndc[0], -1) && Near(ndc[1], -1), "box centre: the left and lower edges are NDC -1, -1");
+    TangentToNdc(fov, 0, 0, ndc);
+    Check(Near(ndc[0], 0.3f / 2.1f, 1e-6) && Near(ndc[1], 0.1f / 2.1f, 1e-6), "box centre: the eye's axis off-centre");
+    // A box converged at 0.25 m with a 63 mm IPD: about 0.126 to the nose in each eye.
+    const float sym[4] = {-1, 1, 1, -1};
+    TangentToNdc(sym, 0.126f, 0, ndc);
+    Check(Near(ndc[0], 0.126f, 1e-6) && Near(ndc[1], 0), "box centre: a symmetric FOV keeps the tangent");
+
+    // Frame records: one a frame, taken in order; an untaken older one is dropped.
+    RecordQueue<int> q;
+    int r = 0;
+    Check(!q.Take(r) && !q.Latest(r), "records: none at first");
+    Check(q.Push(1, 10) == 0 && q.Take(r) && r == 10 && !q.Take(r), "records: frame 1's taken");
+    Check(q.Push(2, 20) == 0 && q.Push(3, 30) == 1 && q.Count() == 1 && q.Take(r) && r == 30,
+          "records: frame 2's not taken before frame 3's: dropped, frame 3's taken");
+    Check(q.Latest(r) && r == 30, "records: the latest kept for the menu");
+    Check(q.Push(4, 40) == 0 && q.Push(4, 41) == 0 && q.Count() == 2 && q.Take(r) && r == 40 && q.Take(r) && r == 41,
+          "records: two of one frame both kept, in order");
+    q.Push(5, 50);
+    q.Clear();
+    Check(!q.Take(r) && q.Latest(r) && r == 50, "records: cleared at the session's end, the latest still known");
     return g_failures ? 1 : 0;
 }
 
