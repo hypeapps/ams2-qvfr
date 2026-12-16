@@ -3,7 +3,7 @@
 // exe started again with --case), since the mod checks for the proxy once per process:
 //   alone          the mod alone: entry refusals, then "standing by"
 //   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first: the mod says it is off
-//   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone
+//   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
@@ -22,6 +22,7 @@ namespace {
 
 std::vector<std::string> g_lines;
 int g_failures = 0;
+constexpr int kCaseSkipped = 3;
 
 void Check(bool ok, const char* what) {
     std::printf("  %s: %s\n", ok ? "ok  " : "FAIL", what);
@@ -88,7 +89,14 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         const std::wstring dll =
             WindowsPath(name == "proxy" ? L"" QVFR_TEST_PROXY_DLL : L"" QVFR_TEST_OPENCOMPOSITE_DLL);
         HMODULE loaded = LoadLibraryW(dll.c_str());
-        std::printf("  loaded %ls: %s (error %lu)\n", dll.c_str(), loaded ? "yes" : "no", loaded ? 0ul : GetLastError());
+        const DWORD error = loaded ? 0 : GetLastError();
+        std::printf("  loaded %ls: %s (error %lu)\n", dll.c_str(), loaded ? "yes" : "no", error);
+        // OpenComposite imports vulkan-1.dll, which machines without a GPU driver (CI runners) don't have.
+        if (!loaded && name == "opencomposite" && error == ERROR_MOD_NOT_FOUND &&
+            GetFileAttributesW(dll.c_str()) != INVALID_FILE_ATTRIBUTES && !LoadLibraryW(L"vulkan-1.dll")) {
+            std::printf("  skipped: no vulkan-1.dll on this machine\n");
+            return kCaseSkipped;
+        }
         if (!loaded)
             return 2;
     } else if (name != "alone") {
@@ -192,8 +200,8 @@ int wmain(int argc, wchar_t** argv) {
         GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        std::printf("case %ls: %s\n", name, code == 0 ? "PASS" : "FAIL");
-        if (code != 0)
+        std::printf("case %ls: %s\n", name, code == 0 ? "PASS" : code == kCaseSkipped ? "SKIPPED" : "FAIL");
+        if (code != 0 && code != kCaseSkipped)
             ++failed;
     }
     std::printf(failed ? "qvfr_sqvfr_mod_test: %d case(s) FAILED\n" : "qvfr_sqvfr_mod_test: PASS\n", failed);
