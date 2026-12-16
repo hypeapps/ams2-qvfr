@@ -1,9 +1,13 @@
 // Test of the Sim-QVFR mod without the game or Sim-QVFR: loads sim-qvfr-ams2-qvfr.dll, calls sqvfr_mod_entry with a
-// stand-in host and checks the table and the instance_created log line. Each case runs in a process of its own (this
-// exe started again with --case), since the mod checks for the proxy once per process:
-//   alone          the mod alone: entry refusals, then quad views with a fixed focus
+// stand-in host and checks the table, the instance_created log line and qvfr_start's refusals. Each case runs in a
+// process of its own (this exe started again with --case), since the mod checks for the proxy once per process:
+//   alone          the mod alone: entry refusals, then quad views with a fixed focus; qvfr_start refuses this exe (not
+//                  AMS2: no engine) as a game build it can't run on
 //   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first: the mod says it is off
+//                  and qvfr_start refuses as a game setting, naming the proxy
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
+// Before the cases, the mod's sizes and atlas layout (views.cpp, compiled in): the offer scale, the session sizes from
+// the size offered, and the atlas places.
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
@@ -17,6 +21,7 @@
 #include <vector>
 
 #include "mod_api.h"
+#include "views.h"
 
 namespace {
 
@@ -37,6 +42,28 @@ void HostLog(int32_t, const char* message) {
 int32_t HostDebugOff() { return 0; }
 const wchar_t* HostEmptyPath() { return L""; }
 int32_t HostNoSetting(const SqvfrHost*, const char*, char*, uint32_t) { return -1; }
+// The library's log goes beside the core's: a folder of the test's own under %TEMP%.
+const wchar_t* HostLogDir() {
+    static std::wstring dir = [] {
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        return std::wstring(tmp) + L"qvfr_sqvfr_mod_test";
+    }();
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir.c_str();
+}
+struct QvfrOff {
+    int calls = 0;
+    int32_t reason = -1;
+    std::string detail;
+} g_off;
+int32_t HostQvfrOff(const SqvfrHost*, int32_t reason, const char* detail) {
+    ++g_off.calls;
+    g_off.reason = reason;
+    g_off.detail = detail ? detail : "";
+    std::printf("  qvfr_off(%d): %s\n", reason, g_off.detail.c_str());
+    return g_off.calls == 1 ? 1 : 0;
+}
 
 SqvfrHost MakeHost(const char* gameId) {
     SqvfrHost host = {};
@@ -47,10 +74,11 @@ SqvfrHost MakeHost(const char* gameId) {
     host.log = HostLog;
     host.log_debug_on = HostDebugOff;
     host.ini_path = HostEmptyPath;
-    host.log_dir = HostEmptyPath;
+    host.log_dir = HostLogDir;
     host.captures_dir = HostEmptyPath;
     host.core_dir = HostEmptyPath;
     host.mod_setting = HostNoSetting;
+    host.qvfr_off = HostQvfrOff;
     return host;
 }
 
@@ -167,6 +195,91 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         Check(Contains(line, "; quad views with a fixed focus"), "line: quad views with a fixed focus");
         Check(!Contains(line, "proxy"), "line: no proxy");
     }
+
+    // qvfr_start with the core's defaults: never on this exe, and the core is told why.
+    Check(table->qvfr_start != nullptr && table->qvfr_offer_scale != nullptr, "qvfr_start and qvfr_offer_scale set");
+    if (!table->qvfr_start || !table->qvfr_offer_scale)
+        return 1;
+    SqvfrLayout layout = {};
+    layout.size = sizeof(layout);
+    layout.outer = 0.5;
+    layout.focus = layout.focusHeight = 0.35;
+    Check(table->qvfr_offer_scale(table->self, &layout) == 1.0, "offer scale 1 at the core's default sizes");
+    SqvfrQvfrStart start = {};
+    start.size = sizeof(start);
+    start.layout = &layout;
+    start.focusFraction = start.focusFractionY = 0.35;
+    start.ini = L"";
+    Check(table->qvfr_start(table->self, &start) == 0, "qvfr_start: refused");
+    Check(g_off.calls == 1, "qvfr_start: one qvfr_off");
+    if (name == "proxy") {
+        Check(g_off.reason == SQVFR_QVFR_OFF_GAME_SETTING && Contains(g_off.detail, "standalone AMS2 QVFR proxy") &&
+                  Contains(g_off.detail, "openvr_api.dll"),
+              "qvfr_off: a game setting, the proxy named");
+    } else {
+        Check(g_off.reason == SQVFR_QVFR_OFF_GAME_BUILD && Contains(g_off.detail, "can't run on this game build"),
+              "qvfr_off: a game build the mod can't run on");
+    }
+    return g_failures ? 1 : 0;
+}
+
+bool Near(double a, double b, double eps = 1e-6) { return a - b < eps && b - a < eps; }
+
+// The mod's maths (views.cpp) without the DLL.
+int RunMaths() {
+    std::printf("maths\n");
+    using namespace sqvfr_mod;
+    Check(OfferScale(0.5, 0.35, 0.35) == 1.0, "offer scale: focus smaller than outer: 1");
+    Check(Near(OfferScale(0.25, 1.4 * 0.4, 1.4 * 0.4), 2.24), "offer scale: the user's settings (25%, 140% x 40%): 2.24");
+    Check(Near(OfferScale(0.5, 0.35, 0.7), 1.4), "offer scale: the larger axis decides");
+    Check(OfferScale(0, 1, 1) == 1.0 && OfferScale(0.01, 1, 1) < 16, "offer scale: within (0, 16)");
+
+    // The default sizes on the Dream Air: native 6036 x 5056, outer 50%, focus 35%.
+    SessionSizes s = SizesFromOffer(3018, 2528, 0.5, 0.35, 0.35, 1.0);
+    Check(s.ok && s.nativeW == 6036 && s.nativeH == 5056, "sizes: the native eye from the size offered");
+    Check(s.gameW == 3018 && s.gameH == 2528 && s.outerW == 3018 && s.outerH == 2528, "sizes: outer at the game's size");
+    Check(s.focusW == 2113 && s.focusH == 1770, "sizes: focus at 35% of native");
+    // The user's core settings: outer 25%, focus 140% x 40% (0.56), offer scale 2.24: the game at 0.56 of native.
+    const uint32_t gw = 3380, gh = 2831;
+    s = SizesFromOffer(gw, gh, 0.25, 0.56, 0.56, 2.24);
+    Check(s.ok && s.gameW == gw && s.gameH == gh, "sizes: the game's targets are the size offered");
+    Check(s.nativeW == 6036 && s.nativeH == 5055, "sizes: native back from outer x scale");
+    Check(s.outerW == 1509 && s.outerH == 1264 && s.focusW == gw && s.focusH == gh,
+          "sizes: outer smaller, focus at the game's size");
+    // The user's box 40% x 35% at 140%: focus 0.56 x 0.49, the game 0.56 x 0.56; focus takes the game's size (fewer
+    // pixels to add than outer) so that only outer renders in clones.
+    s = SizesFromOffer(gw, gh, 0.25, 0.56, 0.49, 2.24);
+    Check(s.focusW == gw && s.focusH == gh && s.outerW == 1509 && std::strcmp(s.grown, "focus") == 0,
+          "sizes: focus shorter than the game: grown to it, outer alone in clones");
+    // A flat focus box (0.6 x 0.2 at outer 0.5): outer has fewer pixels to add.
+    s = SizesFromOffer(3622, 3034, 0.5, 0.6, 0.2, 1.2);
+    Check(s.outerW == 3622 && s.outerH == 3034 && s.focusH < 3034 && std::strcmp(s.grown, "outer") == 0,
+          "sizes: a flat focus box: outer grown to the game's size");
+    Check(std::strcmp(SizesFromOffer(3018, 2528, 0.5, 0.35, 0.35, 1.0).grown, "") == 0, "sizes: outer at the game's size: nothing grown");
+    Check(!SizesFromOffer(0, 0, 0.5, 0.35, 0.35, 1).ok && !SizesFromOffer(100, 100, 0, 0.35, 0.35, 1).ok,
+          "sizes: nothing offered or no layout: unusable");
+
+    const uint32_t outer[2][2] = {{3018, 2528}, {3018, 2528}};
+    const uint32_t focus[2][2] = {{2113, 1770}, {2113, 1770}};
+    const float window[2][4] = {{0.25f, 0.3f, 0.5f, 0.4f}, {0.25f, 0.3f, 0.5f, 0.4f}};
+    AtlasLayout a = LayoutAtlas(outer, focus, false, window);
+    Check(a.width == 6036 && a.height == 2528 + 1770, "atlas: two outer views over two focus views");
+    Check(a.view[1].x == 3018 && a.view[1].y == 0 && a.view[2].x == 0 && a.view[2].y == 2528 && a.view[3].x == 2113 &&
+              a.view[3].y == 2528,
+          "atlas: the views' places");
+    Check(Near(a.uv[0][2], 0.5) && Near(a.uv[1][0], 0.5) && Near(a.uv[2][1], 2528.0 / 4298) &&
+              Near(a.uv[3][2], 2113.0 / 6036) && Near(a.uv[3][3], 1770.0 / 4298),
+          "atlas: uv in SDK order");
+    // Focus larger than outer (clones on both): the focus row is the wider one.
+    const uint32_t big[2][2] = {{3380, 2831}, {3380, 2831}};
+    const uint32_t small[2][2] = {{1509, 1264}, {1509, 1264}};
+    a = LayoutAtlas(small, big, false, window);
+    Check(a.width == 6760 && a.height == 1264 + 2831, "atlas: a wider focus row sets the width");
+    a = LayoutAtlas(outer, focus, true, window);
+    Check(a.width == 6036 && a.height == 2528, "atlas outer alone: the outer row only");
+    Check(Near(a.uv[2][0], 0.25 * 0.5) && Near(a.uv[2][1], 0.3) && Near(a.uv[2][2], 0.25) && Near(a.uv[2][3], 0.4) &&
+              Near(a.uv[3][0], 0.5 + 0.25 * 0.5),
+          "atlas outer alone: each focus view is its window in its outer view");
     return g_failures ? 1 : 0;
 }
 
@@ -193,7 +306,8 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     std::printf("mod: %ls\n", modDll.c_str());
-    int failed = 0;
+    int failed = RunMaths() ? 1 : 0;
+    std::printf("maths: %s\n", failed ? "FAIL" : "PASS");
     for (const wchar_t* name : {L"alone", L"proxy", L"opencomposite"}) {
         std::wstring command = L"\"" + SelfPath() + L"\" --mod \"" + modDll + L"\" --case " + name;
         STARTUPINFOW si = {sizeof(si)};

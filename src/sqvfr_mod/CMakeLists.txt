@@ -19,10 +19,10 @@ target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_
 # The render library: the engine patches, the focus groups and their clones (the same as the standalone proxy's).
 target_link_libraries(sqvfr_mod_ams2_qvfr PRIVATE qvfr_render bcrypt d3d11 dxgi)
 
-# Test without the game: loads the mod DLL and calls sqvfr_mod_entry with a stand-in host, alone, beside the
-# standalone proxy and beside OpenComposite.
-add_executable(qvfr_sqvfr_mod_test test/main.cpp)
-target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE})
+# Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
+# qvfr_start with a stand-in host, alone, beside the standalone proxy and beside OpenComposite.
+add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp)
+target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"
                            QVFR_TEST_PROXY_DLL="$<TARGET_FILE:qvfr_proxy>"
