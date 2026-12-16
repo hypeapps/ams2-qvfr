@@ -130,6 +130,15 @@ add_custom_command(
   DEPENDS ${QVFR_WINDSCREEN_HLSL}
   COMMENT "fxc windscreen.hlsl"
   VERBATIM)
+set(QVFR_FIXATION_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fixation_depth.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/fixation_depth_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFixation /Vn kFixationDepthCS
+          /Fh ${QVFR_SHADER_OUT}/fixation_depth_cs.h ${QVFR_FIXATION_HLSL}
+  DEPENDS ${QVFR_FIXATION_HLSL}
+  COMMENT "fxc fixation_depth.hlsl"
+  VERBATIM)
 set(QVFR_IMAGECHECK_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/image_check.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/image_check_cs.h
@@ -155,7 +164,8 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
-            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h)
+            ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h
+            ${QVFR_SHADER_OUT}/fixation_depth_cs.h)
 target_include_directories(qvfr_render_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 add_library(qvfr_render STATIC
@@ -184,6 +194,7 @@ add_library(qvfr_render STATIC
   taa_views.cpp
   samplers.cpp
   far_plane.cpp
+  fixation_depth.cpp
   resolve.cpp
   hooks.cpp
   hook_prof.cpp
