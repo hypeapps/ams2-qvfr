@@ -357,6 +357,10 @@ extern "C" __declspec(dllexport) const char* VR_CALLTYPE VR_GetStringForHmdError
     return Ready() && g_fn.hmdError ? g_fn.hmdError(error) : kNoOrig;
 }
 
+// For the Sim-QVFR mod (src/sqvfr_mod/checks.cpp), read from the loaded proxy: 1 = this proxy passes through in this
+// process, 0 = it renders. A proxy without this export is older and always renders.
+extern "C" __declspec(dllexport) int ams2_qvfr_proxy_mode() { return qvfr::runtime::Passthrough() ? 1 : 0; }
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         // No DisableThreadLibraryCalls: the static CRT relies on thread notifications.
