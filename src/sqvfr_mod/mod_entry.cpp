@@ -141,7 +141,8 @@ public:
         cardNew_ = card_;
         const std::string cardLine = "ams2-qvfr: upscaling " + sqvfr_mod::DescribeUpscaling(card_) +
                                      (card_.on ? "; it replaces the game's TAA when TAA is on in the game"
-                                               : " (the mod's Upscaling card)");
+                                               : ": the game's own TAA or MSAA (the Upscaling card turns it on while "
+                                                 "the game runs)");
         Info(cardLine.c_str());
         // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
         if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
@@ -160,9 +161,11 @@ public:
         c.fixedSectionY = c.focusSectionY = static_cast<float>(fy);
         c.gazeKey = 0;
         c.testKey = 0;
-        // DLSS (or FSR) in place of the game's TAA on all four views, from the Upscaling card. Started below 100%,
-        // DLSS SR's hooks go in from the start; started at 100%, the first lower focus mode turns SR on live.
-        c.dlaa = card_.on;
+        // DLSS (or FSR) in place of the game's TAA on all four views. Its engine hooks go in at every start (where the
+        // game has TAA), so the Upscaling card switches between it and the game's TAA while the game runs; off, nothing
+        // of DLSS runs and the engine keeps its own jitter. Started below 100%, DLSS SR's hooks go in from the start;
+        // otherwise the first lower focus mode turns SR on live.
+        c.dlaa = true;
         c.dlaaSr = card_.on && card_.focusPercent < 100;
         c.dlaaFsrVersion = card_.fsrVersion;
         ApplyCard(c);
@@ -186,6 +189,8 @@ public:
             return false;
         }
         started_ = true;
+        if (!card_.on) qvfr::dlaa::SetGameTaaSwitch(1);  // from the first frame
+        upscalingOn_ = card_.on;
         qvfr::Log("Sim-QVFR: %s", cardLine.c_str() + 11);
         StartCardReader();
         char line[320];
@@ -465,8 +470,12 @@ private:
         card_ = u;
         Info(line.c_str());
         qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
+        if (u.on != was.on) {
+            qvfr::dlaa::SetGameTaaSwitch(u.on ? 0 : 1);  // at the next frame's start
+            upscalingOn_ = u.on;
+        }
         ApplyCard(qvfr::WritableCfg());
-        if (u.dlss5 && !was.dlss5) NoteDlss5Model();
+        if ((u.dlss5 && !was.dlss5) || (u.on && !was.on)) NoteDlss5Model();
     }
 
     // DLSS5's model is the player's (keepFiles in mod.json): without it NR stops at its first frame, the log says why.
@@ -480,8 +489,8 @@ private:
         qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
     }
 
-    // The card's live part (the library reads these each frame): the upscaler, the focus mode, the presets. The
-    // periphery is always DLAA. The switch and the FSR version wait for the next start.
+    // The card's live part (the library reads these each frame): the upscaler, the focus mode, the presets, DLSS5. The
+    // periphery is always DLAA. The switch goes through dlaa::SetGameTaaSwitch; the FSR version waits for the next start.
     void ApplyCard(qvfr::Config& c) const {
         c.dlaaUpscaler = card_.upscaler;
         c.dlaaRenderScale = c.dlaaOuterRenderScale = 1.0f;
@@ -489,12 +498,16 @@ private:
         c.dlaaOuterPreset = card_.peripheryPreset;
         c.dlaaFocusPreset = card_.focusPreset;
         // DLSS5 on the finished views (TakeViews), with DLSS's motion vectors and depth: not with FSR.
-        c.nrMode = c.dlaa && card_.dlss5 && card_.upscaler == 0 ? 2 : 0;
+        c.nrMode = card_.on && card_.dlss5 && card_.upscaler == 0 ? 2 : 0;
     }
 
     // For the stats line: the upscaler's state and its evaluations per atlas since the last line (4 with all views).
     std::string UpscalerState(uint64_t frames) {
-        if (!qvfr::Cfg().dlaa) return "off";
+        if (!upscalingOn_) {
+            evalsSeen_ = qvfr::dlaa::Evaluations();
+            leftSeen_ = qvfr::dlaa::Fallbacks();
+            return "off (the game's TAA or MSAA)";
+        }
         const uint64_t evals = qvfr::dlaa::Evaluations(), left = qvfr::dlaa::Fallbacks();
         char b[96];
         std::snprintf(b, sizeof b, " (%.2f evaluations per atlas, %llu TAA draws left to the game)",
@@ -642,6 +655,7 @@ private:
     const SqvfrHost* host_;
     const std::wstring proxy_;
     sqvfr_mod::Upscaling card_;  // the card as the render thread applied it
+    std::atomic<bool> upscalingOn_{false};  // card_.on, for the stats line on xrEndFrame's thread
     std::mutex cardM_;
     sqvfr_mod::Upscaling cardNew_;  // the reader thread's latest
     bool started_ = false;

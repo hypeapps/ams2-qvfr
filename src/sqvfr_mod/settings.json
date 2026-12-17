@@ -11,7 +11,7 @@
       "key": "upscaling",
       "type": "toggle",
       "label": "Upscaling",
-      "help": "Turning it on or off takes effect after you restart the game.",
+      "help": "Switches while you drive. Off: the game's own TAA.",
       "default": false
     },
     {

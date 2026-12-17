@@ -80,7 +80,7 @@ std::string UpscalingChanges(const Upscaling& was, const Upscaling& now) {
     std::string s;
     auto add = [&s](const std::string& part) { s += (s.empty() ? "" : ", ") + part; };
     constexpr const char* kNextStart = " (applies at the game's next start)";
-    if (now.on != was.on) add(std::string("upscaling ") + (now.on ? "on" : "off") + kNextStart);
+    if (now.on != was.on) add(std::string("upscaling ") + (now.on ? "on" : "off (the game's TAA)"));
     if (now.upscaler != was.upscaler) add(std::string("upscaler ") + Name(kUpscalers, now.upscaler));
     if (now.focusPercent != was.focusPercent) add("focus mode " + FocusMode(now.focusPercent));
     if (now.focusPreset != was.focusPreset) add(std::string("focus preset ") + Name(kFocusPresets, now.focusPreset));

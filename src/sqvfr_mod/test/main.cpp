@@ -575,10 +575,12 @@ int RunSettings() {
     live.focusPercent = 67;
     live.peripheryPreset = 6;
     Check(UpscalingChanges(on, live) == "focus mode Quality (67%), periphery preset F", "card change: live entries");
-    Check(UpscalingChanges(Upscaling{}, on) == "upscaling on (applies at the game's next start)" &&
-              UpscalingChanges(on, fsr) ==
-                  "upscaler AMD FSR, focus mode Balanced (58%), FSR version FSR 3.1 (applies at the game's next start)",
-          "card change: the switch and the FSR version at the next start");
+    Check(UpscalingChanges(Upscaling{}, on) == "upscaling on" &&
+              UpscalingChanges(on, Upscaling{}) == "upscaling off (the game's TAA)",
+          "card change: the switch, live");
+    Check(UpscalingChanges(on, fsr) ==
+              "upscaler AMD FSR, focus mode Balanced (58%), FSR version FSR 3.1 (applies at the game's next start)",
+          "card change: the FSR version at the next start");
 
     // settings.json: its defaults are the mod's, every option maps to a setting of its own.
     std::ifstream file(QVFR_TEST_SETTINGS_JSON, std::ios::binary);

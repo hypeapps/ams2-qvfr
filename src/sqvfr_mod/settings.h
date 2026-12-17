@@ -31,7 +31,7 @@ Upscaling ReadUpscaling(const std::function<bool(const char* key, std::string& v
 // For the core's log: "on: NVIDIA DLSS, periphery DLAA preset K, focus Quality (67%) preset default" or "off".
 std::string DescribeUpscaling(const Upscaling& u);
 // What changed from `was` to `now`, "focus mode Quality (67%), periphery preset F"; with " (applies at the game's next
-// start)" after the upscaling switch and the FSR version. Empty when nothing did.
+// start)" after the FSR version. Empty when nothing did.
 std::string UpscalingChanges(const Upscaling& was, const Upscaling& now);
 
 }  // namespace sqvfr_mod
