@@ -258,7 +258,10 @@ public:
         }
         endMark_ = false;
         inFrame_ = true;
-        qvfr::render::BeginFrame(false, qvfr::quad::FrameInputs{});
+        if (views && count >= 2) NoteEyes(views[0].orientation, views[1].orientation);
+        qvfr::quad::FrameInputs in;
+        in.eyesParallel = qvfr::Cfg().bonnetOneImage && eyesParallel_ == 1;
+        qvfr::render::BeginFrame(false, in);
         qvfr::gpu::FrameStart(++frameNo_);
         if (views && count >= 2)
             for (int e = 0; e < 2; ++e)
@@ -439,6 +442,18 @@ private:
         }
     }
 
+    // Whether the eyes look the same way (the bonnet reflection's one image for both needs it), each frame: the first
+    // views may come before tracking.
+    void NoteEyes(const float (&q0)[4], const float (&q1)[4]) {
+        const double turn = sqvfr_mod::EyesTurn(q0, q1);
+        if (turn < 0) return;
+        const int parallel = turn < sqvfr_mod::kEyesParallelRad;
+        if (parallel == eyesParallel_) return;
+        eyesParallel_ = parallel;
+        qvfr::Log("Eyes: the views are %s (angle between the eyes' orientations %.4f rad)",
+                  parallel ? "parallel" : "turned against each other", turn);
+    }
+
     // This frame's focus windows at the latest box centres (the library keeps them for the frame's focus groups).
     void PlaceWindow() {
         float ndc[2][2];
@@ -534,6 +549,7 @@ private:
     float gaze_[2][2] = {};                               // the latest box centres (tangents)
     uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
     uint64_t gazeFrames_ = 0, gazeSamples_ = 0;
+    int eyesParallel_ = -1;  // -1 until the views had two rotations
     std::recursive_mutex fixM_;  // the reader: started and stopped on the session's thread, asked from any (also inside it)
     sqvfr::Fixation fixation_;
     bool fixOn_ = false, fixLogged_ = false;

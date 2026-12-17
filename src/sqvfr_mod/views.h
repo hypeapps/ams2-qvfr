@@ -46,6 +46,12 @@ struct CheckWindow {
 };
 CheckWindow ImageCheckWindow(const float outerUv[4], const float focusUv[4], const float window[4]);
 
+// The angle in radians between the eyes' orientations (quaternions x, y, z, w, as OpenXR gives the views), the head's
+// turn being the same in both. Negative when one is not a rotation (an untracked view's zeros).
+double EyesTurn(const float q0[4], const float q1[4]);
+// Below this the eyes look the same way (about half a degree, as the standalone proxy's check of eye-to-head rotations).
+constexpr double kEyesParallelRad = 0.01;
+
 // A point given as tangents off the eye's axis (x right, y up) as NDC of the eye's full projection, whose edges are
 // fov's tangents: left, right, up, down (left and down negative). The core's box centres come as tangents, the render
 // library places the focus window from NDC.
