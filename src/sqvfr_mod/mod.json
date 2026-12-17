@@ -18,6 +18,7 @@
       "steamFolder": "Automobilista 2",
       "steamAppId": "1066890",
       "image": "separateViews",
+      "features": { "helmet": true, "fovCrop": true },
       "openvr": { "dll": "x64\\openvr_api.dll", "provide": "opencomposite" }
     }
   ]
