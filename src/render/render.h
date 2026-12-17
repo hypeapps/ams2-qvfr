@@ -30,6 +30,10 @@ void OnDevice(void* device);
 inline void* PrepareEye(int eye, void* tex, bool fullBounds) { return quad::PrepareSubmit(eye, tex, fullBounds); }
 // After the right eye's PrepareEye, before its real Submit: the frame is complete.
 void EndFrame();
+// For an entry whose frame generator reads the frame's inputs before EndFrame comes (the Sim-QVFR mod ends its frame at
+// the next xrLocateViews, the core reads in xrEndFrame): the frame's generation inputs completed now; EndFrame then
+// leaves them as they are.
+void SubmitInputs();
 // After the real Submit of the eye.
 void AfterEye(int eye);
 
