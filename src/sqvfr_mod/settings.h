@@ -20,9 +20,11 @@ struct Upscaling {
     bool operator==(const Upscaling&) const = default;
 };
 
-// The keys settings.json lists, in its order.
+// The keys the mod reads, in settings.json's order. dlss5 isn't on the card: only [mod_ams2-qvfr] dlss5=1 in
+// sim-qvfr.ini turns it on.
 constexpr const char* kUpscalingKeys[] = {"upscaling", "upscaler", "focus_mode", "focus_preset", "periphery_preset",
                                           "fsr_version", "dlss5"};
+constexpr const char* kOffCardKey = "dlss5";
 
 // `get(key, value)`: the setting's stored text, false when not set. A value not in settings.json's options reads as the
 // default.

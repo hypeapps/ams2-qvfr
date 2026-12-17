@@ -211,15 +211,15 @@ def breakages(docs):
                lambda s: next(e for e in s["settings"] if e.get("type") == "section").__setitem__("tab", "rendering")),
         broken("a choice's default not among its options", "settings.json",
                lambda s: first(s, "upscaler").__setitem__("default", "xess")),
-        broken("a key twice", "settings.json", lambda s: s["settings"].append(copy.deepcopy(first(s, "dlss5")))),
+        broken("a key twice", "settings.json", lambda s: s["settings"].append(copy.deepcopy(first(s, "upscaler")))),
         broken("show_if naming no setting", "settings.json",
                lambda s: first(s, "focus_mode").__setitem__("show_if", {"key": "nothing", "equals": True})),
         broken("enable_if with a value no option has", "settings.json",
                lambda s: first(s, "focus_preset").__setitem__("enable_if", {"key": "upscaler", "equals": "xess"})),
         broken("an option label over 24 characters", "settings.json",
                lambda s: first(s, "focus_mode")["options"][0].__setitem__("label", "x" * 25)),
-        broken("an unknown entry type", "settings.json", lambda s: first(s, "dlss5").__setitem__("type", "switch")),
-        broken("a key with a capital", "settings.json", lambda s: first(s, "dlss5").__setitem__("key", "DLSS5")),
+        broken("an unknown entry type", "settings.json", lambda s: first(s, "upscaling").__setitem__("type", "switch")),
+        broken("a key with a capital", "settings.json", lambda s: first(s, "upscaling").__setitem__("key", "Upscaling")),
         broken("patchesGameCode as text", "mod.json", lambda m: m.__setitem__("patchesGameCode", "yes")),
     ]
 

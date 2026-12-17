@@ -597,16 +597,18 @@ int RunSettings() {
         for (const Json& e : entries->items)
             if (const Json* key = e.get("key"))
                 byKey[key->s] = &e;
-    bool keys = byKey.size() == std::size(kUpscalingKeys);
+    bool keys = byKey.size() == std::size(kUpscalingKeys) - 1 && !byKey.count(kOffCardKey);
     v.clear();
     for (const char* key : kUpscalingKeys) {
+        if (std::strcmp(key, kOffCardKey) == 0)
+            continue;
         const auto it = byKey.find(key);
         const Json* def = it == byKey.end() ? nullptr : it->second->get("default");
         keys &= def != nullptr;
         if (def)
             v[key] = def->type == Json::Bool ? (def->b ? "1" : "0") : def->s;
     }
-    Check(keys, "settings.json: the mod's seven keys, each with a default");
+    Check(keys, "settings.json: the mod's keys but dlss5, each with a default");
     Check(ReadUpscaling(get) == Upscaling{}, "settings.json: its defaults are the mod's");
     bool options = true;
     for (const auto& [key, e] : byKey) {
