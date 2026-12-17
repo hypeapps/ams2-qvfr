@@ -103,6 +103,9 @@
 //                                     made-up game (framegen_headset.cpp)
 //   --openxr-path                     [runtime] path=openxr with the Valve DLL as the backend: loader environment,
 //                                     layer manifest, backend path (needs no SteamVR running)
+//   --passthrough                     started by Sim-QVFR's launcher (SIM_QVFR_INI): OpenComposite whatever path says,
+//                                     the backend's own interfaces, no layer; without it path's backend; OpenComposite
+//                                     missing (a stand-in backend in smoke_fake\, each case in a process of its own)
 //   --openxr                          [runtime] path=openxr for the other modes (with --scene: the scene through
 //                                     OpenComposite in proxy/qvfr/opencomposite/, the system's OpenXR runtime, our layer)
 //   --openxr-nolayer                  the same without our OpenXR layer (openxr_layer=0), for A/B
@@ -2970,6 +2973,8 @@ int main(int argc, char** argv) {
     int headsetArgs = 0;  // --framegen-headset: its first argument
     int openVrArgs = 0;   // --framegen-openvr: its first argument
     bool openxrPathTest = false;
+    bool passthroughTest = false;
+    const char* passthroughCase = "";
     bool xrGazeLayersTest = false;
     bool openxr = false;
     bool noLayer = false;
@@ -3042,6 +3047,10 @@ int main(int argc, char** argv) {
             break;
         }
         else if (!strcmp(argv[i], "--openxr-path")) openxrPathTest = true;
+        else if (!strcmp(argv[i], "--passthrough")) {
+            passthroughTest = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-') passthroughCase = argv[++i];
+        }
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
@@ -3101,6 +3110,9 @@ int main(int argc, char** argv) {
     }
     if (xrLayerTest) return RunXrLayer(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (openxrPathTest) return RunOpenXrPath(ExeDir() / L"proxy" / L"openvr_api.dll", home);
+    if (passthroughTest)
+        return RunPassthrough(ExeDir() / L"proxy" / L"openvr_api.dll", ExeDir() / L"smoke_fake" / L"openvr_api.dll", home,
+                              passthroughCase);
     if (xrGazeLayersTest) return RunXrGazeLayers(home);
     if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
         std::string base = scene > 0 ? kSceneIni : kBackgroundIni;

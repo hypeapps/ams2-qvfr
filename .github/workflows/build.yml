@@ -51,7 +51,7 @@ jobs:
                  -RedirectStandardOutput selftest.txt
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "qvfr_config --selftest: exit $($p.ExitCode)" }
-          foreach ($t in '--focus-geometry', '--focus-cull', '--xr-layer', '--xr-gaze-layers', '--framegen', '--framegen-inputs', '--framegen-warp', '--far-plane', '--fixation-depth') {
+          foreach ($t in '--focus-geometry', '--focus-cull', '--xr-layer', '--xr-gaze-layers', '--framegen', '--framegen-inputs', '--framegen-warp', '--far-plane', '--fixation-depth', '--passthrough') {
             & build/bin/Release/qvfr_proxy_smoke.exe $t
             if ($LASTEXITCODE -ne 0) { throw "qvfr_proxy_smoke $($t): exit $LASTEXITCODE" }
           }
