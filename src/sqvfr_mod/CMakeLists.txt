@@ -49,6 +49,7 @@ add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp)
 target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"
+                           QVFR_TEST_SETTINGS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/settings.json"
                            QVFR_TEST_PROXY_DLL="$<TARGET_FILE:qvfr_proxy>"
                            QVFR_TEST_OPENCOMPOSITE_DLL="${PROJECT_SOURCE_DIR}/third_party/opencomposite-1.0.1539/bin/win64/openvr_api.dll")
 target_compile_options(qvfr_sqvfr_mod_test PRIVATE /W4)

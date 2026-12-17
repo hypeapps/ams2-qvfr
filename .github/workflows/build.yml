@@ -58,6 +58,9 @@ jobs:
           # The Sim-QVFR mod's entry with a stand-in host, alone and beside the proxy and OpenComposite.
           & build/bin/Release/qvfr_sqvfr_mod_test.exe
           if ($LASTEXITCODE -ne 0) { throw "qvfr_sqvfr_mod_test: exit $LASTEXITCODE" }
+          # The mod's mod.json and settings.json against the SDK's schemas and the launcher's rules.
+          python tools/sqvfr_json_check.py --selftest
+          if ($LASTEXITCODE -ne 0) { throw "sqvfr_json_check: exit $LASTEXITCODE" }
 
       - name: Package
         id: package

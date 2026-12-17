@@ -8,6 +8,8 @@
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // Before the cases, the mod's sizes and atlas layout (views.cpp, compiled in): the offer scale, the session sizes from
 // the size offered, the atlas places, the image check window in the atlas, box centres, the eyes' turn, frame records.
+// The Upscaling card: settings.json's entries to the render library's settings (settings.cpp, compiled in), its defaults
+// the same as the mod's, and the start's log line with the stand-in host's values.
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
@@ -15,13 +17,20 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mod_api.h"
+#include "settings.h"
 #include "views.h"
 
 namespace {
@@ -42,7 +51,15 @@ void HostLog(int32_t, const char* message) {
 }
 int32_t HostDebugOff() { return 0; }
 const wchar_t* HostEmptyPath() { return L""; }
-int32_t HostNoSetting(const SqvfrHost*, const char*, char*, uint32_t) { return -1; }
+// The mod's settings as the host gives them ([mod_ams2-qvfr] of sim-qvfr.ini): none unless a case sets some.
+std::map<std::string, std::string> g_settings;
+int32_t HostSetting(const SqvfrHost*, const char* key, char* out, uint32_t size) {
+    const auto it = g_settings.find(key ? key : "");
+    if (it == g_settings.end() || !out || it->second.size() + 1 > size)
+        return -1;
+    std::memcpy(out, it->second.c_str(), it->second.size() + 1);
+    return static_cast<int32_t>(it->second.size());
+}
 // The library's log goes beside the core's: a folder of the test's own under %TEMP%.
 const wchar_t* HostLogDir() {
     static std::wstring dir = [] {
@@ -78,7 +95,7 @@ SqvfrHost MakeHost(const char* gameId) {
     host.log_dir = HostLogDir;
     host.captures_dir = HostEmptyPath;
     host.core_dir = HostEmptyPath;
-    host.mod_setting = HostNoSetting;
+    host.mod_setting = HostSetting;
     host.qvfr_off = HostQvfrOff;
     return host;
 }
@@ -213,7 +230,23 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     start.layout = &layout;
     start.focusFraction = start.focusFractionY = 0.35;
     start.ini = L"";
+    // The Upscaling card as the player set it: read once at the start, named in the core's log before the engine is
+    // patched (with the proxy the start refuses before it).
+    g_settings = {{"upscaling", "1"}, {"focus_mode", "67"}, {"focus_preset", "m"}, {"periphery_preset", "f"}};
+    const size_t beforeStart = g_lines.size();
     Check(table->qvfr_start(table->self, &start) == 0, "qvfr_start: refused");
+    bool cardLine = false;
+    for (size_t i = beforeStart; i < g_lines.size(); ++i)
+        cardLine |= g_lines[i] == "ams2-qvfr: upscaling on: NVIDIA DLSS, periphery DLAA preset F, focus Quality (67%) "
+                                  "preset M; it replaces the game's TAA when TAA is on in the game";
+    Check(cardLine == (name != "proxy"), name == "proxy" ? "qvfr_start: no upscaling line with the proxy"
+                                                         : "qvfr_start: the Upscaling card's values in the core's log");
+    g_settings.clear();
+    int32_t render[2] = {-1, -1}, output[2] = {-1, -1};
+    Check(table->qvfr_target_sizes != nullptr, "qvfr_target_sizes set");
+    if (table->qvfr_target_sizes)
+        table->qvfr_target_sizes(table->self, render, output);
+    Check(render[0] == 0 && render[1] == 0 && output[0] == 0 && output[1] == 0, "refused: target sizes 0");
     Check(g_off.calls == 1, "qvfr_start: one qvfr_off");
     if (name == "proxy") {
         Check(g_off.reason == SQVFR_QVFR_OFF_GAME_SETTING && Contains(g_off.detail, "standalone AMS2 QVFR proxy") &&
@@ -378,7 +411,217 @@ int RunMaths() {
     q.Push(5, 50);
     q.Clear();
     Check(!q.Take(r) && q.Latest(r) && r == 50, "records: cleared at the session's end, the latest still known");
+
+    // Box jumps: a centre more than a quarter of the box (box 40% x 35% of the eye: 0.2 x 0.175 in NDC) off the last.
+    const float still[2][2] = {{0, 0}, {0, 0}};
+    const float small1[2][2] = {{0.19f, 0.17f}, {-0.19f, -0.17f}};
+    const float rightX[2][2] = {{0, 0}, {0.21f, 0}};
+    const float leftY[2][2] = {{0, -0.18f}, {0, 0}};
+    Check(!BoxJump(still, still, 0.4, 0.35) && !BoxJump(still, small1, 0.4, 0.35), "box jumps: within a quarter: none");
+    Check(BoxJump(still, rightX, 0.4, 0.35), "box jumps: the right eye's centre across");
+    Check(BoxJump(still, leftY, 0.4, 0.35), "box jumps: the left eye's centre down");
+    Check(!BoxJump(still, rightX, 0.5, 0.35), "box jumps: a wider box, the same move: none");
     return g_failures ? 1 : 0;
+}
+
+// A small JSON reader for settings.json: objects, arrays, strings (an escaped character kept as it is), numbers, true,
+// false.
+struct Json {
+    enum Type { Null, Bool, Number, String, Array, Object } type = Null;
+    bool b = false;
+    double n = 0;
+    std::string s;
+    std::vector<Json> items;
+    std::vector<std::pair<std::string, Json>> members;
+    const Json* get(const char* key) const {
+        for (const auto& m : members)
+            if (m.first == key)
+                return &m.second;
+        return nullptr;
+    }
+};
+bool ParseJson(const char*& p, Json& out) {
+    auto skip = [&p] {
+        while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')
+            ++p;
+    };
+    auto text = [&p](std::string& t) {
+        if (*p != '"')
+            return false;
+        for (++p; *p && *p != '"'; ++p) {
+            if (*p == '\\' && p[1])
+                ++p;
+            t += *p;
+        }
+        if (*p != '"')
+            return false;
+        ++p;
+        return true;
+    };
+    skip();
+    if (*p == '{') {
+        out.type = Json::Object;
+        ++p;
+        skip();
+        if (*p == '}')
+            return ++p, true;
+        for (;;) {
+            std::pair<std::string, Json> m;
+            skip();
+            if (!text(m.first))
+                return false;
+            skip();
+            if (*p++ != ':' || !ParseJson(p, m.second))
+                return false;
+            out.members.push_back(std::move(m));
+            skip();
+            if (*p == ',') {
+                ++p;
+                continue;
+            }
+            return *p++ == '}';
+        }
+    }
+    if (*p == '[') {
+        out.type = Json::Array;
+        ++p;
+        skip();
+        if (*p == ']')
+            return ++p, true;
+        for (;;) {
+            Json item;
+            if (!ParseJson(p, item))
+                return false;
+            out.items.push_back(std::move(item));
+            skip();
+            if (*p == ',') {
+                ++p;
+                continue;
+            }
+            return *p++ == ']';
+        }
+    }
+    if (*p == '"') {
+        out.type = Json::String;
+        return text(out.s);
+    }
+    if (!std::strncmp(p, "true", 4) || !std::strncmp(p, "false", 5)) {
+        out.type = Json::Bool;
+        out.b = *p == 't';
+        p += out.b ? 4 : 5;
+        return true;
+    }
+    char* end = nullptr;
+    out.n = std::strtod(p, &end);
+    if (end == p)
+        return false;
+    out.type = Json::Number;
+    p = end;
+    return true;
+}
+
+// The Upscaling card (settings.cpp) and settings.json.
+int RunSettings() {
+    std::printf("settings\n");
+    const int failuresBefore = g_failures;
+    using namespace sqvfr_mod;
+    std::map<std::string, std::string> v;
+    const auto get = [&v](const char* key, std::string& value) {
+        const auto it = v.find(key);
+        if (it == v.end())
+            return false;
+        value = it->second;
+        return true;
+    };
+    Upscaling u = ReadUpscaling(get);
+    Check(u == Upscaling{} && !u.on && u.upscaler == 0 && u.focusPercent == 100 && u.focusPreset == 0 &&
+              u.peripheryPreset == 11 && u.fsrVersion == 0 && !u.dlss5,
+          "card: nothing set: off; DLSS, focus DLAA, presets NVIDIA's and K, FSR 4, no DLSS5");
+    v = {{"upscaling", "1"}, {"upscaler", "fsr"}, {"focus_mode", "50"}, {"focus_preset", "m"},
+         {"periphery_preset", "f"}, {"fsr_version", "3"}, {"dlss5", "1"}};
+    u = ReadUpscaling(get);
+    Check(u.on && u.upscaler == 1 && u.focusPercent == 50 && u.focusPreset == 13 && u.peripheryPreset == 6 &&
+              u.fsrVersion == 3 && u.dlss5,
+          "card: every entry changed: on, FSR, Performance, M, F, FSR 3.1, DLSS5");
+    bool modes = true;
+    for (const char* m : {"100", "77", "67", "58", "50"}) {
+        v = {{"focus_mode", m}};
+        modes &= ReadUpscaling(get).focusPercent == std::atoi(m);
+    }
+    Check(modes, "card: focus modes 100, 77, 67, 58, 50 percent");
+    v = {{"focus_preset", "k"}, {"periphery_preset", "k"}};
+    u = ReadUpscaling(get);
+    Check(u.focusPreset == 11 && u.peripheryPreset == 11, "card: preset K is NGX's 11");
+    v = {{"upscaling", "yes"}, {"upscaler", "xess"}, {"focus_mode", "33"}, {"focus_preset", "K"},
+         {"periphery_preset", ""}, {"fsr_version", "4"}, {"dlss5", "true"}};
+    Check(ReadUpscaling(get) == Upscaling{}, "card: values not in settings.json read as the defaults");
+
+    Upscaling on;
+    on.on = true;
+    Check(DescribeUpscaling(Upscaling{}) == "off", "card line: off");
+    Check(DescribeUpscaling(on) == "on: NVIDIA DLSS, periphery DLAA preset K, focus DLAA (100%) preset default",
+          "card line: on with the defaults");
+    Upscaling fsr = on;
+    fsr.upscaler = 1;
+    fsr.fsrVersion = 3;
+    fsr.focusPercent = 58;
+    Check(DescribeUpscaling(fsr) == "on: AMD FSR (FSR 3.1), periphery DLAA, focus Balanced (58%)", "card line: FSR");
+    Upscaling nr = on;
+    nr.dlss5 = true;
+    Check(DescribeUpscaling(nr) == "on: NVIDIA DLSS, periphery DLAA preset K, focus DLAA (100%) preset default, DLSS5 on",
+          "card line: DLSS5");
+    Check(UpscalingChanges(on, on).empty(), "card change: none");
+    Upscaling live = on;
+    live.focusPercent = 67;
+    live.peripheryPreset = 6;
+    Check(UpscalingChanges(on, live) == "focus mode Quality (67%), periphery preset F", "card change: live entries");
+    Check(UpscalingChanges(Upscaling{}, on) == "upscaling on (applies at the game's next start)" &&
+              UpscalingChanges(on, fsr) ==
+                  "upscaler AMD FSR, focus mode Balanced (58%), FSR version FSR 3.1 (applies at the game's next start)",
+          "card change: the switch and the FSR version at the next start");
+
+    // settings.json: its defaults are the mod's, every option maps to a setting of its own.
+    std::ifstream file(QVFR_TEST_SETTINGS_JSON, std::ios::binary);
+    std::stringstream text;
+    text << file.rdbuf();
+    const std::string json = text.str();
+    const char* p = json.c_str();
+    Json root;
+    const bool parsed = !json.empty() && ParseJson(p, root);
+    Check(parsed, "settings.json: read");
+    const Json* entries = parsed ? root.get("settings") : nullptr;
+    std::map<std::string, const Json*> byKey;
+    if (entries)
+        for (const Json& e : entries->items)
+            if (const Json* key = e.get("key"))
+                byKey[key->s] = &e;
+    bool keys = byKey.size() == std::size(kUpscalingKeys);
+    v.clear();
+    for (const char* key : kUpscalingKeys) {
+        const auto it = byKey.find(key);
+        const Json* def = it == byKey.end() ? nullptr : it->second->get("default");
+        keys &= def != nullptr;
+        if (def)
+            v[key] = def->type == Json::Bool ? (def->b ? "1" : "0") : def->s;
+    }
+    Check(keys, "settings.json: the mod's seven keys, each with a default");
+    Check(ReadUpscaling(get) == Upscaling{}, "settings.json: its defaults are the mod's");
+    bool options = true;
+    for (const auto& [key, e] : byKey) {
+        const Json* list = e->get("options");
+        if (!list)
+            continue;
+        std::vector<Upscaling> seen;
+        for (const Json& o : list->items) {
+            v = {{key, o.get("value") ? o.get("value")->s : ""}};
+            const Upscaling w = ReadUpscaling(get);
+            for (const Upscaling& x : seen)
+                options &= !(x == w);
+            seen.push_back(w);
+        }
+    }
+    Check(options, "settings.json: each option of a choice gives the mod a setting of its own");
+    return g_failures != failuresBefore ? 1 : 0;
 }
 
 }  // namespace
@@ -406,6 +649,9 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("mod: %ls\n", modDll.c_str());
     int failed = RunMaths() ? 1 : 0;
     std::printf("maths: %s\n", failed ? "FAIL" : "PASS");
+    const int settingsFailed = RunSettings();
+    std::printf("settings: %s\n", settingsFailed ? "FAIL" : "PASS");
+    failed += settingsFailed;
     for (const wchar_t* name : {L"alone", L"proxy", L"opencomposite"}) {
         std::wstring command = L"\"" + SelfPath() + L"\" --mod \"" + modDll + L"\" --case " + name;
         STARTUPINFOW si = {sizeof(si)};
