@@ -51,7 +51,7 @@ set_target_properties(qvfr_sqvfr_mod_test_old_proxy PROPERTIES OUTPUT_NAME openv
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
 # qvfr_start with a stand-in host, alone, beside the standalone proxy (rendering, passing through, older) and beside
 # OpenComposite.
-add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp)
+add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp status.cpp)
 target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"

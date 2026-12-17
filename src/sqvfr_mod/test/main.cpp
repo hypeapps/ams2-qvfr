@@ -13,8 +13,11 @@
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // Before the cases, the mod's sizes and atlas layout (views.cpp, compiled in): the offer scale, the session sizes from
 // the size offered, the atlas places, the image check window in the atlas, box centres, the eyes' turn, frame records.
-// The Upscaling card: settings.json's entries to the render library's settings (settings.cpp, compiled in), its defaults
-// the same as the mod's, and the start's log line with the stand-in host's values.
+// The cards: settings.json's entries to the render library's settings (settings.cpp, compiled in), its defaults the same
+// as the mod's, and the start's log line with the stand-in host's values. The status lines' texts, the overlay badge's
+// answer and the library logs kept (status.cpp, compiled in). Each case runs a copy of the mod's DLL in a folder of its
+// own, so that the status.json it writes there can be read: the line at instance_created at once, the start's a second
+// later (the mod's thread writes it). The render library's warnings reach the core's log.
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
@@ -36,6 +39,7 @@
 
 #include "mod_api.h"
 #include "settings.h"
+#include "status.h"
 #include "views.h"
 
 namespace {
@@ -107,6 +111,13 @@ SqvfrHost MakeHost(const char* gameId) {
 
 bool Contains(const std::string& text, const char* part) { return text.find(part) != std::string::npos; }
 
+std::string ReadFile(const std::wstring& path) {
+    std::ifstream f(path, std::ios::binary);
+    std::stringstream text;
+    text << f.rdbuf();
+    return text.str();
+}
+
 // " SHA256 " followed by 64 lowercase hex digits and " (<size> B)".
 bool HasExeHash(const std::string& line, uint64_t exeSize) {
     const size_t at = line.find(" SHA256 ");
@@ -161,7 +172,17 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         return 2;
     }
 
-    HMODULE mod = LoadLibraryW(modDll.c_str());
+    // The mod writes status.json beside its DLL: a copy in a folder of this case's own.
+    const std::wstring caseDir = std::wstring(HostLogDir()) + L"\\case-" + std::wstring(name.begin(), name.end());
+    CreateDirectoryW(caseDir.c_str(), nullptr);
+    const std::wstring modCopy = caseDir + L"\\sim-qvfr-ams2-qvfr.dll";
+    const std::wstring statusFile = caseDir + L"\\status.json";
+    DeleteFileW(statusFile.c_str());
+    if (!CopyFileW(modDll.c_str(), modCopy.c_str(), FALSE)) {
+        std::printf("  FAIL: can't copy the mod to %ls (error %lu)\n", modCopy.c_str(), GetLastError());
+        return 1;
+    }
+    HMODULE mod = LoadLibraryW(modCopy.c_str());
     if (!mod) {
         std::printf("  FAIL: can't load %ls (error %lu)\n", modDll.c_str(), GetLastError());
         return 1;
@@ -204,6 +225,7 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
               answers(table->defer_swapchain_destroy, 0),
           "no live resolution, no focus DLSS, swapchains destroyed as the game does");
     Check(entry(&host) == table, "a second entry call: the same table");
+    Check(answers(table->qvfr_multi_view, SQVFR_MULTI_VIEW_NONE), "qvfr_multi_view: none before QVFR starts");
     Check(table->qvfr_set_gaze && table->qvfr_set_fixation_aim && table->qvfr_fixation_m && table->qvfr_note_views,
           "convergence entries set (box centres, the depth's aim, the distance)");
 
@@ -234,6 +256,16 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         else
             Check(!Contains(line, "proxy"), "line: no proxy");
     }
+
+    // The Rendering card's line, written at once: the older proxy, or Sim-QVFR's start without QVFR (mode off).
+    const std::string status = ReadFile(statusFile);
+    std::printf("  status.json: %s", status.c_str());
+    Check(Contains(status, "\"state\":\"") &&
+              Contains(status, renders ? "Off: an older AMS2 QVFR standalone release in x64 renders the game itself. "
+                                         "Update the standalone release or uninstall it to use this mod."
+                                       : ": Sim-QVFR started the game without QVFR."),
+          renders ? "status: the older proxy turns the mod off, update or uninstall it"
+                  : "status: started without QVFR");
 
     // qvfr_start with the core's defaults: never on this exe, and the core is told why.
     Check(table->qvfr_start != nullptr && table->qvfr_offer_scale != nullptr, "qvfr_start and qvfr_offer_scale set");
@@ -282,6 +314,20 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         Check(g_off.reason == SQVFR_QVFR_OFF_GAME_BUILD && Contains(g_off.detail, "can't run on this game build"),
               "qvfr_off: a game build the mod can't run on");
     }
+    // The library's warning about this exe (not a known AMS2 build) in the core's log; the line a second later.
+    bool echoed = false;
+    for (size_t i = beforeStart; i < g_lines.size(); ++i)
+        echoed |= g_lines[i].rfind("ams2-qvfr: render library: WARNING: ", 0) == 0;
+    Check(echoed == !renders, renders ? "no render library lines with the proxy"
+                                      : "the render library's warning in the core's log");
+    Sleep(1500);
+    const std::string later = ReadFile(statusFile);
+    std::printf("  status.json: %s", later.c_str());
+    Check(Contains(later, renders ? "Off: an older AMS2 QVFR standalone release"
+                                  : ": this AMS2 build is new to this mod version. Check for a mod update."),
+          renders ? "status a second later: still the older proxy" : "status a second later: a game build it doesn't know");
+    Check(answers(table->qvfr_multi_view, SQVFR_MULTI_VIEW_NONE), "qvfr_multi_view: none after a refused start");
+
     // After a refused start the convergence entries do nothing: no boxes moved, no distance.
     const float tan[2][2] = {{0.1f, 0}, {-0.1f, 0}};
     const int32_t valid[2] = {1, 1};
@@ -669,7 +715,16 @@ int RunSettings() {
         for (const Json& e : entries->items)
             if (const Json* key = e.get("key"))
                 byKey[key->s] = &e;
-    bool keys = byKey.size() == std::size(kUpscalingKeys) - 1 && !byKey.count(kOffCardKey);
+    // The values: the Upscaling card's keys but dlss5 and the Rendering card's; the status lines apart.
+    bool keys = byKey.size() == std::size(kUpscalingKeys) - 1 + kRenderingCardKeys + 2 && !byKey.count(kOffCardKey);
+    for (size_t i = kRenderingCardKeys; i < std::size(kRenderingKeys); ++i)
+        keys &= !byKey.count(kRenderingKeys[i]);
+    for (const char* key : {kStateKey, kUpscalingStateKey}) {
+        const auto it = byKey.find(key);
+        const Json* type = it == byKey.end() ? nullptr : it->second->get("type");
+        const Json* status = it == byKey.end() ? nullptr : it->second->get("status");
+        keys &= type && type->s == "text" && status && status->b;
+    }
     v.clear();
     for (const char* key : kUpscalingKeys) {
         if (std::strcmp(key, kOffCardKey) == 0)
@@ -680,8 +735,17 @@ int RunSettings() {
         if (def)
             v[key] = def->type == Json::Bool ? (def->b ? "1" : "0") : def->s;
     }
-    Check(keys, "settings.json: the mod's keys but dlss5, each with a default");
-    Check(ReadUpscaling(get) == Upscaling{}, "settings.json: its defaults are the mod's");
+    for (size_t i = 0; i < kRenderingCardKeys; ++i) {
+        const auto it = byKey.find(kRenderingKeys[i]);
+        const Json* def = it == byKey.end() ? nullptr : it->second->get("default");
+        keys &= def != nullptr && def->type == Json::Bool;
+        if (def)
+            v[kRenderingKeys[i]] = def->b ? "1" : "0";
+    }
+    Check(keys, "settings.json: the cards' keys (not dlss5 and the keys off the cards), each with a default, and the "
+                "two status lines");
+    Check(ReadUpscaling(get) == Upscaling{} && ReadRendering(get) == Rendering{},
+          "settings.json: its defaults are the mod's");
     bool options = true;
     for (const auto& [key, e] : byKey) {
         const Json* list = e->get("options");
@@ -697,6 +761,104 @@ int RunSettings() {
         }
     }
     Check(options, "settings.json: each option of a choice gives the mod a setting of its own");
+
+    // The Rendering card and the keys off the cards.
+    v.clear();
+    Rendering r = ReadRendering(get);
+    Check(r == Rendering{} && r.mvr && !r.mvrInstancing && r.focusCull && r.sunEffects && r.bonnetFromOuter &&
+              r.bonnetOneImage && r.liveTrackFix && r.taaViews && r.taaMotionFix && RenderingChanged(r).empty(),
+          "rendering: nothing set: MVR and every effect on, nothing named");
+    v = {{"mvr", "0"},          {"mvr_instancing", "1"}, {"focus_cull", "0"},     {"sun_effects", "0"},
+         {"bonnet_from_outer", "0"}, {"bonnet_one_image", "0"}, {"live_track_fix", "0"}, {"taa_views", "0"},
+         {"taa_motion_fix", "0"}};
+    r = ReadRendering(get);
+    Check(!r.mvr && r.mvrInstancing && !r.focusCull && !r.sunEffects && !r.bonnetFromOuter && !r.bonnetOneImage &&
+              !r.liveTrackFix && !r.taaViews && !r.taaMotionFix,
+          "rendering: every key changed");
+    Check(RenderingChanged(r) == "mvr=0, mvr_instancing=1, focus_cull=0, sun_effects=0, bonnet_from_outer=0, "
+                                 "bonnet_one_image=0, live_track_fix=0, taa_views=0, taa_motion_fix=0",
+          "rendering: the changed keys named in qvfr.ini's names");
+    v = {{"mvr", "off"}, {"focus_cull", "false"}, {"sun_effects", ""}};
+    Check(ReadRendering(get) == Rendering{}, "rendering: values other than 1 and 0 read as the defaults");
+    v = {{"sun_effects", "0"}};
+    Check(RenderingChanged(ReadRendering(get)) == "sun_effects=0", "rendering: one key changed");
+    return g_failures != failuresBefore ? 1 : 0;
+}
+
+// The status lines (status.cpp): the launcher shows 160 characters of a line.
+int RunStatus() {
+    std::printf("status\n");
+    const int failuresBefore = g_failures;
+    using namespace sqvfr_mod;
+    const std::string clock = "19:21";
+    const std::string lines[] = {StateStarting(clock),        StateOn(clock, 1207, 809, 2112, 1769, MultiViewName(1)),
+                                 StateOlderProxy(),           StateWithoutQvfr(clock),
+                                 StateNewGameBuild(clock),    StateUnusableLayout(clock),
+                                 StateStopped(clock)};
+    bool fit = true;
+    for (const std::string& l : lines)
+        fit &= !l.empty() && l.size() <= kStatusMax;
+    Check(fit, "state lines: each fits the launcher's 160 characters");
+    Check(StateOn(clock, 1207, 809, 2112, 1769, MultiViewName(1)) ==
+              "On since 19:21: outer 1207 x 809, focus 2112 x 1769, MVR (NVIDIA)",
+          "state: on, the sizes and MVR");
+    Check(Contains(StateOlderProxy(), "older AMS2 QVFR standalone release") && Contains(StateOlderProxy(), "Update") &&
+              Contains(StateOlderProxy(), "uninstall"),
+          "state: the older proxy, update or uninstall it");
+    Check(std::strcmp(MultiViewName(0), "MVR off") == 0 && std::strcmp(MultiViewName(2), "MVR (instancing)") == 0 &&
+              std::strcmp(MultiViewName(3), "MVR stopped (see the log)") == 0,
+          "state: MVR's names");
+    Upscaling u;
+    Check(UpscalingStatus(u, false, false) == "Off: the game's own TAA or MSAA" &&
+              UpscalingStatus(u, true, true) == "Off: the game's own TAA or MSAA",
+          "upscaling line: off, whatever the library found");
+    u.on = true;
+    Check(UpscalingStatus(u, false, false) == "On: NVIDIA DLSS, periphery DLAA preset K, focus DLAA (100%) preset default",
+          "upscaling line: on");
+    Check(Contains(UpscalingStatus(u, true, false), "without TAA: turn TAA on and MSAA off"),
+          "upscaling line: the game's TAA missing");
+    u.dlss5 = true;
+    Check(Contains(UpscalingStatus(u, false, true), "; DLSS5 needs nvngx_dlssnr.dll") &&
+              UpscalingStatus(u, false, true).size() <= kStatusMax,
+          "upscaling line: DLSS5's model missing");
+    bool fitUp = true;
+    for (int up : {0, 1})
+        for (bool taa : {false, true})
+            for (bool nr : {false, true}) {
+                Upscaling w;
+                w.on = w.dlss5 = true;
+                w.upscaler = up;
+                w.focusPercent = 77;
+                w.focusPreset = 13;
+                w.peripheryPreset = 6;
+                w.fsrVersion = 3;
+                fitUp &= UpscalingStatus(w, taa, nr).size() <= kStatusMax;
+            }
+    Check(fitUp, "upscaling line: the longest fit");
+
+    Check(MultiViewAnswer(false, 1, false) == SQVFR_MULTI_VIEW_NONE, "badge: not started: none");
+    Check(MultiViewAnswer(true, 0, false) == SQVFR_MULTI_VIEW_NONE && MultiViewAnswer(true, 0, true) == SQVFR_MULTI_VIEW_NONE,
+          "badge: MVR off: none, also with outer alone");
+    Check(MultiViewAnswer(true, 1, false) == SQVFR_MULTI_VIEW_NVIDIA &&
+              MultiViewAnswer(true, 2, false) == SQVFR_MULTI_VIEW_SOFTWARE &&
+              MultiViewAnswer(true, 3, false) == SQVFR_MULTI_VIEW_FALLBACK,
+          "badge: NVIDIA's MVR, instancing, stopped");
+    Check(MultiViewAnswer(true, 1, true) == SQVFR_MULTI_VIEW_EYES_ONLY, "badge: outer alone: the eyes only");
+
+    std::vector<std::string> names;
+    for (int i = 0; i < 33; ++i) {
+        char n[64];
+        std::snprintf(n, sizeof n, "qvfr_202612%02d_120000_AMS2AVX.log", i);
+        names.push_back(n);
+    }
+    names.push_back("notes.txt");
+    names.push_back("qvfr.log");
+    const std::vector<std::string> old = OldLogs(names, 30);
+    Check(old.size() == 4 && old.front() == "qvfr_20261200_120000_AMS2AVX.log" &&
+              old.back() == "qvfr_20261203_120000_AMS2AVX.log",
+          "logs: 33 kept to 29 before this start's, the oldest first, other files left");
+    names.resize(29);
+    Check(OldLogs(names, 30).empty(), "logs: 29 and this start's: none removed");
     return g_failures != failuresBefore ? 1 : 0;
 }
 
@@ -728,6 +890,9 @@ int wmain(int argc, wchar_t** argv) {
     const int settingsFailed = RunSettings();
     std::printf("settings: %s\n", settingsFailed ? "FAIL" : "PASS");
     failed += settingsFailed;
+    const int statusFailed = RunStatus();
+    std::printf("status: %s\n", statusFailed ? "FAIL" : "PASS");
+    failed += statusFailed;
     for (const wchar_t* name : {L"alone", L"proxy", L"proxy-passthrough", L"old-proxy", L"opencomposite"}) {
         std::wstring command = L"\"" + SelfPath() + L"\" --mod \"" + modDll + L"\" --case " + name;
         STARTUPINFOW si = {sizeof(si)};
