@@ -43,14 +43,21 @@ add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD
           $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/$<TARGET_FILE_NAME:qvfr_nr_forwarder>
   VERBATIM)
 
+# A stand-in for a proxy older than the pass-through: openvr_api.dll in old_proxy\ beside the test.
+add_library(qvfr_sqvfr_mod_test_old_proxy SHARED test/old_proxy.cpp)
+set_target_properties(qvfr_sqvfr_mod_test_old_proxy PROPERTIES OUTPUT_NAME openvr_api
+                      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/old_proxy)
+
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
-# qvfr_start with a stand-in host, alone, beside the standalone proxy and beside OpenComposite.
+# qvfr_start with a stand-in host, alone, beside the standalone proxy (rendering, passing through, older) and beside
+# OpenComposite.
 add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp)
 target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"
                            QVFR_TEST_SETTINGS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/settings.json"
                            QVFR_TEST_PROXY_DLL="$<TARGET_FILE:qvfr_proxy>"
+                           QVFR_TEST_OLD_PROXY_DLL="$<TARGET_FILE:qvfr_sqvfr_mod_test_old_proxy>"
                            QVFR_TEST_OPENCOMPOSITE_DLL="${PROJECT_SOURCE_DIR}/third_party/opencomposite-1.0.1539/bin/win64/openvr_api.dll")
 target_compile_options(qvfr_sqvfr_mod_test PRIVATE /W4)
-add_dependencies(qvfr_sqvfr_mod_test sqvfr_mod_ams2_qvfr qvfr_proxy)
+add_dependencies(qvfr_sqvfr_mod_test sqvfr_mod_ams2_qvfr qvfr_proxy qvfr_sqvfr_mod_test_old_proxy)
