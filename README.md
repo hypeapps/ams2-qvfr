@@ -1,3 +1,5 @@
+![QuadView: quad views foveated rendering for Automobilista 2](.github/banner.png)
+
 # AMS2 QVFR
 
 **Experimental** quad views foveated rendering for Automobilista 2 in VR.
