@@ -198,8 +198,8 @@ bool LoadRuntime(const std::wstring& dllFolder, std::string& why) {
         why = bridge.failure = "AMD's FSR DLLs weren't loaded: " + refused;
         return false;
     }
-    why = bridge.failure =
-        "amd_fidelityfx_upscaler_dx12.dll and amd_fidelityfx_loader_dx12.dll aren't both in x64\\qvfr or beside the game";
+    why = bridge.failure = "amd_fidelityfx_upscaler_dx12.dll and amd_fidelityfx_loader_dx12.dll aren't both in " +
+                           RuntimeDirName() + " or beside the game";
     return false;
 }
 

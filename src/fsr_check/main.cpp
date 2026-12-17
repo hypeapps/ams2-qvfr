@@ -42,6 +42,8 @@ std::string Narrow(const std::wstring& w) {
     return s;
 }
 
+std::string RuntimeDirName() { return "x64\\qvfr"; }
+
 }  // namespace qvfr
 
 namespace {

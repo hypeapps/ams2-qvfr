@@ -404,7 +404,7 @@ nrbridge::Settings SettingsNow() {
     const Config& c = Cfg();
     nrbridge::Settings s = g_set;
     if (s.modelPath.empty()) {  // fixed for the session
-        const fs::path dir = ModuleDir() / L"qvfr";
+        const fs::path dir = RuntimeDir();
         s.modelPath = (dir / L"nvngx_dlssnr.dll").wstring();
         s.forwarderPath = (dir / L"nvngx.dll_qvfr_nr.dll").wstring();
         s.searchDir = dir.wstring();
@@ -472,8 +472,9 @@ void ProcessImpl(ID3D11DeviceContext* c, int view, ID3D11ShaderResourceView* srv
         }
         g_set = SettingsNow();
         g_bridge->Configure(g_set);
-        Log("NR: prototype NR-P1: the focus views' DLAA result goes through the D3D12 device%s",
-            g_set.model ? " and NVIDIA's Neural Rendering model (x64\\qvfr\\nvngx_dlssnr.dll)" : " and back (passthrough)");
+        Log("NR: prototype NR-P1: the focus views' DLAA result goes through the D3D12 device%s%s%s",
+            g_set.model ? " and NVIDIA's Neural Rendering model (" : " and back (passthrough)",
+            g_set.model ? RuntimeDirName().c_str() : "", g_set.model ? "\\nvngx_dlssnr.dll)" : "");
     } else {
         const nrbridge::Settings s = SettingsNow();
         if (!Same(s, g_set)) {

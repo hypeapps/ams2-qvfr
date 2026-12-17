@@ -479,6 +479,11 @@ fs::path BaseDir();                   // %QVFR_HOME% (tests) or x64\qvfr; %TEMP%
 // not writable, BaseDir's default.
 void SetBaseDir(const fs::path& dir);
 bool BaseDirIsFallback();             // BaseDir is the %TEMP% fallback
+// The upscalers' runtime files (nvngx_dlss.dll, AMD's FSR DLLs, DLSS5's loader and model): x64\qvfr, or an entry's own
+// folder set before render::Install.
+void SetRuntimeDir(const fs::path& dir);
+fs::path RuntimeDir();
+std::string RuntimeDirName();         // RuntimeDir for messages: x64\qvfr, or the entry's folder in full
 fs::path LogDir();
 fs::path LogFile();                   // this session's log
 fs::path IniFile();                   // qvfr.ini
