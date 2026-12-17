@@ -10,7 +10,7 @@
 //
 // The standalone release's proxy (x64\openvr_api.dll) may stay installed: started by Sim-QVFR's launcher, it passes
 // through to OpenComposite and installs nothing, and this mod runs. A proxy that renders (an older release) and this mod
-// must not run together: the mod then refuses QVFR and the headset says why.
+// must not run together: the mod then answers has_qvfr 0, so the core leaves the game to the proxy.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -85,8 +85,9 @@ public:
     // Checked once, at the entry: the proxy, when present, loaded OpenComposite and so came before OpenXR.
     explicit Ams2Qvfr(const SqvfrHost* host) : host_(host), proxy_(sqvfr_mod::FindStandaloneProxy()) {}
 
-    // Asked with the proxy loaded too: qvfr_start then refuses, so the headset says why.
-    int32_t has_qvfr() override { return 1; }
+    // A proxy that renders gets the game as without Sim-QVFR: a refused qvfr_start would leave the game the periphery's
+    // size (Sim-QVFR 2.0.4), so the proxy would render everything blurred.
+    int32_t has_qvfr() override { return ProxyRenders() ? 0 : 1; }
     int32_t qvfr_composable() override { return 0; }
     int32_t qvfr_compose_d3d11() override { return 1; }
     int32_t qvfr_eye_columns() override { return 0; }
@@ -107,8 +108,9 @@ public:
         line += hash.ok ? " SHA256 " + hash.sha256 + " (" + std::to_string(hash.size) + " B)"
                         : " SHA256 unknown (" + hash.error + ")";
         if (ProxyRenders()) {
-            line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_.path) +
-                    "), so this mod does nothing in this launch. Put OpenComposite in x64\\openvr_api.dll to use it";
+            line += "; off: the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                    ") renders this launch itself (a release without the pass-through to Sim-QVFR), so this mod stays "
+                    "off. To use this mod, update the standalone release or remove x64\\openvr_api.dll";
         } else {
             if (proxy_.passthrough)
                 line += "; the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
@@ -121,8 +123,8 @@ public:
 
     bool qvfr_start(const SqvfrQvfrStart& start) override {
         if (ProxyRenders()) {
-            const std::string why = "the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_.path) +
-                                    "): remove it from x64";
+            const std::string why = "the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                                    ") renders this launch itself: update the standalone release or remove it from x64";
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why.c_str());
             return false;
         }
