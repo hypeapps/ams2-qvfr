@@ -8,8 +8,9 @@
 // Convergence: the core turns the boxes by the distance qvfr_fixation_m gives, which its fixation reader takes from the
 // scene depth along qvfr_set_fixation_aim's direction; the render library hands that depth over at outer L's end.
 //
-// The standalone release's proxy (x64\openvr_api.dll) and this mod must not run together: with the proxy loaded, the
-// mod refuses QVFR and the headset says why.
+// The standalone release's proxy (x64\openvr_api.dll) may stay installed: started by Sim-QVFR's launcher, it passes
+// through to OpenComposite and installs nothing, and this mod runs. A proxy that renders (an older release) and this mod
+// must not run together: the mod then refuses QVFR and the headset says why.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -105,10 +106,13 @@ public:
         std::string line = "ams2-qvfr " QVFR_MOD_VERSION " (Sim-QVFR SDK " QVFR_SQVFR_SDK_VERSION "): " + exeName;
         line += hash.ok ? " SHA256 " + hash.sha256 + " (" + std::to_string(hash.size) + " B)"
                         : " SHA256 unknown (" + hash.error + ")";
-        if (!proxy_.empty()) {
-            line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
+        if (ProxyRenders()) {
+            line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_.path) +
                     "), so this mod does nothing in this launch. Put OpenComposite in x64\\openvr_api.dll to use it";
         } else {
+            if (proxy_.passthrough)
+                line += "; the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                        ") passes through to OpenComposite in this launch";
             line += "; quad views, the focus where Sim-QVFR places the boxes";
         }
         line += " (core QVFR mode " + (mode && *mode ? sqvfr_mod::Utf8(mode) : std::string("unknown")) + ")";
@@ -116,8 +120,8 @@ public:
     }
 
     bool qvfr_start(const SqvfrQvfrStart& start) override {
-        if (!proxy_.empty()) {
-            const std::string why = "the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
+        if (ProxyRenders()) {
+            const std::string why = "the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_.path) +
                                     "): remove it from x64";
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why.c_str());
             return false;
@@ -692,7 +696,11 @@ private:
     }
 
     const SqvfrHost* host_;
-    const std::wstring proxy_;
+    const sqvfr_mod::StandaloneProxy proxy_;
+
+    // The standalone proxy is loaded and renders this launch itself.
+    bool ProxyRenders() const { return !proxy_.path.empty() && !proxy_.passthrough; }
+
     sqvfr_mod::Upscaling card_;  // the card as the render thread applied it
     std::atomic<bool> upscalingOn_{false};  // card_.on, for the stats line on xrEndFrame's thread
     std::mutex cardM_;

@@ -36,7 +36,7 @@ bool ImageHasText(HMODULE module, std::string_view text) {
     return false;
 }
 
-std::wstring FindStandaloneProxy() {
+StandaloneProxy FindStandaloneProxy() {
     std::vector<HMODULE> modules(512);
     DWORD needed = 0;
     for (;;) {
@@ -60,9 +60,15 @@ std::wstring FindStandaloneProxy() {
         const size_t slash = path.find_last_of(L"\\/");
         const wchar_t* name = path.c_str() + (slash == std::wstring::npos ? 0 : slash + 1);
         const bool proxy = length && _wcsicmp(name, L"openvr_api.dll") == 0 && ImageHasText(module, kProxyMarker);
+        bool passthrough = false;
+        if (proxy) {
+            using ModeFn = int (*)();
+            const auto mode = reinterpret_cast<ModeFn>(GetProcAddress(module, kProxyModeExport));
+            passthrough = mode && mode() == 1;
+        }
         FreeLibrary(module);
         if (proxy)
-            return path;
+            return {path, passthrough};
     }
     return {};
 }
