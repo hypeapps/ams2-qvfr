@@ -5,36 +5,48 @@
 
 namespace sqvfr_mod {
 
-double OfferScale(double outer, double focus, double focusHeight) {
-    if (!(outer > 0)) return 1.0;
-    const double s = std::max({1.0, focus / outer, focusHeight / outer});
-    return std::isfinite(s) ? std::min(s, 15.99) : 1.0;
-}
-
 namespace {
+
+double Kept(double share) { return share > 0 && share <= 1 ? share : 1.0; }
 
 uint32_t Px(double v) { return static_cast<uint32_t>(std::clamp(std::lround(v), 16L, 16384L)); }
 
 }  // namespace
 
+bool Crop::On() const { return Kept(width) < 1 || Kept(height) < 1; }
+
+double OfferScale(double outer, double focus, double focusHeight, Crop crop) {
+    if (!(outer > 0)) return 1.0;
+    const double s = std::max({1.0, focus / (outer * Kept(crop.width)), focusHeight / (outer * Kept(crop.height))});
+    return std::isfinite(s) ? std::min(s, 15.99) : 1.0;
+}
+
 SessionSizes SizesFromOffer(uint32_t offeredW, uint32_t offeredH, double outer, double focus, double focusHeight,
-                            double scale) {
+                            double scale, Crop crop) {
     SessionSizes s;
     if (offeredW < 16 || offeredH < 16 || !(outer > 0) || !(focus > 0) || !(focusHeight > 0) || !(scale >= 1))
         return s;
-    s.nativeW = Px(offeredW / (outer * scale));
-    s.nativeH = Px(offeredH / (outer * scale));
+    const double cw = Kept(crop.width), ch = Kept(crop.height);
+    s.gridW = Px(offeredW / (outer * scale));
+    s.gridH = Px(offeredH / (outer * scale));
+    s.nativeW = Px(offeredW / (outer * cw * scale));
+    s.nativeH = Px(offeredH / (outer * ch * scale));
     s.gameW = offeredW;
     s.gameH = offeredH;
-    s.outerW = std::min(Px(s.nativeW * outer), offeredW);
-    s.outerH = std::min(Px(s.nativeH * outer), offeredH);
+    s.outerW = std::min(Px(s.gridW * outer), offeredW);
+    s.outerH = std::min(Px(s.gridH * outer), offeredH);
     s.focusW = std::min(Px(s.nativeW * focus), offeredW);
     s.focusH = std::min(Px(s.nativeH * focusHeight), offeredH);
     const bool outerFits = s.outerW == s.gameW && s.outerH == s.gameH;
     const bool focusFits = s.focusW == s.gameW && s.focusH == s.gameH;
     if (!outerFits && !focusFits) {
         const uint64_t game = uint64_t{s.gameW} * s.gameH;
-        if (game - uint64_t{s.focusW} * s.focusH <= game - uint64_t{s.outerW} * s.outerH) {
+        const uint64_t focusPx = uint64_t{s.focusW} * s.focusH, outerPx = uint64_t{s.outerW} * s.outerH;
+        const bool focusTakes = game - focusPx <= game - outerPx;
+        const uint64_t taker = focusTakes ? focusPx : outerPx;
+        if (crop.On() && static_cast<double>(game - taker) > kGrowWithCrop * static_cast<double>(taker)) {
+            s.bothInClones = true;
+        } else if (focusTakes) {
             s.focusW = s.gameW;
             s.focusH = s.gameH;
             s.grown = "focus";
