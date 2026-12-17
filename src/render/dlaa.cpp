@@ -2570,6 +2570,10 @@ void SetJitterSwitch(int mode) {
 
 bool DlssNow() { return g_installed && Wanted(); }
 
+uint64_t Evaluations() { return g_evals.load(std::memory_order_relaxed); }
+
+uint64_t Fallbacks() { return g_fallbacks.load(std::memory_order_relaxed); }
+
 void LogStats(bool totals) {
     if (!g_installed) return;
 #ifdef QVFR_HAVE_DLSS

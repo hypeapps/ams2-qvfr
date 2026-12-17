@@ -63,6 +63,9 @@ void SetJitterSwitch(int mode);
 // DLSS replaces the game's TAA in this frame (setting, hotkey, no failure); its evaluation stores outer's motion
 // vectors for focus (mvr_motion.h StoreOuter), so without it focus's velocity pass gets none from outer.
 bool DlssNow();
+// Any thread: the upscaler's evaluations (DLSS or FSR) and the TAA draws it left to the game, since the start.
+uint64_t Evaluations();
+uint64_t Fallbacks();
 void LogStats(bool totals);
 std::string Describe();  // one line for summary.txt
 void Shutdown();         // VR_Shutdown: DLSS features and NGX released

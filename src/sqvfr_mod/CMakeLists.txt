@@ -21,6 +21,21 @@ target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_
                            QVFR_SQVFR_SDK_VERSION="${SQVFR_SDK_VERSION}")
 # The render library: the engine patches, the focus groups and their clones (the same as the standalone proxy's).
 target_link_libraries(sqvfr_mod_ams2_qvfr PRIVATE qvfr_render bcrypt d3d11 dxgi)
+# The upscalers' runtime files beside the mod's DLL (qvfr::SetRuntimeDir), as the proxy has them in x64\qvfr.
+if(QVFR_HAVE_DLSS_SDK)
+  add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_DLSS_SDK}/bin/nvngx_dlss.dll
+            $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/nvngx_dlss.dll
+    VERBATIM)
+endif()
+if(QVFR_HAVE_FSR_SDK)
+  add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_FSR_SDK}/bin/amd_fidelityfx_loader_dx12.dll
+            $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/amd_fidelityfx_loader_dx12.dll
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_FSR_SDK}/bin/amd_fidelityfx_upscaler_dx12.dll
+            $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/amd_fidelityfx_upscaler_dx12.dll
+    VERBATIM)
+endif()
 
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
 # qvfr_start with a stand-in host, alone, beside the standalone proxy and beside OpenComposite.

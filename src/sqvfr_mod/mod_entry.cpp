@@ -27,6 +27,7 @@
 #include "atlas.h"
 #include "checks.h"
 #include "common.h"
+#include "dlaa.h"
 #include "gpu.h"
 #include "hooks.h"
 #include "image_check.h"
@@ -132,6 +133,8 @@ public:
             return false;
         }
         layout_ = L;
+        boxX_ = fx;
+        boxY_ = fy;
         scale_ = sqvfr_mod::OfferScale(L.outer, L.focus, L.focusHeight);
         const DevIni dev = ReadDevIni();
         card_ = ReadCard();
@@ -157,11 +160,17 @@ public:
         c.fixedSectionY = c.focusSectionY = static_cast<float>(fy);
         c.gazeKey = 0;
         c.testKey = 0;
-        c.dlaa = false;
+        // DLSS (or FSR) in place of the game's TAA on all four views, from the Upscaling card. Started below 100%,
+        // DLSS SR's hooks go in from the start; started at 100%, the first lower focus mode turns SR on live.
+        c.dlaa = card_.on;
+        c.dlaaSr = card_.on && card_.focusPercent < 100;
+        c.dlaaFsrVersion = card_.fsrVersion;
+        ApplyCard(c);
         c.framegenMode = qvfr::FramegenMode::Off;
-        c.nrMode = 0;
         c.warningBox = false;  // no message boxes in the headset's game
         c.resolveFail = dev.resolveFail;
+        // nvngx_dlss.dll and AMD's FSR DLLs beside the mod's DLL, not in the game's x64\qvfr.
+        qvfr::SetRuntimeDir(ModDir());
         qvfr::Log("Sim-QVFR: layout outer %.4f, focus %.4f x %.4f, focus box %.4f x %.4f, crop %.3f x %.3f; core focus "
                   "culling %d (scale %.2f); offer scale %.4f%s%s",
                   L.outer, L.focus, L.focusHeight, fx, fy, L.cropWidth, L.cropHeight, start.focusCull,
@@ -184,6 +193,13 @@ public:
                       L.outer, L.focus, L.focusHeight, fx, fy, scale_, qvfr::Narrow(qvfr::LogDir().wstring()).c_str());
         Info(line);
         return true;
+    }
+
+    // The game's eye targets: the views render into them (or, smaller, into a corner) and the atlas copies from them.
+    void qvfr_target_sizes(int32_t (&render)[2], int32_t (&output)[2]) override {
+        const bool known = started_ && sizes_.ok;
+        render[0] = output[0] = known ? static_cast<int32_t>(sizes_.gameW) : 0;
+        render[1] = output[1] = known ? static_cast<int32_t>(sizes_.gameH) : 0;
     }
 
     double qvfr_offer_scale(const SqvfrLayout& l) override {
@@ -231,6 +247,7 @@ public:
             records_.Clear();
         }
         qvfr::quad::LogStats(true);
+        qvfr::dlaa::LogStats(true);
         qvfr::Log("Sim-QVFR: session %d destroyed (thread %lu)", session_, GetCurrentThreadId());
     }
 
@@ -375,26 +392,30 @@ public:
         const int interval = qvfr::Cfg().statsIntervalS;
         if (interval <= 0 || now - statsT0_ < interval * 1000.0) return;
         qvfr::quad::LogStats(false);
+        qvfr::dlaa::LogStats(false);
         double ms[qvfr::gpu::kPhases] = {};
         for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
-        char line[640];
+        const uint64_t frames = atlas_.TakeFrames();
+        char line[900];
         const uint64_t requests = fixRequests_.exchange(0), refused = fixRefused_.exchange(0);
         const qvfr::imgcheck::Counts check = qvfr::imgcheck::GetCounts();
         std::snprintf(line, sizeof line, "ams2-qvfr: last %.0f s: %llu atlases (%llu of them outer alone), %llu frames "
                       "without one, %llu frame records dropped untaken; box centres in %llu frames (%llu from eye "
                       "tracking); depth reads %llu (%llu refused), distance %.2f m; image check: %llu compared, %llu "
-                      "mismatches, %llu warnings; GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
-                      (now - statsT0_) / 1000, (unsigned long long)atlas_.TakeFrames(), (unsigned long long)outerOnly_,
+                      "mismatches, %llu warnings; box jumps %llu; upscaler %s; GPU per frame outer L %.2f, outer R %.2f, "
+                      "focus L %.2f, focus R %.2f ms",
+                      (now - statsT0_) / 1000, (unsigned long long)frames, (unsigned long long)outerOnly_,
                       (unsigned long long)noViews_, (unsigned long long)dropped_, (unsigned long long)gazeFrames_,
                       (unsigned long long)gazeSamples_, (unsigned long long)requests, (unsigned long long)refused,
                       qvfr_fixation_m(), (unsigned long long)(check.compared - checkSeen_.compared),
                       (unsigned long long)(check.bad - checkSeen_.bad),
-                      (unsigned long long)(check.warnings - checkSeen_.warnings), ms[0], ms[1], ms[2], ms[3]);
+                      (unsigned long long)(check.warnings - checkSeen_.warnings), (unsigned long long)boxJumps_,
+                      UpscalerState(frames).c_str(), ms[0], ms[1], ms[2], ms[3]);
         checkSeen_ = check;
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
         statsT0_ = now;
-        outerOnly_ = noViews_ = dropped_ = gazeFrames_ = gazeSamples_ = 0;
+        outerOnly_ = noViews_ = dropped_ = gazeFrames_ = gazeSamples_ = boxJumps_ = 0;
         std::fill(std::begin(gpuMs_), std::end(gpuMs_), 0.0);
         std::fill(std::begin(gpuN_), std::end(gpuN_), 0u);
     }
@@ -442,6 +463,32 @@ private:
         card_ = u;
         Info(line.c_str());
         qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
+        ApplyCard(qvfr::WritableCfg());
+    }
+
+    // The card's live part (the library reads these each frame): the upscaler, the focus mode, the presets. The
+    // periphery is always DLAA. The switch and the FSR version wait for the next start.
+    void ApplyCard(qvfr::Config& c) const {
+        c.dlaaUpscaler = card_.upscaler;
+        c.dlaaRenderScale = c.dlaaOuterRenderScale = 1.0f;
+        c.dlaaFocusRenderScale = static_cast<float>(card_.focusPercent) / 100.0f;
+        c.dlaaOuterPreset = card_.peripheryPreset;
+        c.dlaaFocusPreset = card_.focusPreset;
+    }
+
+    // For the stats line: the upscaler's state and its evaluations per atlas since the last line (4 with all views).
+    std::string UpscalerState(uint64_t frames) {
+        if (!qvfr::Cfg().dlaa) return "off";
+        const uint64_t evals = qvfr::dlaa::Evaluations(), left = qvfr::dlaa::Fallbacks();
+        char b[96];
+        std::snprintf(b, sizeof b, " (%.2f evaluations per atlas, %llu TAA draws left to the game)",
+                      frames ? static_cast<double>(evals - evalsSeen_) / static_cast<double>(frames) : 0.0,
+                      (unsigned long long)(left - leftSeen_));
+        evalsSeen_ = evals;
+        leftSeen_ = left;
+        std::string s = qvfr::dlaa::Describe();
+        if (s.rfind("DLAA: ", 0) == 0) s = s.substr(6);
+        return s + b;
     }
 
     // The core's fixation reader on the game's device, once the library has it; the library then hands over the depth.
@@ -502,6 +549,9 @@ private:
     void PlaceWindow() {
         float ndc[2][2];
         for (int e = 0; e < 2; ++e) sqvfr_mod::TangentToNdc(fov_[e], gaze_[e][0], gaze_[e][1], ndc[e]);
+        if (placed_ && sqvfr_mod::BoxJump(placedNdc_, ndc, boxX_, boxY_)) ++boxJumps_;
+        std::memcpy(placedNdc_, ndc, sizeof(ndc));
+        placed_ = true;
         qvfr::quad::SetGaze(true, ndc[0], ndc[1], false);
     }
 
@@ -596,6 +646,11 @@ private:
     float gaze_[2][2] = {};                               // the latest box centres (tangents)
     uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
     uint64_t gazeFrames_ = 0, gazeSamples_ = 0;
+    double boxX_ = 1, boxY_ = 1;   // the focus box as shares of the eye's image
+    float placedNdc_[2][2] = {};   // the box centres last placed
+    bool placed_ = false;
+    uint64_t boxJumps_ = 0;        // placements more than a quarter of the box off the last
+    uint64_t evalsSeen_ = 0, leftSeen_ = 0;  // the upscaler's counts at the last stats line
     int eyesParallel_ = -1;  // -1 until the views had two rotations
     std::recursive_mutex fixM_;  // the reader: started and stopped on the session's thread, asked from any (also inside it)
     sqvfr::Fixation fixation_;
