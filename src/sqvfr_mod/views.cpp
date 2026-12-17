@@ -60,6 +60,13 @@ SessionSizes SizesFromOffer(uint32_t offeredW, uint32_t offeredH, double outer, 
     return s;
 }
 
+bool SameView(const float (&a)[2][4], const float (&b)[2][4]) {
+    for (int e = 0; e < 2; ++e)
+        for (int k = 0; k < 4; ++k)
+            if (!(std::fabs(a[e][k] - b[e][k]) <= 2e-3f)) return false;
+    return true;
+}
+
 AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], bool outerOnly,
                         const float window[2][4]) {
     AtlasLayout a;

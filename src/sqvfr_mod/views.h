@@ -37,6 +37,10 @@ constexpr double kGrowWithCrop = 0.01;
 SessionSizes SizesFromOffer(uint32_t offeredW, uint32_t offeredH, double outer, double focus, double focusHeight,
                             double scale, Crop crop = {});
 
+// Whether two frames' eye tangents (left, right, up, down per eye) are the same view: within the render library's
+// check of the engine's tangents.
+bool SameView(const float (&a)[2][4], const float (&b)[2][4]);
+
 // The atlas: outer L | outer R over focus L | focus R. view[v] in pixels, uv[v] = u0, v0, du, dv in SDK order (0-1
 // outer L/R, 2-3 focus L/R).
 struct Rect {
