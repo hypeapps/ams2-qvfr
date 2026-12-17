@@ -83,6 +83,17 @@ AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], 
     return a;
 }
 
+CheckWindow ImageCheckWindow(const float outerUv[4], const float focusUv[4], const float window[4]) {
+    CheckWindow w;
+    for (int k = 0; k < 2; ++k) {
+        w.focusOffset[k] = focusUv[k];
+        w.focusScale[k] = focusUv[2 + k];
+        w.outerOffset[k] = outerUv[k] + window[k] * outerUv[2 + k];
+        w.outerScale[k] = window[2 + k] * outerUv[2 + k];
+    }
+    return w;
+}
+
 void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]) {
     const float w = fov[1] - fov[0], h = fov[2] - fov[3];
     ndc[0] = w != 0 ? (2 * tanX - (fov[0] + fov[1])) / w : 0;

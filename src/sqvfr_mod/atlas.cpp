@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "gpu.h"
+#include "image_check.h"
 #include "views.h"
 
 namespace sqvfr_mod {
@@ -81,6 +82,13 @@ ID3D11Texture2D* Atlas::Build(ID3D11DeviceContext* ctx, const qvfr::quad::Views4
             return nullptr;
         }
         desc_ = n;
+        ID3D11Device* srvDev = nullptr;
+        ctx->GetDevice(&srvDev);
+        if (!srvDev || FAILED(srvDev->CreateShaderResourceView(tex_, nullptr, &srv_))) {
+            srv_ = nullptr;
+            qvfr::Log("Sim-QVFR atlas: no shader view of the atlas; no image check");
+        }
+        if (srvDev) srvDev->Release();
         qvfr::Log("Sim-QVFR atlas: %u x %u fmt %d (%s); outer %ux%u + %ux%u fmt %d, focus %ux%u + %ux%u fmt %d",
                   a.width, a.height, (int)fmt, v.outerOnly ? "outer alone" : "four views", outer[0][0], outer[0][1],
                   outer[1][0], outer[1][1], (int)d[0].Format, focus[0][0], focus[0][1], focus[1][0], focus[1][1],
@@ -90,11 +98,27 @@ ID3D11Texture2D* Atlas::Build(ID3D11DeviceContext* ctx, const qvfr::quad::Views4
     for (int i = 0; i < copies; ++i) ctx->CopySubresourceRegion(tex_, 0, a.view[i].x, a.view[i].y, 0, src[i], 0, nullptr);
     for (int i = 0; i < 4; ++i)
         for (int k = 0; k < 4; ++k) uv[i][k] = a.uv[i][k];
+    // Outer alone would only be compared with itself.
+    if (srv_ && !v.outerOnly) {
+        for (int e = 0; e < 2; ++e) {
+            const CheckWindow c = ImageCheckWindow(a.uv[e], a.uv[2 + e], window[e]);
+            qvfr::imgcheck::Window w;
+            for (int k = 0; k < 2; ++k) {
+                w.focusOffset[k] = c.focusOffset[k];
+                w.focusScale[k] = c.focusScale[k];
+                w.outerOffset[k] = c.outerOffset[k];
+                w.outerScale[k] = c.outerScale[k];
+            }
+            qvfr::imgcheck::Frame(ctx, e, srv_, srv_, fmt, w);
+        }
+    }
     ++frames_;
     return tex_;
 }
 
 void Atlas::Release() {
+    if (srv_) srv_->Release();
+    srv_ = nullptr;
     if (tex_) tex_->Release();
     tex_ = nullptr;
     desc_ = {};

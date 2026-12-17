@@ -13,7 +13,8 @@ namespace sqvfr_mod {
 class Atlas {
 public:
     // Copies this frame's views into the atlas (made again when their sizes, format or the device change) and writes
-    // their places into `uv`. Null when it can't (`why`, logged by the caller).
+    // their places into `uv`. With the focus views in it, each eye goes to the render library's image check (focus
+    // against its window in outer; it measures once a second per eye). Null when it can't (`why`, logged by the caller).
     ID3D11Texture2D* Build(ID3D11DeviceContext* ctx, const qvfr::quad::Views4& v, float uv[4][4], const char** why);
     void Release();
     // Atlases built since the last call.
@@ -21,6 +22,7 @@ public:
 
 private:
     ID3D11Texture2D* tex_ = nullptr;
+    ID3D11ShaderResourceView* srv_ = nullptr;  // for the image check; null when it could not be made
     D3D11_TEXTURE2D_DESC desc_{};
     uint32_t gen_ = 0;
     uint64_t frames_ = 0;
