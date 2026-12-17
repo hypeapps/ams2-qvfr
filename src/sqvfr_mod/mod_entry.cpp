@@ -22,9 +22,11 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "atlas.h"
 #include "checks.h"
@@ -50,6 +52,8 @@
 namespace {
 
 constexpr char kGameId[] = "ams2";
+// The render library's logs kept in its folder (the core keeps as many session logs).
+constexpr size_t kKeepLogs = 30;
 // Render library warnings and errors copied to the core's session log per launch (the rest are counted).
 constexpr int kEchoLines = 20;
 
@@ -168,6 +172,7 @@ public:
         Info(cardLine.c_str());
         // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
         if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
+        RemoveOldLogs();
         qvfr::SetLogEcho(&EchoSink);
         qvfr::Log("ams2-qvfr " QVFR_MOD_VERSION " Sim-QVFR mod (SDK " QVFR_SQVFR_SDK_VERSION "), render library log");
         qvfr::Config& c = qvfr::WritableCfg();
@@ -552,6 +557,16 @@ private:
     void NoteUpscalingStatus() {
         status_.Set(sqvfr_mod::kUpscalingStateKey,
                     sqvfr_mod::UpscalingStatus(card_, gameTaaMissing_.load(), dlss5Missing_));
+    }
+
+    // The library's log folder keeps the newest kKeepLogs logs, this start's among them. Before its first line.
+    static void RemoveOldLogs() {
+        std::vector<std::string> names;
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(qvfr::LogDir(), ec))
+            names.push_back(qvfr::Narrow(e.path().filename().wstring()));
+        for (const std::string& name : sqvfr_mod::OldLogs(std::move(names), kKeepLogs))
+            std::filesystem::remove(qvfr::LogDir() / qvfr::Widen(name), ec);
     }
 
     // The library's warnings and errors, on the thread that logged them: to the core's session log (the logs a report
