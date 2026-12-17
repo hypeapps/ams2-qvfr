@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <mutex>
 #include <thread>
@@ -66,16 +67,37 @@ void LogRaw(const char* text) {
     }
 }
 
+namespace {
+
+std::atomic<LogEcho> g_echo{nullptr};
+
+void LogLine(const char* id, const char* text) {
+    char line[4200];
+    snprintf(line, sizeof(line), "[%10.1f] %s", NowMs(), text);
+    LogRaw(line);
+    const LogEcho echo = g_echo.load(std::memory_order_relaxed);
+    if (echo && (strstr(text, "WARNING:") || strstr(text, "ERROR"))) {
+        try {
+            echo(id, text);
+        } catch (...) {
+        }
+    }
+}
+
+}  // namespace
+
+void SetLogEcho(LogEcho echo) { g_echo.store(echo, std::memory_order_relaxed); }
+
 void Log(const char* fmt, ...) {
     char buf[4096];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    char line[4200];
-    snprintf(line, sizeof(line), "[%10.1f] %s", NowMs(), buf);
-    LogRaw(line);
+    LogLine(nullptr, buf);
 }
+
+void LogFinding(const char* id, const char* line) { LogLine(id, line); }
 
 std::string Narrow(const std::wstring& w) {
     if (w.empty()) return {};

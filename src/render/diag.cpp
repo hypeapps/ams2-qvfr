@@ -131,7 +131,9 @@ void Report(Level level, const char* id, const char* fmt, ...) {
         }
         if (level == Level::Serious) g_serious.push_back(text);
     }
-    Log("%s: %s", level == Level::Info ? "Note" : "WARNING", text);
+    char line[2100];
+    snprintf(line, sizeof(line), "%s: %s", level == Level::Info ? "Note" : "WARNING", text);
+    LogFinding(id, line);
 }
 
 void Set(const char* key, const std::string& value) {

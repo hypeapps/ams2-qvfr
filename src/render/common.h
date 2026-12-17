@@ -21,6 +21,11 @@ double NowMs();                    // since proxy start, monotonic clock
 std::string LocalTimeStamp();      // YYYYMMDD_HHMMSS
 void Log(const char* fmt, ...);    // one line in the log file (with time), flushed after every line
 void LogRaw(const char* text);     // without the time prefix
+// An entry's copy of the log lines with "WARNING:" or "ERROR" (none by default): called on the thread that logs, with
+// the finding's id for diag::Report's lines and null for the others. It must not log through Log.
+using LogEcho = void (*)(const char* id, const char* line);
+void SetLogEcho(LogEcho echo);
+void LogFinding(const char* id, const char* line);  // Log("%s", line), echoed with `id`
 std::string Narrow(const std::wstring& w);
 std::wstring Widen(const std::string& s);
 
