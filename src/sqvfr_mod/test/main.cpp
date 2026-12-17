@@ -225,6 +225,13 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     layout.outer = 0.5;
     layout.focus = layout.focusHeight = 0.35;
     Check(table->qvfr_offer_scale(table->self, &layout) == 1.0, "offer scale 1 at the core's default sizes");
+    layout.outer = 0.2;
+    layout.cropWidth = 0.9;
+    layout.cropHeight = 0.8;
+    const double cropScale = table->qvfr_offer_scale(table->self, &layout) - 0.35 / 0.16;
+    Check(cropScale < 1e-9 && cropScale > -1e-9, "offer scale with the core's view crop");
+    layout.outer = 0.5;
+    layout.cropWidth = layout.cropHeight = 0;
     SqvfrQvfrStart start = {};
     start.size = sizeof(start);
     start.layout = &layout;
@@ -300,6 +307,52 @@ int RunMaths() {
     Check(std::strcmp(SizesFromOffer(3018, 2528, 0.5, 0.35, 0.35, 1.0).grown, "") == 0, "sizes: outer at the game's size: nothing grown");
     Check(!SizesFromOffer(0, 0, 0.5, 0.35, 0.35, 1).ok && !SizesFromOffer(100, 100, 0, 0.35, 0.35, 1).ok,
           "sizes: nothing offered or no layout: unusable");
+    Check(s.gridW == s.nativeW && s.gridH == s.nativeH && !s.bothInClones, "sizes: without a crop the grid is the native eye");
+
+    // The view crop (SqvfrLayout cropWidth / cropHeight). The user's settings: native 6034 x 5054, outer 20%, focus 35%.
+    Check(!Crop{}.On() && !Crop{0, 1.5}.On() && Crop{0.9, 1}.On(), "crop: on only with a kept share below 1");
+    Check(Near(OfferScale(0.2, 0.35, 0.35), 1.75) && Near(OfferScale(0.2, 0.35, 0.35, {1, 1}), 1.75),
+          "offer scale: no crop as before");
+    // top 15, bottom 5, outer 10, inner 0: 90% x 80% kept.
+    const Crop cropA{0.9, 0.8};
+    Check(Near(OfferScale(0.2, 0.35, 0.35, cropA), 0.35 / 0.16), "offer scale: the crop's tighter axis decides");
+    s = SizesFromOffer(2375, 1768, 0.2, 0.35, 0.35, 0.35 / 0.16, cropA);
+    Check(s.ok && s.gameW == 2375 && s.gameH == 1768, "crop: the game's targets are the size offered");
+    Check(s.nativeW == 6032 && s.nativeH == 5051, "crop: the native eye from the offer and the kept share");
+    Check(s.gridW == 5429 && s.gridH == 4041, "crop: the 1:1 grid is the native eye's pixels over the cropped view");
+    Check(s.outerW == 1086 && s.outerH == 808, "crop: outer at its density over the cropped view");
+    Check(s.focusW == 2111 && s.focusH == 1768, "crop: focus as without the crop");
+    Check(s.bothInClones && std::strcmp(s.grown, "") == 0, "crop: the targets wider than focus: both in clones");
+    // Without the crop's sizes (the mod before the crop) the focus views lost the kept share of their density.
+    const SessionSizes old = SizesFromOffer(1900, 1415, 0.2, 0.35, 0.35, 1.75);
+    Check(old.focusW < 1901 && old.focusH < 1416 && s.focusW > old.focusW + 200, "crop: focus keeps its size");
+    // top 10, bottom 10: growing focus to 2639 x 1768 would add 0.93 MP to save 0.24 MP of outer.
+    s = SizesFromOffer(2639, 1768, 0.2, 0.35, 0.35, 0.35 / 0.16, {1, 0.8});
+    Check(s.bothInClones && s.focusW == 2111 && s.outerW == 1206 && s.outerH == 808, "crop: top and bottom: both in clones");
+    // 10% on every side: the crop has the box's shape, focus fits the game's targets.
+    s = SizesFromOffer(2112, 1769, 0.2, 0.35, 0.35, 0.35 / 0.16, {0.8, 0.8});
+    Check(!s.bothInClones && s.focusW == 2112 && s.focusH == 1769 && s.outerW == 965 && s.outerH == 809,
+          "crop: a crop of the box's shape: focus at the game's size, outer in clones");
+    s = SizesFromOffer(2111, 1768, 0.2, 0.35, 0.35, 0.35 / 0.16, {0.8, 0.8});
+    Check(!s.bothInClones && s.focusW == 2111 && s.focusH == 1768, "crop: a pixel of rounding: focus clamped to the game's");
+    // A box a little flatter than the crop (35% x 34.9%): 5 rows short, under 1% of focus: grown, not both in clones.
+    s = SizesFromOffer(2112, 1769, 0.2, 0.35, 0.349, 0.35 / 0.16, {0.8, 0.8});
+    Check(!s.bothInClones && std::strcmp(s.grown, "focus") == 0 && s.focusH == 1769,
+          "crop: focus a few rows short of the game's size: grown, not both in clones");
+    // Outer larger than focus (periphery 50%): the targets are the cropped outer, focus in clones.
+    s = SizesFromOffer(2715, 2021, 0.5, 0.35, 0.35, 1.0, cropA);
+    Check(s.outerW == 2715 && s.outerH == 2021 && s.focusW < 2715 && !s.bothInClones && s.nativeW == 6033,
+          "crop: outer larger than focus: outer at the game's size, its targets smaller");
+
+    // The view the game renders against the one located now.
+    const float startView[2][4] = {{-1.2f, 0.9f, 1.0f, -1.1f}, {-0.9f, 1.2f, 1.0f, -1.1f}};
+    float sameView[2][4], croppedView[2][4];
+    std::memcpy(sameView, startView, sizeof(sameView));
+    std::memcpy(croppedView, startView, sizeof(croppedView));
+    sameView[1][3] += 0.001f;
+    croppedView[0][2] -= 0.21f;
+    Check(SameView(startView, sameView), "view: within the library's tangent check: the same");
+    Check(!SameView(startView, croppedView), "view: a crop changed in the menu: another view");
 
     const uint32_t outer[2][2] = {{3018, 2528}, {3018, 2528}};
     const uint32_t focus[2][2] = {{2113, 1770}, {2113, 1770}};
