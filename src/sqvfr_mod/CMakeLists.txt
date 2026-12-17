@@ -36,6 +36,12 @@ if(QVFR_HAVE_FSR_SDK)
             $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/amd_fidelityfx_upscaler_dx12.dll
     VERBATIM)
 endif()
+# DLSS5's loader: the player's nvngx_dlssnr.dll goes beside it (mod.json keepFiles keeps it through updates).
+add_dependencies(sqvfr_mod_ams2_qvfr qvfr_nr_forwarder)
+add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:qvfr_nr_forwarder>
+          $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/$<TARGET_FILE_NAME:qvfr_nr_forwarder>
+  VERBATIM)
 
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
 # qvfr_start with a stand-in host, alone, beside the standalone proxy and beside OpenComposite.

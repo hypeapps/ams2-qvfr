@@ -166,6 +166,7 @@ public:
         c.dlaaSr = card_.on && card_.focusPercent < 100;
         c.dlaaFsrVersion = card_.fsrVersion;
         ApplyCard(c);
+        NoteDlss5Model();
         c.framegenMode = qvfr::FramegenMode::Off;
         c.warningBox = false;  // no message boxes in the headset's game
         c.resolveFail = dev.resolveFail;
@@ -460,10 +461,23 @@ private:
         }
         if (u == card_) return;
         const std::string line = "ams2-qvfr: settings changed: " + sqvfr_mod::UpscalingChanges(card_, u);
+        const sqvfr_mod::Upscaling was = card_;
         card_ = u;
         Info(line.c_str());
         qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
         ApplyCard(qvfr::WritableCfg());
+        if (u.dlss5 && !was.dlss5) NoteDlss5Model();
+    }
+
+    // DLSS5's model is the player's (keepFiles in mod.json): without it NR stops at its first frame, the log says why.
+    void NoteDlss5Model() {
+        if (!qvfr::Cfg().nrMode) return;
+        const std::wstring model = ModDir() + L"\\nvngx_dlssnr.dll";
+        if (GetFileAttributesW(model.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+        const std::string line = "ams2-qvfr: DLSS5 needs nvngx_dlssnr.dll (NVIDIA's model, not included) in " +
+                                 sqvfr_mod::Utf8(ModDir());
+        Info(line.c_str());
+        qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
     }
 
     // The card's live part (the library reads these each frame): the upscaler, the focus mode, the presets. The
@@ -474,6 +488,8 @@ private:
         c.dlaaFocusRenderScale = static_cast<float>(card_.focusPercent) / 100.0f;
         c.dlaaOuterPreset = card_.peripheryPreset;
         c.dlaaFocusPreset = card_.focusPreset;
+        // DLSS5 on the finished views (TakeViews), with DLSS's motion vectors and depth: not with FSR.
+        c.nrMode = c.dlaa && card_.dlss5 && card_.upscaler == 0 ? 2 : 0;
     }
 
     // For the stats line: the upscaler's state and its evaluations per atlas since the last line (4 with all views).
