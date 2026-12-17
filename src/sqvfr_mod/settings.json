@@ -8,6 +8,12 @@
       "help": "Quad views drawn by the game's own engine. Their sizes and the focus area are on Sim-QVFR's Resolution and Foveation cards."
     },
     {
+      "key": "state",
+      "type": "text",
+      "status": true,
+      "label": "Status"
+    },
+    {
       "key": "mvr",
       "type": "toggle",
       "label": "Multi-View Rendering (MVR)",
@@ -20,6 +26,12 @@
       "tab": "picture",
       "label": "Upscaling",
       "help": "Replaces the game's TAA with NVIDIA DLSS or AMD FSR on the periphery and the focus area. Turn TAA on in the game's graphics options."
+    },
+    {
+      "key": "upscaling_state",
+      "type": "text",
+      "status": true,
+      "label": "Status"
     },
     {
       "key": "upscaling",

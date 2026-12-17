@@ -14,7 +14,7 @@ configure_file(${CMAKE_CURRENT_BINARY_DIR}/mod.json.new ${CMAKE_CURRENT_BINARY_D
 # settings.json: the Rendering and Upscaling cards, on Sim-QVFR's own Picture tab (their sections' "tab"; without a
 # layout.json the game keeps the core's Picture and Headset tabs, and the launcher adds the mod's sections to them).
 sqvfr_add_mod(ams2_qvfr
-  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp
+  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp status.cpp
   MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/mod.json
   SETTINGS settings.json)
 target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
