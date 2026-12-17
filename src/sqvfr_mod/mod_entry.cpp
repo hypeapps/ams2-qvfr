@@ -168,6 +168,24 @@ public:
         c.fixedSectionY = c.focusSectionY = static_cast<float>(fy);
         c.gazeKey = 0;
         c.testKey = 0;
+        // The Rendering card and the keys off the cards (qvfr.ini's [mvr] and [debug] names).
+        const sqvfr_mod::Rendering r = sqvfr_mod::ReadRendering(
+            [this](const char* key, std::string& value) { return sqvfr::setting(host_, key, value); });
+        c.mvr = r.mvr;
+        c.mvrInstancing = r.mvr && r.mvrInstancing;
+        c.mvrVsPatch = c.mvrPsPatch = c.mvrGbuffer = c.mvr;
+        c.focusCull = r.focusCull;
+        c.sunEffects = r.sunEffects;
+        c.bonnetFromOuter = r.bonnetFromOuter;
+        c.bonnetOneImage = r.bonnetOneImage;
+        c.liveTrackFix = r.liveTrackFix;
+        c.taaViews = r.taaViews;
+        c.taaMotionFix = r.taaMotionFix;
+        if (const std::string changed = sqvfr_mod::RenderingChanged(r); !changed.empty()) {
+            const std::string line = "ams2-qvfr: settings other than the defaults: " + changed;
+            Info(line.c_str());
+            qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
+        }
         // DLSS (or FSR) in place of the game's TAA on all four views. Its engine hooks go in at every start (where the
         // game has TAA), so the Upscaling card switches between it and the game's TAA while the game runs; off, nothing
         // of DLSS runs and the engine keeps its own jitter. Started below 100%, DLSS SR's hooks go in from the start;

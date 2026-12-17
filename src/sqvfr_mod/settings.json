@@ -2,6 +2,20 @@
   "settings": [
     {
       "type": "section",
+      "id": "rendering",
+      "tab": "picture",
+      "label": "Rendering",
+      "help": "Quad views drawn by the game's own engine. Their sizes and the focus area are on Sim-QVFR's Resolution and Foveation cards."
+    },
+    {
+      "key": "mvr",
+      "type": "toggle",
+      "label": "Multi-View Rendering (MVR)",
+      "help": "Each eye's periphery pass also draws its focus view, which saves CPU time. NVIDIA cards use NVIDIA's MVR, AMD cards instancing. Applies after you restart the game.",
+      "default": true
+    },
+    {
+      "type": "section",
       "id": "upscaling",
       "tab": "picture",
       "label": "Upscaling",
