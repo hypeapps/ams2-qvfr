@@ -19,7 +19,8 @@ That gives you headroom for higher settings or a steadier frame rate.
   headset's refresh rate.
 - **OpenXR or OpenVR.** Works with SteamVR, Pimax Play, Meta and Varjo Base, and on Linux with Proton.
 
-**This tool will always be free and open source, with no subscriptions, memberships or donations.
+> [!NOTE]
+> **This tool will always be free and open source, with no subscriptions, memberships or donations.
 You can support the project by testing and sending logs.**
 
 ## Install
