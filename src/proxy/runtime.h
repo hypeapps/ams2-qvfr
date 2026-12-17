@@ -9,6 +9,12 @@
 
 namespace qvfr::runtime {
 
+// Pass-through: Sim-QVFR's launcher started the game (SIM_QVFR_INI), so the Sim-QVFR mod renders this launch. The proxy
+// then loads OpenComposite whatever [runtime] path says, installs nothing and hands the game the backend's own interfaces.
+// Decided once, when the proxy loads: the core sets SIM_QVFR_INI itself later in some launches, which must not change it.
+void DecidePassthrough();
+bool Passthrough();
+
 // After LoadConfig, before the backend is loaded. Returns the backend's full path (empty = could not build one).
 std::wstring Prepare(HMODULE self);
 // Startup log: backend, environment set for the loader, OpenXR implicit layers in the registry (with their state).
