@@ -22,6 +22,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "atlas.h"
 #include "checks.h"
@@ -32,6 +33,7 @@
 #include "mod.hpp"
 #include "quad.h"
 #include "render.h"
+#include "settings.h"
 #include "views.h"
 
 #ifndef QVFR_MOD_VERSION
@@ -132,6 +134,12 @@ public:
         layout_ = L;
         scale_ = sqvfr_mod::OfferScale(L.outer, L.focus, L.focusHeight);
         const DevIni dev = ReadDevIni();
+        card_ = ReadCard();
+        cardNew_ = card_;
+        const std::string cardLine = "ams2-qvfr: upscaling " + sqvfr_mod::DescribeUpscaling(card_) +
+                                     (card_.on ? "; it replaces the game's TAA when TAA is on in the game"
+                                               : " (the mod's Upscaling card)");
+        Info(cardLine.c_str());
         // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
         if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
         qvfr::Log("ams2-qvfr " QVFR_MOD_VERSION " Sim-QVFR mod (SDK " QVFR_SQVFR_SDK_VERSION "), render library log");
@@ -168,6 +176,8 @@ public:
             return false;
         }
         started_ = true;
+        qvfr::Log("Sim-QVFR: %s", cardLine.c_str() + 11);
+        StartCardReader();
         char line[320];
         std::snprintf(line, sizeof line, "ams2-qvfr: QVFR on: engine patched; layout outer %.3f, focus %.3f x %.3f, focus "
                       "box %.3f x %.3f, offer scale %.3f; render library log in %s",
@@ -258,6 +268,7 @@ public:
         }
         endMark_ = false;
         inFrame_ = true;
+        TakeCardChange();
         if (views && count >= 2) NoteEyes(views[0].orientation, views[1].orientation);
         qvfr::quad::FrameInputs in;
         in.eyesParallel = qvfr::Cfg().bonnetOneImage && eyesParallel_ == 1;
@@ -400,6 +411,39 @@ public:
 private:
     void Info(const char* line) { host_->log(SQVFR_LOG_INFO, line); }
 
+    // The Upscaling card's values: the host reads sim-qvfr.ini at each key, so never on the game's threads per frame.
+    sqvfr_mod::Upscaling ReadCard() const {
+        return sqvfr_mod::ReadUpscaling(
+            [this](const char* key, std::string& value) { return sqvfr::setting(host_, key, value); });
+    }
+
+    // Changes from the headset menu or the launcher, read once a second on a thread of the mod's own; the table lives
+    // for the process, so the thread does too.
+    void StartCardReader() {
+        std::thread([this] {
+            for (;;) {
+                Sleep(1000);
+                const sqvfr_mod::Upscaling u = ReadCard();
+                std::lock_guard lock(cardM_);
+                cardNew_ = u;
+            }
+        }).detach();
+    }
+
+    // The frame's boundary (render thread): the card's latest values.
+    void TakeCardChange() {
+        sqvfr_mod::Upscaling u;
+        {
+            std::lock_guard lock(cardM_);
+            u = cardNew_;
+        }
+        if (u == card_) return;
+        const std::string line = "ams2-qvfr: settings changed: " + sqvfr_mod::UpscalingChanges(card_, u);
+        card_ = u;
+        Info(line.c_str());
+        qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
+    }
+
     // The core's fixation reader on the game's device, once the library has it; the library then hands over the depth.
     void StartFixation() {
         bool on;
@@ -531,6 +575,9 @@ private:
 
     const SqvfrHost* host_;
     const std::wstring proxy_;
+    sqvfr_mod::Upscaling card_;  // the card as the render thread applied it
+    std::mutex cardM_;
+    sqvfr_mod::Upscaling cardNew_;  // the reader thread's latest
     bool started_ = false;
     SqvfrLayout layout_{};
     double scale_ = 1;
