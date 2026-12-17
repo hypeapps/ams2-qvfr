@@ -2489,7 +2489,8 @@ void OnFrameStart() {
 #endif
         UpdateJitterNow();
         // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
-        if (!g_taaChecked && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
+        // Only while DLSS is wanted: an entry may keep the hooks with the game's TAA (or MSAA) switched in.
+        if (!g_taaChecked && Wanted() && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
             const double now = NowMs();
             if (g_trackStartMs < 0) {
                 g_trackStartMs = now;
