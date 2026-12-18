@@ -17,7 +17,23 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 | `x64\qvfr\opencomposite\openvr_api.dll` | OpenComposite 1.0.1539, unmodified official build | GPLv3 (see below) |
 | `x64\qvfr\qvfr_config.exe` | RmlUi 6.3; FreeType 2.15.0; fonts Inter 4.1, Barlow Condensed and Tabler Icons 3.49.0 (cut to the used glyphs) | MIT; FreeType License; SIL Open Font License 1.1 (Inter, Barlow Condensed); MIT (Tabler Icons) |
 
+The Sim-QVFR mod's zip, `ams2-sim-qvfr-<version>.zip` (the folder `mods\ams2-qvfr\` of Sim-QVFR once added), has the
+license texts in `licenses\`:
+
+| File in the mod's folder | Third-party parts | License |
+|---|---|---|
+| `sim-qvfr-ams2-qvfr.dll` (the mod) | Sim-QVFR SDK 2.0.4 headers; MinHook 1.3.4; OpenXR SDK headers; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; NVIDIA Optical Flow SDK 5.0 headers; the DLSS5 bridge of nr-bridge; the AMD FSR backend and its D3D12 bridge of Sim-QVFR | MIT; BSD-2-Clause; Apache-2.0 OR MIT; NVIDIA RTX SDKs License; MIT; MIT; MIT; PolyForm Noncommercial 1.0.0 |
+| `nvngx.dll_qvfr_nr.dll` | The loader of the mod for NVIDIA's DLSS5 model, ported from nr-bridge | MIT (notice below) |
+| `nvngx_dlss.dll` | NVIDIA DLSS 310.9.16 runtime, unmodified | NVIDIA RTX SDKs License (see below) |
+| `openvr_api.dll` | OpenComposite 1.0.1539, unmodified official build, for players to copy into the game's `x64` folder (its licenses and `SOURCE.txt` in `opencomposite\`) | GPLv3 (see below) |
+
+The mod's zip has no AMD FSR runtime: the mod loads the one Sim-QVFR ships (`amd_fidelityfx_*_dx12.dll` in Sim-QVFR's
+own folder), signed by AMD, unmodified.
+
 ## Components
+
+- **Sim-QVFR SDK** 2.0.4 by Williem3, https://github.com/Williem3/Sim-QVFR (`third_party/sqvfr-sdk-2.0.4/`): the mod
+  interface headers and CMake helper the Sim-QVFR mod is built with. MIT, `sqvfr-sdk-LICENSE.txt`.
 
 - **MinHook** by Tsuda Kageyu, https://github.com/TsudaKageyu/minhook. BSD-2-Clause, `minhook-LICENSE.txt`.
 - **OpenVR SDK** by Valve Corporation, https://github.com/ValveSoftware/openvr (0.9.12 DLL and headers, 2.15.6 headers).
