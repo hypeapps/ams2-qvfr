@@ -28,8 +28,10 @@ std::string StateWithoutQvfr(const std::string& clock);
 std::string StateNewGameBuild(const std::string& clock);
 std::string StateUnusableLayout(const std::string& clock);
 std::string StateStopped(const std::string& clock);
-// The Upscaling card's line: the card's values, and what the render library found on the track.
-std::string UpscalingStatus(const Upscaling& u, bool gameTaaMissing, bool dlss5ModelMissing);
+// The Upscaling card's line: the card's values, and what the render library found on the track. `fsrFilesMissing`:
+// AMD's DLLs are neither beside the mod nor in Sim-QVFR's folder.
+std::string UpscalingStatus(const Upscaling& u, bool gameTaaMissing, bool dlss5ModelMissing,
+                            bool fsrFilesMissing = false);
 
 // The render library's multi-view state (quad::MultiView: 0 off, 1 NVIDIA, 2 instancing, 3 stopped) as the core's
 // SQVFR_MULTI_VIEW_*; a frame with no focus views made (outer alone) is the eyes alone while multi-view is set.

@@ -47,8 +47,10 @@ std::string StateStopped(const std::string& clock) {
     return "Stopped at " + clock + " after an error in the render library. Please report it with the logs.";
 }
 
-std::string UpscalingStatus(const Upscaling& u, bool gameTaaMissing, bool dlss5ModelMissing) {
+std::string UpscalingStatus(const Upscaling& u, bool gameTaaMissing, bool dlss5ModelMissing, bool fsrFilesMissing) {
     if (!u.on) return "Off: the game's own TAA or MSAA";
+    if (fsrFilesMissing && u.upscaler == 1)
+        return "Off: AMD FSR needs amd_fidelityfx_*_dx12.dll, which Sim-QVFR's layer folder lacks. Update Sim-QVFR";
     if (gameTaaMissing)
         return "On, but the game ran 90 s without TAA: turn TAA on and MSAA off in the game's graphics options";
     std::string s = DescribeUpscaling(u);
