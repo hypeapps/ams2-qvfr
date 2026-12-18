@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "fps_hud.h"
+#include "framegen.h"
 #include "live_cfg.h"
 #include "presets.h"
 
@@ -520,6 +521,11 @@ Config ReadConfig(const fs::path& ini) {
             c.panelKeyMod, c.panelKey, c.panelWidthM, c.panelDistanceM, c.panelDownM, c.panelTiltDeg);
     c.testFaultFrames = IniInt(ini, L"test", L"fault_frames", 0);
     if (c.testFaultFrames > 0) Log("Settings: [test] fault_frames=%d (deliberate fault for testing)", c.testFaultFrames);
+    // Sim-QVFR's launcher started the game: its quad views are this launch's, and it chains the OpenXR layers itself.
+    if (framegen::SimQvfrStarted()) {
+        c.quadMode = QuadMode::Off;
+        c.openxrLayer = false;
+    }
     return c;
 }
 
@@ -588,6 +594,9 @@ void LoadConfig() {
     }
     NoteIniTime();
     Config c = ReadConfig(ini);
+    if (framegen::SimQvfrStarted())
+        Log("Quad: off: the game was started by Sim-QVFR's launcher; quad views are Sim-QVFR's in this launch (the mod's "
+            "OpenXR layer stays off, the launcher chains the layers)");
     WritableCfg() = c;
     g_iniCfg = c;
     hud::Configure(c.fpsHud);

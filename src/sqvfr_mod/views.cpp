@@ -1,0 +1,86 @@
+#include "views.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace sqvfr_mod {
+
+double OfferScale(double outer, double focus, double focusHeight) {
+    if (!(outer > 0)) return 1.0;
+    const double s = std::max({1.0, focus / outer, focusHeight / outer});
+    return std::isfinite(s) ? std::min(s, 15.99) : 1.0;
+}
+
+namespace {
+
+uint32_t Px(double v) { return static_cast<uint32_t>(std::clamp(std::lround(v), 16L, 16384L)); }
+
+}  // namespace
+
+SessionSizes SizesFromOffer(uint32_t offeredW, uint32_t offeredH, double outer, double focus, double focusHeight,
+                            double scale) {
+    SessionSizes s;
+    if (offeredW < 16 || offeredH < 16 || !(outer > 0) || !(focus > 0) || !(focusHeight > 0) || !(scale >= 1))
+        return s;
+    s.nativeW = Px(offeredW / (outer * scale));
+    s.nativeH = Px(offeredH / (outer * scale));
+    s.gameW = offeredW;
+    s.gameH = offeredH;
+    s.outerW = std::min(Px(s.nativeW * outer), offeredW);
+    s.outerH = std::min(Px(s.nativeH * outer), offeredH);
+    s.focusW = std::min(Px(s.nativeW * focus), offeredW);
+    s.focusH = std::min(Px(s.nativeH * focusHeight), offeredH);
+    const bool outerFits = s.outerW == s.gameW && s.outerH == s.gameH;
+    const bool focusFits = s.focusW == s.gameW && s.focusH == s.gameH;
+    if (!outerFits && !focusFits) {
+        const uint64_t game = uint64_t{s.gameW} * s.gameH;
+        if (game - uint64_t{s.focusW} * s.focusH <= game - uint64_t{s.outerW} * s.outerH) {
+            s.focusW = s.gameW;
+            s.focusH = s.gameH;
+            s.grown = "focus";
+        } else {
+            s.outerW = s.gameW;
+            s.outerH = s.gameH;
+            s.grown = "outer";
+        }
+    }
+    s.ok = true;
+    return s;
+}
+
+AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], bool outerOnly,
+                        const float window[2][4]) {
+    AtlasLayout a;
+    a.view[0] = {0, 0, outer[0][0], outer[0][1]};
+    a.view[1] = {outer[0][0], 0, outer[1][0], outer[1][1]};
+    const uint32_t outerRow = std::max(outer[0][1], outer[1][1]);
+    a.width = outer[0][0] + outer[1][0];
+    a.height = outerRow;
+    if (!outerOnly) {
+        a.view[2] = {0, outerRow, focus[0][0], focus[0][1]};
+        a.view[3] = {focus[0][0], outerRow, focus[1][0], focus[1][1]};
+        a.width = std::max(a.width, focus[0][0] + focus[1][0]);
+        a.height = outerRow + std::max(focus[0][1], focus[1][1]);
+    }
+    if (!a.width || !a.height) return AtlasLayout{};
+    const float W = static_cast<float>(a.width), H = static_cast<float>(a.height);
+    for (int v = 0; v < 4; ++v) {
+        const Rect& r = a.view[v];
+        a.uv[v][0] = r.x / W;
+        a.uv[v][1] = r.y / H;
+        a.uv[v][2] = r.w / W;
+        a.uv[v][3] = r.h / H;
+    }
+    if (outerOnly) {
+        for (int e = 0; e < 2; ++e) {
+            const Rect& o = a.view[e];
+            a.uv[2 + e][0] = (o.x + window[e][0] * o.w) / W;
+            a.uv[2 + e][1] = (o.y + window[e][1] * o.h) / H;
+            a.uv[2 + e][2] = window[e][2] * o.w / W;
+            a.uv[2 + e][3] = window[e][3] * o.h / H;
+        }
+    }
+    return a;
+}
+
+}  // namespace sqvfr_mod

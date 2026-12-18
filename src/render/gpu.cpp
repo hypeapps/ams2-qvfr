@@ -164,27 +164,22 @@ void MarkLocked(int m) {
 ID3D11DeviceContext* Context() { return g_ctx.load(std::memory_order_acquire); }
 uint32_t Generation() { return g_gen.load(); }
 
-bool OnSubmitTexture(void* d3dTexture) {
-    if (!d3dTexture) return false;
+namespace {
+
+// `dev` (one reference, taken over) as the game's device. True when it replaced another one.
+bool UseDevice(ID3D11Device* dev) {
     bool changed = false;
-    Seh("device check", [&] {
-        ID3D11Texture2D* t = nullptr;
-        if (FAILED(static_cast<IUnknown*>(d3dTexture)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t)
-            return;
-        ID3D11Device* dev = nullptr;
-        t->GetDevice(&dev);
-        t->Release();
-        if (!dev) return;
+    {
         std::lock_guard lock(g_m);
         if (dev == g_dev) {
             dev->Release();
-            return;
+            return false;
         }
         ID3D11DeviceContext* ctx = nullptr;
         dev->GetImmediateContext(&ctx);
         if (!ctx) {
             dev->Release();
-            return;
+            return false;
         }
         ReleaseQueriesLocked();
         ID3D11DeviceContext* old = g_ctx.exchange(ctx);
@@ -196,6 +191,35 @@ bool OnSubmitTexture(void* d3dTexture) {
         changed = had;
         Log("GPU: %s D3D11 device %p, immediate context %p (generation %u)", had ? "NEW" : "game", (void*)dev,
             (void*)ctx, gen);
+    }
+    return changed;
+}
+
+}  // namespace
+
+bool OnSubmitTexture(void* d3dTexture) {
+    if (!d3dTexture) return false;
+    bool changed = false;
+    Seh("device check", [&] {
+        ID3D11Texture2D* t = nullptr;
+        if (FAILED(static_cast<IUnknown*>(d3dTexture)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t)
+            return;
+        ID3D11Device* dev = nullptr;
+        t->GetDevice(&dev);
+        t->Release();
+        if (dev) changed = UseDevice(dev);
+    });
+    return changed;
+}
+
+bool OnDevice(void* d3d11Device) {
+    if (!d3d11Device) return false;
+    bool changed = false;
+    Seh("device", [&] {
+        ID3D11Device* dev = nullptr;
+        if (FAILED(static_cast<IUnknown*>(d3d11Device)->QueryInterface(__uuidof(ID3D11Device), (void**)&dev)) || !dev)
+            return;
+        changed = UseDevice(dev);
     });
     return changed;
 }

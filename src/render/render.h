@@ -8,8 +8,9 @@
 namespace qvfr::render {
 
 // VR_Init, after the backend: the modules the settings turn on put their engine hooks in (D3D11 hooks follow at the
-// first eye image). `composer`: the entry's composition of the eyes.
-void Install(const quad::Composer& composer);
+// first eye image or OnDevice). `composer`: the entry's composition of the eyes (without `draw`: the entry's runtime
+// composes, quad::TakeViews). Returns whether quad views' engine hooks and builder patch went in, and why not.
+quad::InstallResult Install(const quad::Composer& composer);
 // VR_Shutdown: the modules' hooks off and their objects released. gpu::Release comes later, after the entry's own users
 // of the device.
 void Shutdown();
@@ -20,6 +21,10 @@ void BeginFrame(bool generatorWants, const quad::FrameInputs& in);
 // The game's image of eye 0 (left) or 1 (right) at its Submit, before PrepareEye: `tex` its handle, `d3d11` when it is a
 // D3D11 texture. The first one gives the D3D11 device.
 void OnEyeImage(int eye, bool d3d11, void* tex);
+// For an entry without eye images (its runtime composes): the game's ID3D11Device (no reference taken over); null: the
+// entry's session ended, the objects made with the device go. The first device is taken at the frame start after the
+// eye groups first write an eye target (quad::WatchEyeOutputs), as the first eye image gives it.
+void OnDevice(void* device);
 // What the compositor gets instead of the game's D3D11 texture `tex` (null when it is not one): the composed eye or
 // outer alone; null: `tex` unchanged. `fullBounds`: no texture bounds, or bounds of the whole texture.
 inline void* PrepareEye(int eye, void* tex, bool fullBounds) { return quad::PrepareSubmit(eye, tex, fullBounds); }
