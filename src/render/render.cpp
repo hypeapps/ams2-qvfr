@@ -4,7 +4,6 @@
 #include "far_plane.h"
 #include "framegen_source.h"
 #include "gpu.h"
-#include "hooks.h"
 #include "live_track_mesh.h"
 #include "probe.h"
 #include "samplers.h"
@@ -33,7 +32,6 @@ quad::InstallResult Install(const quad::Composer& composer) {
 void Shutdown() {
     probe::Shutdown();
     quad::Shutdown();
-    hooks::SessionEnded();  // no crash: an unverified build keeps its chance
     sr::Shutdown();         // clones back before DLSS goes
     fgsource::Shutdown();
     dlaa::Shutdown();       // before the device reference goes

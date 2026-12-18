@@ -44,7 +44,6 @@ bool g_ready[resolve::kModules] = {};
 std::string g_lacks[resolve::kModules];
 std::vector<std::string> g_checks;  // checks in the game that fail on purpose ([debug] resolve_fail)
 fs::path g_state;                   // what earlier starts found on unverified builds, by SHA256
-std::atomic<bool> g_pending{false};
 std::atomic<bool> g_checkFailed{false};
 
 struct TestScenario {
@@ -307,11 +306,8 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
             stored.c_str(), revision.c_str());
     } else {
         const std::string failed = StateGet(L"failed");
-        const bool pending = StateGet(L"pending") == "1";
-        if (!failed.empty() || pending) {
-            g_offWhy = !failed.empty() ? "a check in the game failed on this build in an earlier start (" + failed + ")"
-                                       : "an earlier start on this build ended before quad views ran for a while "
-                                         "(the game crashed or was killed)";
+        if (!failed.empty()) {
+            g_offWhy = "a check in the game failed on this build in an earlier start (" + failed + ")";
             Log("ERROR: Resolve: %s; engine hooks off on this build. To try again, delete x64\\qvfr\\%s",
                 g_offWhy.c_str(), Narrow(g_state.filename().wstring()).c_str());
             diag::Set("Game", build + ": quad views off after an earlier start");
@@ -336,8 +332,6 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
         return;
     }
     StateSet(L"revision", revision);
-    StateSet(L"pending", "1");
-    g_pending = true;
     diag::Set("Game", build + ": the mod runs on its scan" + (off.empty() ? "" : "; off: " + off));
     diag::Report(diag::Level::Warning, "exe-unverified",
                  "This %s build is not one the mod was checked on %s. The mod found what it needs in the game and "
@@ -452,16 +446,6 @@ void CheckFailed(const char* check, const char* why) {
                  "from what it expects (%s). Quad views fall back for this session and stay off on this build from the "
                  "next start; look for a mod update.",
                  check);
-}
-
-void Confirm() {
-    if (!g_pending.exchange(false)) return;
-    StateSet(L"pending", "");
-    Log("Resolve: quad views run on this unverified build; later starts will not take it for a crash");
-}
-
-void SessionEnded() {
-    if (g_pending.exchange(false)) StateSet(L"pending", "");
 }
 
 bool ForcedCheck(const char* name) { return std::find(g_checks.begin(), g_checks.end(), name) != g_checks.end(); }
