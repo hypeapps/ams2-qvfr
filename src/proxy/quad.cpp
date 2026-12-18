@@ -285,8 +285,6 @@ struct Focus {
 constexpr int kProjMissLimit = 144;
 // Each eye group's vertical field of view in radians in the latest frame (0: not known), for any thread (ViewFovY).
 std::atomic<float> g_fovY[kGroups] = {};
-// Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
-constexpr uint64_t kConfirmFrames = 900;
 
 std::mutex g_m;
 Graph g_graph;
@@ -1641,8 +1639,6 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
             }
         } else {
             g_focus.projMisses = 0;
-            static uint64_t projected = 0;
-            if (group == FocusR && ++projected == kConfirmFrames) hooks::Confirm();
             if (!g_focus.logged[group]) {
                 g_focus.logged[group] = true;
                 LogFocusFirst(group, srcEye, data, cam);

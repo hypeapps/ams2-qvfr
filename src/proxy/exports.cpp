@@ -26,7 +26,6 @@
 #include "framegen_source.h"
 #include "framegen_vr.h"
 #include "gpu.h"
-#include "hooks.h"
 #include "live_track_mesh.h"
 #include "panel.h"
 #include "perf.h"
@@ -261,7 +260,6 @@ void VR_CALLTYPE VR_Shutdown() {
     Guarded("LogCallStats", [] { LogCallStats(true); });
     probe::Shutdown();
     quad::Shutdown();
-    hooks::SessionEnded();  // no crash: an unverified build keeps its chance
     sr::Shutdown();    // clones back before DLSS goes
     fgsource::Shutdown();
     dlaa::Shutdown();  // before the device reference goes
