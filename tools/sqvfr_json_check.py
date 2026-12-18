@@ -6,6 +6,10 @@ mod.json's importIni is checked against settings.json and the standalone proxy: 
 can import into, each source a qvfr.ini key the proxy reads (src/proxy/ini_config.cpp), and the default qvfr.ini
 (src/proxy/default_ini.inc) bringing nothing but the settings' own defaults.
 
+mod.json's release keys are checked against the repository: updates matching the mod's zip of tools/package.ps1 and no
+other zip of the release, from the source's repository; the issue form in .github/ISSUE_TEMPLATE; the icon a PNG beside
+mod.json; openvr's provide the OpenComposite file of the mod's zip.
+
 Usage: python tools/sqvfr_json_check.py [--sdk <sdk folder>] [--mod <folder with the three files>] [--selftest]
 --selftest also breaks copies of the files in known ways and expects each to fail.
 """
@@ -21,6 +25,7 @@ KNOWN = {"$schema", "$defs", "$ref", "title", "description", "type", "required",
          "pattern", "maxLength", "minimum", "exclusiveMinimum", "enum", "const", "items", "minItems", "maxItems",
          "minProperties", "maxProperties", "propertyNames", "if", "then"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool}
+OPENVR_FILE = "openvr_api.dll"  # the pinned OpenComposite in the mod's zip (tools/package.ps1)
 
 
 def is_type(v, t):
@@ -208,6 +213,49 @@ def check_import_rules(mod, settings, errs, ini_keys, defaults):
                             f"setting's default {e.get('default')!r}")
 
 
+def png_size(path):
+    """(width, height) of a PNG, or None when the file isn't one."""
+    with open(path, "rb") as f:
+        head = f.read(24)
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def check_release_rules(mod, errs, mod_dir):
+    """The release keys against what tools/package.ps1 makes and the repository holds."""
+    from fnmatch import fnmatchcase
+    upd = mod.get("updates")
+    if upd:
+        asset = upd.get("asset", "")
+        # tools/package.ps1's zips: the mod's must match, the standalone release's and the symbols' must not.
+        if not fnmatchcase("ams2-sim-qvfr-0.9.0.zip", asset):
+            errs.append(f"$.updates.asset: {asset!r} doesn't match the mod's zip ams2-sim-qvfr-<version>.zip")
+        for other in ("ams2-qvfr-0.9.0.zip", "ams2-qvfr-pdb-0.9.0.zip"):
+            if fnmatchcase(other, asset):
+                errs.append(f"$.updates.asset: {asset!r} also matches {other} of the same release")
+        m = re.match(r"https://github\.com/([^/]+/[^/]+?)/?$", mod.get("source", ""))
+        repo = re.sub(r"^https://github\.com/|/$", "", upd.get("repo", ""))
+        if not m or repo.lower() != m.group(1).lower():
+            errs.append(f"$.updates.repo: {repo!r} isn't the source's repository")
+    template = mod.get("issues", {}).get("template")
+    if template and not os.path.exists(os.path.join(ROOT, ".github", "ISSUE_TEMPLATE", template)):
+        errs.append(f"$.issues.template: no .github/ISSUE_TEMPLATE/{template}")
+    for g, game in enumerate(mod.get("games", [])):
+        icon = game.get("icon")
+        if icon:
+            path = os.path.join(mod_dir, icon)
+            size = png_size(path) if os.path.exists(path) else None
+            if size is None:
+                errs.append(f"$.games[{g}].icon: {icon} isn't a PNG beside mod.json")
+            elif max(size) > 1024 or os.path.getsize(path) > 1 << 20:
+                errs.append(f"$.games[{g}].icon: over 1024 x 1024 or 1 MB")
+        # Launch checks' fix copies the mod's own OpenComposite; tools/package.ps1 ships it under this name.
+        provide = game.get("openvr", {}).get("provide")
+        if provide is not None and provide != OPENVR_FILE:
+            errs.append(f"$.games[{g}].openvr.provide: {provide!r}, not {OPENVR_FILE!r} of the mod's zip")
+
+
 def check_layout_rules(layout, sections, errs):
     seen = set()
     for p, page in enumerate(layout.get("pages", [])):
@@ -224,7 +272,7 @@ def check_layout_rules(layout, sections, errs):
         errs.append("$.pages: a page id twice")
 
 
-def check_mod(sdk, docs, ini_keys=None, defaults=None):
+def check_mod(sdk, docs, ini_keys=None, defaults=None, mod_dir=None):
     """docs: {"mod.json": ..., "settings.json": ..., "layout.json": ...} (any may be missing). Errors by file."""
     out = {}
     sections = set()
@@ -243,6 +291,9 @@ def check_mod(sdk, docs, ini_keys=None, defaults=None):
         check_import_rules(docs["mod.json"], docs["settings.json"], out["mod.json"],
                            proxy_ini_keys() if ini_keys is None else ini_keys,
                            default_ini() if defaults is None else defaults)
+    if "mod.json" in docs:
+        check_release_rules(docs["mod.json"], out["mod.json"],
+                            mod_dir if mod_dir is not None else os.path.join(ROOT, "src", "sqvfr_mod"))
     return out
 
 
@@ -297,6 +348,18 @@ def breakages(docs):
         broken("a feature the core doesn't know", "mod.json",
                lambda m: m["games"][0]["features"].__setitem__("visor", True)),
         broken("a feature as text", "mod.json", lambda m: m["games"][0]["features"].__setitem__("fovCrop", "on")),
+        broken("an update pattern the symbols' zip matches too", "mod.json",
+               lambda m: m["updates"].__setitem__("asset", "ams2-*.zip")),
+        broken("an update pattern the mod's zip doesn't match", "mod.json",
+               lambda m: m["updates"].__setitem__("asset", "sqvfr-mod-ams2-qvfr-*.zip")),
+        broken("updates from another repository", "mod.json", lambda m: m["updates"].__setitem__("repo", "someone/else")),
+        broken("an issue form the repository lacks", "mod.json",
+               lambda m: m["issues"].__setitem__("template", "missing.yml")),
+        broken("an icon the mod's folder lacks", "mod.json", lambda m: m["games"][0].__setitem__("icon", "missing.png")),
+        broken("an OpenComposite file the mod's zip lacks", "mod.json",
+               lambda m: m["games"][0]["openvr"].__setitem__("provide", "opencomposite-openvr_api.dll")),
+        broken("OpenComposite the player downloads", "mod.json",
+               lambda m: m["games"][0]["openvr"].__setitem__("provide", "opencomposite")),
     ]
 
 
@@ -311,10 +374,10 @@ def main():
         path = os.path.join(args.mod, name)
         if os.path.exists(path):
             docs[name] = json.load(open(path, encoding="utf-8"))
-    bad = report("", check_mod(args.sdk, docs))
+    bad = report("", check_mod(args.sdk, docs, mod_dir=args.mod))
     if args.selftest:
         for what, name, broken in breakages(docs):
-            errs = check_mod(args.sdk, broken)[name]
+            errs = check_mod(args.sdk, broken, mod_dir=args.mod)[name]
             print(f"broken ({what}): {'refused' if errs else 'NOT REFUSED'}{': ' + errs[0] if errs else ''}")
             bad += not errs
     print("sqvfr_json_check: " + ("PASS" if not bad else f"FAIL ({bad})"))
