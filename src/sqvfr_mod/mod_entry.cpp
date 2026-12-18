@@ -141,7 +141,8 @@ public:
         layout_ = L;
         boxX_ = fx;
         boxY_ = fy;
-        scale_ = sqvfr_mod::OfferScale(L.outer, L.focus, L.focusHeight);
+        crop_ = {L.cropWidth, L.cropHeight};
+        scale_ = sqvfr_mod::OfferScale(L.outer, L.focus, L.focusHeight, crop_);
         const DevIni dev = ReadDevIni();
         card_ = ReadCard();
         cardNew_ = card_;
@@ -203,10 +204,15 @@ public:
         upscalingOn_ = card_.on;
         qvfr::Log("Sim-QVFR: %s", cardLine.c_str() + 11);
         StartCardReader();
-        char line[320];
+        char crop[96] = "";
+        if (crop_.On())
+            std::snprintf(crop, sizeof crop, ", view crop keeps %.0f%% x %.0f%% of the eye (from this start to the game's "
+                          "next)", crop_.width * 100, crop_.height * 100);
+        char line[400];
         std::snprintf(line, sizeof line, "ams2-qvfr: QVFR on: engine patched; layout outer %.3f, focus %.3f x %.3f, focus "
-                      "box %.3f x %.3f, offer scale %.3f; render library log in %s",
-                      L.outer, L.focus, L.focusHeight, fx, fy, scale_, qvfr::Narrow(qvfr::LogDir().wstring()).c_str());
+                      "box %.3f x %.3f, offer scale %.3f%s; render library log in %s",
+                      L.outer, L.focus, L.focusHeight, fx, fy, scale_, crop,
+                      qvfr::Narrow(qvfr::LogDir().wstring()).c_str());
         Info(line);
         return true;
     }
@@ -219,18 +225,24 @@ public:
     }
 
     double qvfr_offer_scale(const SqvfrLayout& l) override {
-        return sqvfr_mod::OfferScale(l.outer, l.focus, l.focusHeight);
+        return sqvfr_mod::OfferScale(l.outer, l.focus, l.focusHeight, {l.cropWidth, l.cropHeight});
     }
 
     void views_offered(uint32_t width, uint32_t height) override {
         if (!started_) return;
-        sizes_ = sqvfr_mod::SizesFromOffer(width, height, layout_.outer, layout_.focus, layout_.focusHeight, scale_);
-        char line[320];
-        std::snprintf(line, sizeof line, "ams2-qvfr: the core offers the game %u x %u: native eye %u x %u, outer %u x %u, "
+        sizes_ = sqvfr_mod::SizesFromOffer(width, height, layout_.outer, layout_.focus, layout_.focusHeight, scale_, crop_);
+        char grid[96] = "";
+        if (crop_.On())
+            std::snprintf(grid, sizeof grid, " (the cropped view's 1:1 grid %u x %u)", sizes_.gridW, sizes_.gridH);
+        const char* sets = !sizes_.ok           ? " (unusable: no quad views)"
+                           : sizes_.bothInClones ? " (both in clones: the view crop's shape differs from the focus box's)"
+                           : *sizes_.grown      ? " at the game's size: one set in clones)"
+                                                : "";
+        char line[400];
+        std::snprintf(line, sizeof line, "ams2-qvfr: the core offers the game %u x %u: native eye %u x %u%s, outer %u x %u, "
                       "focus %u x %u%s%s%s",
-                      width, height, sizes_.nativeW, sizes_.nativeH, sizes_.outerW, sizes_.outerH, sizes_.focusW,
-                      sizes_.focusH, *sizes_.grown ? " (" : "", sizes_.grown,
-                      !sizes_.ok ? " (unusable: no quad views)" : *sizes_.grown ? " at the game's size: one set in clones)" : "");
+                      width, height, sizes_.nativeW, sizes_.nativeH, grid, sizes_.outerW, sizes_.outerH, sizes_.focusW,
+                      sizes_.focusH, *sizes_.grown ? " (" : "", sizes_.grown, sets);
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
     }
@@ -275,8 +287,8 @@ public:
         if (!setupDone_ && sizes_.ok && views && count >= 2) {
             setupDone_ = true;
             qvfr::focus::Views fv;
-            fv.gridW = sizes_.nativeW;
-            fv.gridH = sizes_.nativeH;
+            fv.gridW = sizes_.gridW;
+            fv.gridH = sizes_.gridH;
             for (int e = 0; e < 2; ++e) {
                 // focus::Frustum's b is the upper edge and t the lower one (y up).
                 qvfr::focus::Frustum& f = fv.eye[e];
@@ -284,7 +296,9 @@ public:
                 f.r = std::tan(views[e].fov[1]);
                 f.b = std::tan(views[e].fov[2]);
                 f.t = std::tan(views[e].fov[3]);
+                for (int k = 0; k < 4; ++k) fov_[e][k] = std::tan(views[e].fov[k]);
             }
+            startFov_ = true;
             const qvfr::quad::Sizes s{sizes_.gameW, sizes_.gameH, sizes_.outerW, sizes_.outerH, sizes_.focusW,
                                       sizes_.focusH};
             const bool on = qvfr::quad::SetupSizes([fv](qvfr::focus::Views& out) { out = fv; return true; }, s);
@@ -310,9 +324,17 @@ public:
         in.eyesParallel = qvfr::Cfg().bonnetOneImage && eyesParallel_ == 1;
         qvfr::render::BeginFrame(framegenWanted_, in);
         qvfr::gpu::FrameStart(++frameNo_);
-        if (views && count >= 2)
+        if (views && count >= 2) {
+            float now[2][4];
             for (int e = 0; e < 2; ++e)
-                for (int k = 0; k < 4; ++k) fov_[e][k] = std::tan(views[e].fov[k]);
+                for (int k = 0; k < 4; ++k) now[e][k] = std::tan(views[e].fov[k]);
+            // The engine keeps the projection it took at VR_Init: the window is placed in that view whatever the core
+            // locates later (a view crop changed in the headset menu).
+            if (!startFov_)
+                std::memcpy(fov_, now, sizeof(fov_));
+            else
+                NoteViewChange(now);
+        }
         // qvfr_set_gaze follows in this xrLocateViews; without it in the last frame the window goes where it was.
         if (gazeFrame_ + 1 != frameNo_) PlaceWindow();
         Note("views");
@@ -639,6 +661,23 @@ private:
                   parallel ? "parallel" : "turned against each other", turn);
     }
 
+    // A line when the located view leaves the one the game renders, and when it comes back.
+    void NoteViewChange(const float (&now)[2][4]) {
+        const bool changed = !sqvfr_mod::SameView(now, fov_);
+        if (changed == viewChanged_) return;
+        viewChanged_ = changed;
+        char line[400];
+        if (changed)
+            std::snprintf(line, sizeof line, "ams2-qvfr: the view crop changed while the game runs (left eye's tangents "
+                          "%.3f %.3f %.3f %.3f, at the start %.3f %.3f %.3f %.3f): AMS2 renders the view it started with "
+                          "until its next start",
+                          now[0][0], now[0][1], now[0][2], now[0][3], fov_[0][0], fov_[0][1], fov_[0][2], fov_[0][3]);
+        else
+            std::snprintf(line, sizeof line, "ams2-qvfr: the view crop is the start's again");
+        Info(line);
+        qvfr::Log("Sim-QVFR: %s", line + 11);
+    }
+
     // This frame's focus windows at the latest box centres (the library keeps them for the frame's focus groups).
     void PlaceWindow() {
         float ndc[2][2];
@@ -744,6 +783,7 @@ private:
     sqvfr_mod::Upscaling cardNew_;  // the reader thread's latest
     bool started_ = false;
     SqvfrLayout layout_{};
+    sqvfr_mod::Crop crop_;  // the launch's view crop: the game renders it until its next start
     double scale_ = 1;
     sqvfr_mod::SessionSizes sizes_;
     bool setupDone_ = false;
@@ -756,7 +796,9 @@ private:
     std::mutex recM_;
     sqvfr_mod::RecordQueue<SqvfrViews4Frame> records_;
     uint64_t dropped_ = 0;
-    float fov_[2][4] = {{-1, 1, 1, -1}, {-1, 1, 1, -1}};  // the eyes' tangents this frame: left, right, up, down
+    float fov_[2][4] = {{-1, 1, 1, -1}, {-1, 1, 1, -1}};  // the eyes' tangents the game renders: left, right, up, down
+    bool startFov_ = false;     // fov_ is the view set up at the start (the engine's), not this frame's
+    bool viewChanged_ = false;  // the located view differs from it
     float gaze_[2][2] = {};                               // the latest box centres (tangents)
     uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
     uint64_t gazeFrames_ = 0, gazeSamples_ = 0;

@@ -221,6 +221,9 @@ def breakages(docs):
         broken("an unknown entry type", "settings.json", lambda s: first(s, "upscaling").__setitem__("type", "switch")),
         broken("a key with a capital", "settings.json", lambda s: first(s, "upscaling").__setitem__("key", "Upscaling")),
         broken("patchesGameCode as text", "mod.json", lambda m: m.__setitem__("patchesGameCode", "yes")),
+        broken("a feature the core doesn't know", "mod.json",
+               lambda m: m["games"][0]["features"].__setitem__("visor", True)),
+        broken("a feature as text", "mod.json", lambda m: m["games"][0]["features"].__setitem__("fovCrop", "on")),
     ]
 
 

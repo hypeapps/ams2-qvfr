@@ -5,23 +5,41 @@
 
 namespace sqvfr_mod {
 
-// The scale on outer's size the core offers the game: the game's targets hold the larger of outer and focus in each
-// axis (outer, focus and focusHeight: SqvfrLayout's linear scales of the native eye). At least 1, below 16.
-double OfferScale(double outer, double focus, double focusHeight);
+// The core's view crop as SqvfrLayout gives it: the eye's kept share in width and height (1 without a crop; a value
+// outside (0, 1] counts as 1).
+struct Crop {
+    double width = 1, height = 1;
+    bool On() const;
+};
 
-// A session's sizes from what the core offered the game (outer x scale) and the launch layout. One of outer and focus
-// renders at the game's size, as in the standalone release: when neither fits it (the scale is one for both axes, the
-// focus box's shape differs from the eye's), the one with fewer pixels to add takes it (`grown`).
+// The scale on outer's size the core offers the game: the game's targets hold the larger of outer and focus in each
+// axis (outer, focus and focusHeight: SqvfrLayout's linear scales of the native eye; outer covers the kept share of the
+// eye with a crop, focus doesn't change). At least 1, below 16.
+double OfferScale(double outer, double focus, double focusHeight, Crop crop = {});
+
+// A session's sizes from what the core offered the game (outer x crop x scale) and the launch layout. Without a crop,
+// one of outer and focus renders at the game's size, as in the standalone release: when neither fits it (the scale is
+// one for both axes, the focus box's shape differs from the eye's), the one with fewer pixels to add takes it
+// (`grown`). With a crop the game's targets are wider or taller than the focus views wherever the crop's shape differs
+// from the box's, and growing a view would cost more pixels than the crop saves: both render in clones then, unless
+// growing adds at most kGrowWithCrop of its pixels (rounding).
 struct SessionSizes {
     bool ok = false;
-    uint32_t nativeW = 0, nativeH = 0;  // the native eye (the 1:1 grid)
+    uint32_t nativeW = 0, nativeH = 0;  // the native eye
+    uint32_t gridW = 0, gridH = 0;      // the 1:1 grid: the native eye's pixels over the view the game renders (cropped)
     uint32_t gameW = 0, gameH = 0;      // the game's eye targets: the size offered
     uint32_t outerW = 0, outerH = 0;
     uint32_t focusW = 0, focusH = 0;
-    const char* grown = "";  // "outer" or "focus": taken up to the game's size; "" when one already had it
+    const char* grown = "";  // "outer" or "focus": taken up to the game's size; "" when one already had it or none did
+    bool bothInClones = false;  // neither at the game's size (with a crop)
 };
+constexpr double kGrowWithCrop = 0.01;
 SessionSizes SizesFromOffer(uint32_t offeredW, uint32_t offeredH, double outer, double focus, double focusHeight,
-                            double scale);
+                            double scale, Crop crop = {});
+
+// Whether two frames' eye tangents (left, right, up, down per eye) are the same view: within the render library's
+// check of the engine's tangents.
+bool SameView(const float (&a)[2][4], const float (&b)[2][4]);
 
 // The atlas: outer L | outer R over focus L | focus R. view[v] in pixels, uv[v] = u0, v0, du, dv in SDK order (0-1
 // outer L/R, 2-3 focus L/R).
