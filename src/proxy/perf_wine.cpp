@@ -109,17 +109,18 @@ void Cpu::Read(Snapshot& v) {
 void Gpu::Find(unsigned vendor, unsigned device) {
     tried_ = true;
     std::wstring only;
-    int amdgpu = 0;
+    int cards = 0;  // every GPU, not only amdgpu's
     for (int i = 0; i < 16 && dev_.empty(); ++i) {
         const std::wstring dev = std::wstring(kHost) + L"\\sys\\class\\drm\\card" + std::to_wstring(i) + L"\\device";
         long long ven = 0, id = 0, busy = 0;
         if (!ReadNumber(dev + L"\\vendor", ven, 16) || !ReadNumber(dev + L"\\device", id, 16)) continue;
+        ++cards;
         if (!ReadNumber(dev + L"\\gpu_busy_percent", busy)) continue;  // amdgpu only
-        ++amdgpu;
         only = dev;
         if ((unsigned)ven == vendor && (unsigned)id == device) dev_ = dev;
     }
-    if (dev_.empty() && amdgpu == 1) dev_ = only;
+    // DXVK can report other PCI IDs than the card's: take the amdgpu card without a match only when it is the only GPU.
+    if (dev_.empty() && cards == 1) dev_ = only;
     if (dev_.empty()) {
         Log("Performance overlay: no amdgpu card for the adapter %04X:%04X in /sys/class/drm (Wine); no GPU load, "
             "clock, temperature and video memory in use", vendor, device);
