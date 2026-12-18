@@ -3,8 +3,13 @@
 // process of its own (this exe started again with --case), since the mod checks for the proxy once per process:
 //   alone          the mod alone: entry refusals, then quad views; qvfr_start refuses this exe (not
 //                  AMS2: no engine) as a game build it can't run on
-//   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first: the mod says it is off
-//                  and qvfr_start refuses as a game setting, naming the proxy
+//   proxy          the standalone proxy (build/bin/<Config>/proxy/openvr_api.dll) loaded first, as from Steam (no
+//                  SIM_QVFR_INI): it renders, so the mod answers has_qvfr 0 and says it is off, and qvfr_start, if
+//                  called anyway, refuses as a game setting, naming the proxy
+//   proxy-passthrough  the same proxy loaded with SIM_QVFR_INI set, as by Sim-QVFR's launcher: it passes through, so
+//                  the same as alone, the proxy named in the line
+//   old-proxy      a stand-in for a proxy older than the pass-through (old_proxy/openvr_api.dll: the marker, no
+//                  ams2_qvfr_proxy_mode): the same as proxy
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // Before the cases, the mod's sizes and atlas layout (views.cpp, compiled in): the offer scale, the session sizes from
 // the size offered, the atlas places, the image check window in the atlas, box centres, the eyes' turn, frame records.
@@ -134,9 +139,15 @@ std::wstring SelfPath() {
 
 int RunCase(const std::string& name, const std::wstring& modDll) {
     std::printf("case %s\n", name.c_str());
-    if (name == "proxy" || name == "opencomposite") {
-        const std::wstring dll =
-            WindowsPath(name == "proxy" ? L"" QVFR_TEST_PROXY_DLL : L"" QVFR_TEST_OPENCOMPOSITE_DLL);
+    // The proxy decides when it loads whether it passes through: Sim-QVFR's launcher sets SIM_QVFR_INI.
+    const bool passthrough = name == "proxy-passthrough";
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", passthrough ? L"C:\\sim-qvfr\\sim-qvfr.ini" : nullptr);
+    // A proxy that renders: the mod stays off.
+    const bool renders = name == "proxy" || name == "old-proxy";
+    if (renders || passthrough || name == "opencomposite") {
+        const std::wstring dll = WindowsPath(name == "opencomposite" ? L"" QVFR_TEST_OPENCOMPOSITE_DLL
+                                             : name == "old-proxy"   ? L"" QVFR_TEST_OLD_PROXY_DLL
+                                                                     : L"" QVFR_TEST_PROXY_DLL);
         HMODULE loaded = LoadLibraryW(dll.c_str());
         const DWORD error = loaded ? 0 : GetLastError();
         std::printf("  loaded %ls: %s (error %lu)\n", dll.c_str(), loaded ? "yes" : "no", error);
@@ -183,7 +194,9 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         return 1;
     Check(table->size == sizeof(SqvfrMod) && table->abi == SQVFR_ABI_VERSION, "table: size and ABI of this SDK");
     Check(table->gameId && std::strcmp(table->gameId, "ams2") == 0, "table: gameId ams2");
-    Check(table->has_qvfr && table->has_qvfr(table->self) == 1, "has_qvfr answers 1 (also with the proxy: its start says why not)");
+    Check(table->has_qvfr && table->has_qvfr(table->self) == (renders ? 0 : 1),
+          renders ? "has_qvfr answers 0 (the proxy renders: the core leaves the game as without Sim-QVFR)"
+                  : "has_qvfr answers 1");
     auto answers = [&](int32_t (*query)(void*), int32_t want) { return query && query(table->self) == want; };
     Check(answers(table->qvfr_composable, 0) && answers(table->qvfr_compose_d3d11, 1),
           "composed by the core's D3D11 compositor");
@@ -210,13 +223,19 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     const uint64_t exeSize = std::filesystem::file_size(SelfPath(), ec);
     Check(!ec && HasExeHash(line, exeSize), "line: the exe's SHA256 and size");
     Check(Contains(line, "(core QVFR mode off)"), "line: the core's mode");
-    if (name == "proxy") {
-        Check(Contains(line, "; off: the standalone AMS2 QVFR proxy is loaded (") && Contains(line, "openvr_api.dll)"),
-              "line: off, the proxy named");
+    if (renders) {
+        Check(Contains(line, "; off: the standalone AMS2 QVFR proxy (") && Contains(line, "openvr_api.dll) renders") &&
+                  Contains(line, "update the standalone release or remove x64\\openvr_api.dll"),
+              "line: off, the proxy named, what to do");
         Check(!Contains(line, "; quad views"), "line: no quad views");
     } else {
         Check(Contains(line, "; quad views, the focus where Sim-QVFR places the boxes"), "line: quad views");
-        Check(!Contains(line, "proxy"), "line: no proxy");
+        if (passthrough)
+            Check(Contains(line, "; the standalone AMS2 QVFR proxy (") &&
+                      Contains(line, "openvr_api.dll) passes through to OpenComposite in this launch"),
+                  "line: the proxy named, passing through");
+        else
+            Check(!Contains(line, "proxy"), "line: no proxy");
     }
 
     // qvfr_start with the core's defaults: never on this exe, and the core is told why.
@@ -249,13 +268,13 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
     for (size_t i = beforeStart; i < g_lines.size(); ++i)
         cardLine |= g_lines[i] == "ams2-qvfr: upscaling on: NVIDIA DLSS, periphery DLAA preset F, focus Quality (67%) "
                                   "preset M; it replaces the game's TAA when TAA is on in the game";
-    Check(cardLine == (name != "proxy"), name == "proxy" ? "qvfr_start: no upscaling line with the proxy"
-                                                         : "qvfr_start: the Upscaling card's values in the core's log");
+    Check(cardLine == !renders, renders ? "qvfr_start: no upscaling line with the proxy"
+                                        : "qvfr_start: the Upscaling card's values in the core's log");
     bool framegenLine = false;
     for (size_t i = beforeStart; i < g_lines.size(); ++i)
         framegenLine |= Contains(g_lines[i], "ams2-qvfr: frame generation: Sim-QVFR's 2x asks for the views' motion vectors");
-    Check(framegenLine == (name != "proxy"), name == "proxy" ? "qvfr_start: no frame generation line with the proxy"
-                                                             : "qvfr_start: frame generation asked for: said in the log");
+    Check(framegenLine == !renders, renders ? "qvfr_start: no frame generation line with the proxy"
+                                            : "qvfr_start: frame generation asked for: said in the log");
     // Frame generation: no vectors to report and no views to hand over without a running start.
     Check(table->framegen_caps && table->framegen_view, "frame generation entries set");
     if (table->framegen_caps && table->framegen_view) {
@@ -279,7 +298,7 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
         table->qvfr_target_sizes(table->self, render, output);
     Check(render[0] == 0 && render[1] == 0 && output[0] == 0 && output[1] == 0, "refused: target sizes 0");
     Check(g_off.calls == 1, "qvfr_start: one qvfr_off");
-    if (name == "proxy") {
+    if (renders) {
         Check(g_off.reason == SQVFR_QVFR_OFF_GAME_SETTING && Contains(g_off.detail, "standalone AMS2 QVFR proxy") &&
                   Contains(g_off.detail, "openvr_api.dll"),
               "qvfr_off: a game setting, the proxy named");
@@ -743,7 +762,7 @@ int wmain(int argc, wchar_t** argv) {
     const int settingsFailed = RunSettings();
     std::printf("settings: %s\n", settingsFailed ? "FAIL" : "PASS");
     failed += settingsFailed;
-    for (const wchar_t* name : {L"alone", L"proxy", L"opencomposite"}) {
+    for (const wchar_t* name : {L"alone", L"proxy", L"proxy-passthrough", L"old-proxy", L"opencomposite"}) {
         std::wstring command = L"\"" + SelfPath() + L"\" --mod \"" + modDll + L"\" --case " + name;
         STARTUPINFOW si = {sizeof(si)};
         PROCESS_INFORMATION pi = {};

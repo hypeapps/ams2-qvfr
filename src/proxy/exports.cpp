@@ -184,14 +184,18 @@ bool Ready() {
         LoadOriginal(backend.c_str());
         Guarded("LogStartup", LogStartup);
         diag::SetQuadDescribe(&quad::Describe);
-        Guarded("diag::CheckStartup", diag::CheckStartup);
+        // Its checks are of the proxy's own rendering, and a serious one opens a message box in the headset's game.
+        if (!runtime::Passthrough()) Guarded("diag::CheckStartup", diag::CheckStartup);
     });
     return g_orig != nullptr;
 }
 
 // After a diagnostics fault the game normally gets the real interfaces. Not while the experiment is engaged:
 // the game already renders with a replaced size and projection, and only the wrappers keep Submit consistent.
-bool Wrap() { return Cfg().wrap && (!g_diagDisabled.load() || experiment::Engaged() || quad::Engaged()); }
+bool Wrap() {
+    return !runtime::Passthrough() && Cfg().wrap &&
+           (!g_diagDisabled.load() || experiment::Engaged() || quad::Engaged());
+}
 
 void LogFirst(const char* what) {
     Guarded("LogFirst", [&] {
@@ -219,6 +223,11 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     Guarded("runtime::EndBackendInit", [&] { runtime::EndBackendInit(real != nullptr); });
     Log("VR_Init = %p, error %d (%s)", (void*)real, (int)err, g_fn.errEnglish ? g_fn.errEnglish(err) : "?");
     if (!real) return nullptr;
+    if (runtime::Passthrough()) {
+        Log("Pass-through: the game gets the backend's own interfaces; nothing of the proxy is installed");
+        Guarded("LogModules", [] { sysinfo::LogModules("after VR_Init"); });
+        return real;
+    }
     if (!Cfg().wrap) {
         Log("wrap=0: the game gets the real interfaces");
         return real;
@@ -248,6 +257,10 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
 void VR_CALLTYPE VR_Shutdown() {
     Log("VR_Shutdown");
     if (!Ready()) return;
+    if (runtime::Passthrough()) {
+        if (g_fn.shutdown) g_fn.shutdown();
+        return;
+    }
     framegen::ovr::Shutdown();  // its presenter calls SteamVR
     frame::OnShutdown();
     Guarded("LogCallStats", [] { LogCallStats(true); });
@@ -344,10 +357,15 @@ extern "C" __declspec(dllexport) const char* VR_CALLTYPE VR_GetStringForHmdError
     return Ready() && g_fn.hmdError ? g_fn.hmdError(error) : kNoOrig;
 }
 
+// For the Sim-QVFR mod (src/sqvfr_mod/checks.cpp), read from the loaded proxy: 1 = this proxy passes through in this
+// process, 0 = it renders. A proxy without this export is older and always renders.
+extern "C" __declspec(dllexport) int ams2_qvfr_proxy_mode() { return qvfr::runtime::Passthrough() ? 1 : 0; }
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         // No DisableThreadLibraryCalls: the static CRT relies on thread notifications.
         g_self = inst;
+        qvfr::runtime::DecidePassthrough();  // reads one environment variable
     }
     return TRUE;
 }

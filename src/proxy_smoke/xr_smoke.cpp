@@ -771,3 +771,145 @@ int RunOpenXrPath(const fs::path& dll, const fs::path& home) {
     printf("%s (%d failures)\n", g_failures ? "path=openxr test FAILED" : "path=openxr test OK", g_failures);
     return g_failures ? 1 : 0;
 }
+
+namespace {
+
+std::string Utf8(const std::wstring& text) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+    std::string out(n > 0 ? n : 0, '\0');
+    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// One case of --passthrough, in this process:
+//   launcher  SIM_QVFR_INI set: the backend is opencomposite= (the stand-in) though path=openvr, VR_Init and the other
+//             exports hand out the backend's own interfaces, no OpenXR layer is set up, VR_Shutdown reaches the backend
+//   steam     no SIM_QVFR_INI: path=openvr's Valve DLL, the export says the proxy renders
+//   missing   SIM_QVFR_INI set, opencomposite= names no file: the Valve DLL and an ERROR line
+int PassthroughCase(const fs::path& dll, const fs::path& fake, const fs::path& smokeHome, const std::string& name) {
+    printf("case %s\n", name.c_str());
+    const bool launcher = name == "launcher", missing = name == "missing";
+    if (!launcher && !missing && name != "steam") {
+        printf("  unknown case\n");
+        return 2;
+    }
+    // A folder of its own: the log's name has the start's second, which the cases share.
+    const fs::path home = smokeHome / (L"passthrough_" + std::wstring(name.begin(), name.end()));
+    std::error_code ec;
+    fs::remove_all(home, ec);
+    fs::create_directories(home, ec);
+    SetEnvironmentVariableW(L"QVFR_HOME", home.c_str());
+    const fs::path oc = missing ? home / L"no_opencomposite" / L"openvr_api.dll" : fake;
+    if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
+        fprintf(f, "[runtime]\npath=openvr\nopencomposite=%s\nopenxr_layer=1\n[log]\nwarning_box=0\n",
+                Utf8(oc.wstring()).c_str());
+        fclose(f);
+    }
+    SetEnvironmentVariableW(L"SIM_QVFR_INI", name == "steam" ? nullptr : L"C:\\sim-qvfr\\sim-qvfr.ini");
+    SetEnvironmentVariableW(L"XR_API_LAYER_PATH", nullptr);
+    SetEnvironmentVariableW(L"XR_ENABLE_API_LAYERS", nullptr);
+
+    HMODULE m = LoadLibraryW(dll.c_str());
+    if (!m) {
+        printf("  cannot load the proxy (error %lu)\n", GetLastError());
+        return 1;
+    }
+    using ModeFn = int (*)();
+    const auto mode = (ModeFn)GetProcAddress(m, "ams2_qvfr_proxy_mode");
+    Check(mode && mode() == (name == "steam" ? 0 : 1),
+          name == "steam" ? "ams2_qvfr_proxy_mode: 0 (renders)" : "ams2_qvfr_proxy_mode: 1 (passes through)");
+
+    if (launcher) {
+        using InitFn = void*(VR_CALLTYPE*)(int*, int);
+        using GetFn = void*(VR_CALLTYPE*)();
+        using GenericFn = void*(VR_CALLTYPE*)(const char*, int*);
+        using ShutdownFn = void(VR_CALLTYPE*)();
+        const auto init = (InitFn)GetProcAddress(m, "VR_Init");
+        const auto compositor = (GetFn)GetProcAddress(m, "VRCompositor");
+        const auto overlay = (GetFn)GetProcAddress(m, "VROverlay");
+        const auto system = (GetFn)GetProcAddress(m, "VRSystem");
+        const auto generic = (GenericFn)GetProcAddress(m, "VR_GetGenericInterface");
+        const auto shutdown = (ShutdownFn)GetProcAddress(m, "VR_Shutdown");
+        if (!init || !compositor || !overlay || !system || !generic || !shutdown) return 1;
+        int error = -1;
+        void* sys = init(&error, 1 /* VRApplication_Scene */);
+        HMODULE backend = GetModuleHandleW(fake.c_str());
+        Check(backend != nullptr, "the backend is opencomposite= (the stand-in), though path=openvr");
+        if (!backend) return 1;
+        const auto fakeGet = [&](const char* export_) { return ((GetFn)GetProcAddress(backend, export_))(); };
+        using CountFn = int (*)();
+        const auto inits = (CountFn)GetProcAddress(backend, "fake_backend_inits");
+        const auto shutdowns = (CountFn)GetProcAddress(backend, "fake_backend_shutdowns");
+        Check(error == 0 && sys == fakeGet("VRSystem") && inits && inits() == 1,
+              "VR_Init: the backend's own IVRSystem (no wrapper)");
+        int genericError = -1;
+        Check(system() == fakeGet("VRSystem") && compositor() == fakeGet("VRCompositor") &&
+                  overlay() == fakeGet("VROverlay"),
+              "VRSystem, VRCompositor, VROverlay: the backend's own");
+        Check(generic("IVRCompositor_029", &genericError) == fakeGet("fake_backend_generic") &&
+                  generic("IVROverlay_007", &genericError) == fakeGet("fake_backend_generic") && genericError == 0,
+              "VR_GetGenericInterface: the backend's own");
+        Check(Env(L"XR_API_LAYER_PATH").empty() && Env(L"XR_ENABLE_API_LAYERS").empty(),
+              "no OpenXR layer of the proxy's set up for the loader");
+        shutdown();
+        Check(shutdowns && shutdowns() == 1, "VR_Shutdown reaches the backend");
+    } else {
+        using PresentFn = bool(VR_CALLTYPE*)();
+        const auto present = (PresentFn)GetProcAddress(m, "VR_IsHmdPresent");
+        if (!present) return 1;
+        present();  // the first export call loads the settings and the backend
+    }
+
+    const std::string log = ReadNewestLog(home / L"logs");
+    const std::string valve = "qvfr\\openvr\\openvr_api.dll";
+    if (launcher) {
+        Check(Has(log, "Pass-through: the game was started by Sim-QVFR's launcher") &&
+                  Has(log, "Backend: " + Utf8(fake.wstring())),
+              "log: the pass-through line and the backend");
+        Check(Has(log, "Pass-through: the game gets the backend's own interfaces"), "log: VR_Init passes through");
+        Check(!Has(log, "IVRSystem_026") && !Has(log, "wrap=0"), "log: none of VR_Init's own steps");
+        Check(!Has(log, "ERROR:") && !Has(log, "Warning box"), "log: no ERROR, no warning box");
+    } else if (missing) {
+        Check(Has(log, "Pass-through: ERROR: OpenComposite " + Utf8(oc.wstring()) + " is missing"),
+              "log: OpenComposite missing named");
+        Check(Has(log, "Backend: ") && Has(log, valve) && Has(log, "official Valve 0.9.12"),
+              "the backend falls back to the Valve DLL");
+    } else {
+        Check(!Has(log, "Pass-through"), "log: no pass-through");
+        Check(Has(log, "Backend: ") && Has(log, valve) && Has(log, "official Valve 0.9.12"),
+              "the backend is path=openvr's Valve DLL");
+    }
+    printf("case %s: %s (%d failures)\n", name.c_str(), g_failures ? "FAILED" : "OK", g_failures);
+    return g_failures ? 1 : 0;
+}
+
+}  // namespace
+
+int RunPassthrough(const fs::path& dll, const fs::path& fakeBackend, const fs::path& home, const char* name) {
+    if (name && *name) return PassthroughCase(dll, fakeBackend.lexically_normal(), home, name);
+    printf("Pass-through (Sim-QVFR's launcher started the game) with a stand-in backend (%ls)\n", fakeBackend.c_str());
+    wchar_t self[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, self, MAX_PATH);
+    int failed = 0;
+    for (const wchar_t* c : {L"launcher", L"steam", L"missing"}) {
+        std::wstring command = L"\"" + std::wstring(self) + L"\" --passthrough " + c;
+        STARTUPINFOW si = {sizeof(si)};
+        PROCESS_INFORMATION pi = {};
+        fflush(stdout);
+        if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
+            printf("case %ls: can't start (error %lu)\n", c, GetLastError());
+            ++failed;
+            continue;
+        }
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (code) ++failed;
+    }
+    printf("%s (%d case(s) failed)\n", failed ? "Pass-through test FAILED" : "Pass-through test OK", failed);
+    return failed ? 1 : 0;
+}

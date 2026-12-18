@@ -24,3 +24,9 @@ set_source_files_properties(${PROJECT_SOURCE_DIR}/third_party/rmlui-6.3/Backends
                             COMPILE_OPTIONS "/wd4005")
 target_compile_options(qvfr_proxy_smoke PRIVATE /W4)
 add_dependencies(qvfr_proxy_smoke qvfr_proxy)
+
+# --passthrough's stand-in backend: smoke_fake/openvr_api.dll beside the test.
+add_library(qvfr_smoke_fake_backend SHARED fake_backend.cpp)
+set_target_properties(qvfr_smoke_fake_backend PROPERTIES OUTPUT_NAME openvr_api
+                      RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/$<CONFIG>/smoke_fake)
+add_dependencies(qvfr_proxy_smoke qvfr_smoke_fake_backend)

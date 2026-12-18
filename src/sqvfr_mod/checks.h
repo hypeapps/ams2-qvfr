@@ -15,8 +15,17 @@ inline constexpr std::string_view kProxyMarker = "ams2-qvfr openvr_api.dll proxy
 // True when one of the module's readable initialised-data sections contains `text`.
 bool ImageHasText(HMODULE module, std::string_view text);
 
-// The full path of a loaded openvr_api.dll that is the standalone proxy, or empty when there is none.
-std::wstring FindStandaloneProxy();
+// The proxy's export that says whether it passes through to OpenComposite in this process (1) or renders (0).
+inline constexpr char kProxyModeExport[] = "ams2_qvfr_proxy_mode";
+
+struct StandaloneProxy {
+    std::wstring path;          // empty when no proxy is loaded
+    bool passthrough = false;   // it passes through: started by Sim-QVFR's launcher, it installs nothing
+};
+
+// A loaded openvr_api.dll that is the standalone proxy, and whether it passes through. A proxy without the export is
+// older than the pass-through and always renders.
+StandaloneProxy FindStandaloneProxy();
 
 struct FileHash {
     bool ok = false;

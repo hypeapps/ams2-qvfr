@@ -2,6 +2,7 @@
 
 #include "common.h"
 #include "diag.h"
+#include "framegen.h"
 #include "xr_layer.h"
 #include "xr_layer_order.h"
 
@@ -15,6 +16,7 @@ namespace qvfr::runtime {
 namespace {
 
 bool g_openxr = false;
+bool g_passthrough = false;
 std::wstring g_backend;
 
 std::wstring GetEnv(const wchar_t* name) {
@@ -257,14 +259,32 @@ std::wstring Prepare(HMODULE self) {
     const fs::path dir = fs::path(selfPath).parent_path();
     const fs::path qvfr = dir / L"qvfr";
     const Config& c = Cfg();
+    fs::path oc = c.openComposite.empty() ? qvfr / L"opencomposite" / L"openvr_api.dll" : fs::path(c.openComposite);
+    if (oc.is_relative()) oc = dir / oc;
+    oc = oc.lexically_normal();
+    if (g_passthrough) {
+        std::error_code ec;
+        if (!fs::exists(oc, ec)) {
+            g_backend = (qvfr / L"openvr" / L"openvr_api.dll").wstring();
+            Log("Pass-through: ERROR: OpenComposite %s is missing, so the game starts in SteamVR without Sim-QVFR "
+                "(reinstall the standalone release, or start the game from Steam)",
+                Narrow(oc.wstring()).c_str());
+            return g_backend;
+        }
+        g_openxr = true;  // the OpenXR loader's debug output goes to the log during VR_Init
+        g_backend = oc.wstring();
+        Log("Pass-through: the game was started by Sim-QVFR's launcher, so the AMS2 QVFR Sim-QVFR mod renders this "
+            "launch: the proxy loads OpenComposite %s whatever [runtime] path says, installs nothing and hands the game "
+            "OpenComposite's own interfaces; qvfr.ini's settings don't apply to this launch",
+            Narrow(g_backend).c_str());
+        return g_backend;
+    }
     g_openxr = c.pathOpenXr;
     if (!g_openxr) {
         g_backend = (qvfr / L"openvr" / L"openvr_api.dll").wstring();
         return g_backend;
     }
-    fs::path oc = c.openComposite.empty() ? qvfr / L"opencomposite" / L"openvr_api.dll" : fs::path(c.openComposite);
-    if (oc.is_relative()) oc = dir / oc;
-    g_backend = oc.lexically_normal().wstring();
+    g_backend = oc.wstring();
     Log("Runtime: path=openxr, backend OpenComposite %s", Narrow(g_backend).c_str());
     if (!c.openxrLayer) {
         Log("Runtime: openxr_layer=0: no gaze on the OpenXR path (FFR only)");
@@ -297,18 +317,22 @@ std::wstring Prepare(HMODULE self) {
 }
 
 void LogStartup() {
-    diag::Set("Path", g_openxr ? "openxr (OpenComposite to the system's OpenXR runtime)"
-                               : "openvr (the Valve openvr_api.dll to SteamVR)");
+    diag::Set("Path", g_passthrough ? "pass-through (started by Sim-QVFR's launcher: its mod renders this launch)"
+                      : g_openxr    ? "openxr (OpenComposite to the system's OpenXR runtime)"
+                                    : "openvr (the Valve openvr_api.dll to SteamVR)");
     if (!g_openxr) return;
     LogActiveRuntime();
     LogImplicitLayers(HKEY_LOCAL_MACHINE, "HKLM");
     LogImplicitLayers(HKEY_CURRENT_USER, "HKCU");
     diag::Set("OpenXR layers", "enabled: " + (g_layersOn.empty() ? std::string("none") : g_layersOn) +
                                    "; disabled: " + (g_layersOff.empty() ? std::string("none") : g_layersOff));
-    Log("Runtime: the loader puts implicit layers closest to the game and XR_ENABLE_API_LAYERS layers (ours) after "
-        "them, closest to the runtime");
+    if (!g_passthrough)
+        Log("Runtime: the loader puts implicit layers closest to the game and XR_ENABLE_API_LAYERS layers (ours) after "
+            "them, closest to the runtime");
 }
 
+void DecidePassthrough() { g_passthrough = framegen::SimQvfrStarted(); }
+bool Passthrough() { return g_passthrough; }
 bool OpenXrPath() { return g_openxr; }
 bool MovedLayerHasGaze() { return g_movedLayerHasGaze; }
 

@@ -12,8 +12,9 @@
 // Convergence: the core turns the boxes by the distance qvfr_fixation_m gives, which its fixation reader takes from the
 // scene depth along qvfr_set_fixation_aim's direction; the render library hands that depth over at outer L's end.
 //
-// The standalone release's proxy (x64\openvr_api.dll) and this mod must not run together: with the proxy loaded, the
-// mod refuses QVFR and the headset says why.
+// The standalone release's proxy (x64\openvr_api.dll) may stay installed: started by Sim-QVFR's launcher, it passes
+// through to OpenComposite and installs nothing, and this mod runs. A proxy that renders (an older release) and this mod
+// must not run together: the mod then answers has_qvfr 0, so the core leaves the game to the proxy.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -90,8 +91,9 @@ public:
     // Checked once, at the entry: the proxy, when present, loaded OpenComposite and so came before OpenXR.
     explicit Ams2Qvfr(const SqvfrHost* host) : host_(host), proxy_(sqvfr_mod::FindStandaloneProxy()) {}
 
-    // Asked with the proxy loaded too: qvfr_start then refuses, so the headset says why.
-    int32_t has_qvfr() override { return 1; }
+    // A proxy that renders gets the game as without Sim-QVFR: a refused qvfr_start would leave the game the periphery's
+    // size (Sim-QVFR 2.0.4), so the proxy would render everything blurred.
+    int32_t has_qvfr() override { return ProxyRenders() ? 0 : 1; }
     int32_t qvfr_composable() override { return 0; }
     int32_t qvfr_compose_d3d11() override { return 1; }
     int32_t qvfr_eye_columns() override { return 0; }
@@ -111,10 +113,14 @@ public:
         std::string line = "ams2-qvfr " QVFR_MOD_VERSION " (Sim-QVFR SDK " QVFR_SQVFR_SDK_VERSION "): " + exeName;
         line += hash.ok ? " SHA256 " + hash.sha256 + " (" + std::to_string(hash.size) + " B)"
                         : " SHA256 unknown (" + hash.error + ")";
-        if (!proxy_.empty()) {
-            line += "; off: the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
-                    "), so this mod does nothing in this launch. Put OpenComposite in x64\\openvr_api.dll to use it";
+        if (ProxyRenders()) {
+            line += "; off: the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                    ") renders this launch itself (a release without the pass-through to Sim-QVFR), so this mod stays "
+                    "off. To use this mod, update the standalone release or remove x64\\openvr_api.dll";
         } else {
+            if (proxy_.passthrough)
+                line += "; the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                        ") passes through to OpenComposite in this launch";
             line += "; quad views, the focus where Sim-QVFR places the boxes";
         }
         line += " (core QVFR mode " + (mode && *mode ? sqvfr_mod::Utf8(mode) : std::string("unknown")) + ")";
@@ -122,9 +128,9 @@ public:
     }
 
     bool qvfr_start(const SqvfrQvfrStart& start) override {
-        if (!proxy_.empty()) {
-            const std::string why = "the standalone AMS2 QVFR proxy is loaded (" + sqvfr_mod::Utf8(proxy_) +
-                                    "): remove it from x64";
+        if (ProxyRenders()) {
+            const std::string why = "the standalone AMS2 QVFR proxy (" + sqvfr_mod::Utf8(proxy_.path) +
+                                    ") renders this launch itself: update the standalone release or remove it from x64";
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why.c_str());
             return false;
         }
@@ -776,7 +782,11 @@ private:
     }
 
     const SqvfrHost* host_;
-    const std::wstring proxy_;
+    const sqvfr_mod::StandaloneProxy proxy_;
+
+    // The standalone proxy is loaded and renders this launch itself.
+    bool ProxyRenders() const { return !proxy_.path.empty() && !proxy_.passthrough; }
+
     sqvfr_mod::Upscaling card_;  // the card as the render thread applied it
     std::atomic<bool> upscalingOn_{false};  // card_.on, for the stats line on xrEndFrame's thread
     std::mutex cardM_;
