@@ -61,6 +61,31 @@ void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]);
 // or height. focusX, focusY: the box as shares of the eye's image (2 x share in NDC).
 bool BoxJump(const float (&was)[2][2], const float (&now)[2][2], double focusX, double focusY);
 
+// Whether the mod tells the core's frame generation it has motion vectors (SqvfrFramegenCaps::vectors), from each
+// frame's outer views: on at the first frame with fresh vectors in both, off once none came for kOffMs (MSAA, a menu, a
+// load), so the core keeps the full rate instead of 2x with the real frame shown twice.
+class VectorsGate {
+public:
+    static constexpr double kOffMs = 3000;
+    // A frame went to the core at `nowMs`; `fresh`: both outer views' vectors are this frame's. Returns whether the
+    // answer changed.
+    bool Note(bool fresh, double nowMs) {
+        const bool was = on_;
+        if (fresh) {
+            lastFreshMs_ = nowMs;
+            on_ = true;
+        } else if (on_ && nowMs - lastFreshMs_ >= kOffMs) {
+            on_ = false;
+        }
+        return on_ != was;
+    }
+    bool On() const { return on_; }
+
+private:
+    bool on_ = false;
+    double lastFreshMs_ = 0;
+};
+
 // The frame records for the core, one per frame, taken in drawing order. A record the core did not take before the next
 // frame's is dropped (counted): with the focus window moving every frame an older one would make the box swim.
 template <class Record, int N = 2>

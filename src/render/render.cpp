@@ -15,6 +15,7 @@ namespace qvfr::render {
 namespace {
 
 ID3D11Device* g_pendingDevice = nullptr;  // referenced: given before the game draws its eyes (OnDevice)
+bool g_inputsSubmitted = false;           // SubmitInputs ran in this frame
 
 }  // namespace
 
@@ -85,6 +86,13 @@ void OnDevice(void* device) {
 
 void EndFrame() {
     gpu::FrameEnd();
+    if (!g_inputsSubmitted) fgsource::OnSubmit();
+    g_inputsSubmitted = false;
+}
+
+void SubmitInputs() {
+    if (g_inputsSubmitted) return;
+    g_inputsSubmitted = true;
     fgsource::OnSubmit();
 }
 
