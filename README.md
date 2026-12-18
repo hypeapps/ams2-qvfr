@@ -67,29 +67,22 @@ Sim-QVFR 2.0.0 or newer.
 
 1. Download `ams2-sim-qvfr-<version>.zip` of the latest release from
    [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do not extract it into the game folder.
-2. Drop the zip on the Sim-QVFR launcher's window, or use **Settings > Mods > Add a mod…**.
-3. Approve the mod. Sim-QVFR warns that it **patches game code**: the mod changes how AMS2 renders, so Sim-QVFR runs it
-   only offline and only when its launcher started the game. AMS2 has no anti-cheat.
-4. AMS2 reaches Sim-QVFR through OpenComposite in its `x64` folder. The zip brings `openvr_api.dll`, OpenComposite
-   1.0.1539, the build this mod is tested with. With the standalone release installed, skip this step and read
-   [Both releases installed](#both-releases-installed). Otherwise:
+2. Drop the zip on the Sim-QVFR launcher's window, or use **Settings > Mods > Add a mod…** and approve the mod.
+3. With the standalone release installed, skip this step, otherwise: Sim-QVFR needs OpenComposite in its `x64` folder. The zip brings `openvr_api.dll`:
    1. Open the game folder: in Steam, right-click Automobilista 2, then **Manage** and **Browse local files**. Open `x64`.
    2. Rename `openvr_api.dll` there to `openvr_api.dll.original`.
    3. Copy `openvr_api.dll` from the zip (or from `mods\ams2-qvfr` in the Sim-QVFR folder) into `x64`.
 
    **Launch checks** on Automobilista 2's **Game** tab then says **The mod's openvr_api.dll is in place**. Sim-QVFR 2.0.4
-   doesn't recognise the game's own `openvr_api.dll` (OpenVR 0.9.12) as SteamVR's, so before the copy it calls it
-   someone else's file and offers no fix.
-5. Start the game with **Launch** in the Sim-QVFR launcher. Started from Steam, the game runs the standalone release if
-   you have it, and otherwise runs through OpenComposite without quad views.
+   doesn't recognise the game's own `openvr_api.dll` (OpenVR 0.9.12) as SteamVR's, so please ignore this until fixed in Sim-QVFR.
+6. Start the game with **Launch** in the Sim-QVFR launcher
 
 **Settings.** Sim-QVFR's **Resolution** and **Foveation** cards set the sizes and the focus area. The mod's **Rendering**
-and **Upscaling** cards are on Sim-QVFR's **Picture** tab, and each shows what the mod did at the last start. On the first
-start, the launcher takes the upscaler, the DLSS presets, the FSR version and MVR off from the standalone release's
-`x64\qvfr\qvfr.ini`. Turn upscaling on and choose the focus mode on the Upscaling card yourself. FSR uses the AMD files
-that come with Sim-QVFR. For DLSS5, put NVIDIA's `nvngx_dlssnr.dll` into the mod's folder, `mods\ams2-qvfr` in the
-Sim-QVFR folder, and set `dlss5=1` in the `[mod_ams2-qvfr]` section of `sim-qvfr.ini`. An update keeps that file.
-Sim-QVFR's frame generation does not work with this mod yet.
+and **Upscaling** cards are on Sim-QVFR's **Picture** tab. On the first
+start, the Sim-QVFR takes the upscaler, the DLSS presets, the FSR version and MVR from the standalone release's
+`x64\qvfr\qvfr.ini`. 
+
+**Sim-QVFR's frame generation does not work with this mod yet.**
 
 **Update.** **Settings > Mods > Check for Updates**, then **Install**. The mod's files are not code-signed, so Sim-QVFR asks
 you to approve each new version. **Go back** returns to the version before.
