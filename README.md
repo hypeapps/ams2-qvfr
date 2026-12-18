@@ -1,17 +1,27 @@
 # AMS2 QVFR
 
+![QuadView: quad views foveated rendering for Automobilista 2](.github/banner.png)
+
 **Experimental** quad views foveated rendering for Automobilista 2 in VR.
 
-The game renders each eye in two parts: the whole field of view at a lower pixel density (the *outer* view) and a smaller area at full density (the *focus* view).
+The game renders each eye in two parts: the whole field of view at a lower pixel density (the *outer* view) and a
+small area where you look at full density (the *focus* view). The mod blends them into one image before it goes to
+the headset. You see a sharp image where you look, and the game renders far fewer pixels: with the Balanced preset
+and eye tracking, about 37% of a full render. 
 
-The mod puts both together for each eye before the image goes to the headset.
+That gives you headroom for higher settings or a steadier frame rate.
 
-You get a sharp image where you look and render far fewer pixels, so you have headroom for higher settings or a steadier frame rate.
+- **Eye tracking.** The focus follows your gaze on headsets with eye tracking. Without it, the focus stays in the
+  centre of the view (no eye tracking headset needed!)
+- **NVIDIA DLSS and AMD FSR.** Replace the game's TAA with DLAA or DLSS Super Resolution on NVIDIA RTX graphics
+  cards, or with AMD FSR on others. NVIDIA DLSS5 can also rework the light and materials of the image.
+- **Frame generation.** an extra frame between two frames of the game, for PCs that cannot hold the
+  headset's refresh rate.
+- **OpenXR or OpenVR.** Works with SteamVR, Pimax Play, Meta and Varjo Base, and on Linux with Proton.
 
-On NVIDIA RTX graphics cards the mod can also replace the game's TAA with NVIDIA DLSS (DLAA or Super Resolution). On other graphics cards it can use AMD FSR.
-
-**This tool will always be free and open source, with no subscriptions, memberships or donations.
-You can support the project by testing and providing logs.**
+> [!NOTE]
+> **This tool will always be free and open source, with no subscriptions, memberships or donations.
+You can support the project by testing and sending logs.**
 
 ## Install
 
