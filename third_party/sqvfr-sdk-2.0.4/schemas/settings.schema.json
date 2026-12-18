@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sim-QVFR mod settings (settings.json, version 1)",
+  "description": "Up to 64 entries, shown in order on the Game tab's Mod settings card and read by the mod with sqvfr::setting_on / sqvfr::setting_choice / sqvfr::setting_float / sqvfr::setting_int (mod.hpp). Values: toggle, choice, slider, number. Around them: section, preset, text, image. A file with only toggles, choices and sliders reads as it always did.",
+  "type": "object",
+  "required": ["settings"],
+  "$defs": {
+    "condition": {
+      "description": "Shown (show_if) or usable (enable_if) only while another toggle, choice, slider or number has a value: exactly one of equals, not_equals, in, above, below. A section's applies to its entries too.",
+      "type": "object",
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z0-9_]{1,32}$" },
+        "equals": { "description": "A toggle: true or false. A choice: an option's value. A slider or number: a number in its range.", "type": ["boolean", "string", "number"] },
+        "not_equals": { "type": ["boolean", "string", "number"] },
+        "in": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": ["boolean", "string", "number"] } },
+        "above": { "description": "A slider's or number's value above this.", "type": "number" },
+        "below": { "description": "A slider's or number's value below this.", "type": "number" }
+      },
+      "minProperties": 2,
+      "maxProperties": 2
+    },
+    "option": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": { "type": "string", "pattern": "^[a-z0-9_-]{1,32}$" },
+        "label": { "type": "string", "maxLength": 24 },
+        "set": {
+          "description": "A preset's option: the settings it sets (1 to 16, by key) and their values, as a toggle (true/false), a choice (an option's value), a slider or a number (a number in its range) takes them.",
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": { "type": ["boolean", "string", "number"] }
+        }
+      }
+    }
+  },
+  "properties": {
+    "settings": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "if": { "properties": { "type": { "const": "preset" } } },
+        "then": { "properties": { "options": { "maxItems": 4 } } },
+        "properties": {
+          "type": { "enum": ["toggle", "choice", "slider", "number", "preset", "section", "text", "image"] },
+          "key": { "description": "Unique; the ini key. Required except for a section, a static text and an image.", "type": "string", "pattern": "^[a-z0-9_]{1,32}$" },
+          "label": { "description": "Required for a section.", "type": "string", "maxLength": 60 },
+          "help": { "description": "The line under it (a section's description).", "type": "string", "maxLength": 300 },
+          "tooltip": { "description": "Shown while the pointer is over its control.", "type": "string", "maxLength": 200 },
+          "show_if": { "$ref": "#/$defs/condition" },
+          "enable_if": { "$ref": "#/$defs/condition" },
+          "default": { "description": "A toggle: true or false. A choice: one option's value. A slider or number: a number in its range (its min when left out).", "type": ["boolean", "string", "number"] },
+          "min": { "description": "A slider's or number's lowest value.", "type": "number" },
+          "max": { "description": "A slider's or number's highest value (above min).", "type": "number" },
+          "step": { "description": "A slider's step (required; at most 1000 steps from min to max), or a number's (optional: 1 for an integer, else 0.01; at most 10^9 steps). The value is kept on it.", "type": "number", "exclusiveMinimum": 0 },
+          "unit": { "description": "Shown after a slider's or number's value (\"%\", \" m\").", "type": "string", "maxLength": 8 },
+          "integer": { "description": "A number: whole numbers only (a whole step and min).", "type": "boolean" },
+          "options": {
+            "description": "A choice's 2 to 8 options (more than 4 show as a pop-up button on the launcher's card, and step through in the headset menu), or a preset's 2 to 4 (each with a \"set\").",
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": { "$ref": "#/$defs/option" }
+          },
+          "collapsed": { "description": "A section: its entries behind a More at first (the player opens it).", "type": "boolean" },
+          "id": { "description": "A section: the name layout.json places it by ({ \"mod\": \"<id>\" }).", "type": "string", "pattern": "^[a-z0-9_]{1,32}$" },
+          "tab": { "description": "A section, on a game your mod doesn't add (or one without a layout.json): the tab its card shows on, headed From <your mod>. Default game.", "enum": ["picture", "headset", "game"] },
+          "text": { "description": "A text's static words (up to 600 characters); with status, shown under the live line.", "type": "string", "maxLength": 600 },
+          "status": { "description": "A text: the live line under its key in the status.json the mod writes beside its DLL (mod_status.hpp).", "type": "boolean" },
+          "file": { "description": "An image: a PNG of the mod's folder (a plain file name; 512 KB and 1024 x 1024 at most).", "type": "string", "pattern": "^[^\\\\/:]{1,60}\\.[pP][nN][gG]$" },
+          "caption": { "description": "An image's line under it.", "type": "string", "maxLength": 300 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sim-QVFR mod manifest (mod.json)",
+  "type": "object",
+  "required": [
+    "id",
+    "dll",
+    "source",
+    "license"
+  ],
+  "properties": {
+    "sdk": {
+      "description": "The SDK version the mod was built with. Written by sqvfr_add_mod (SqvfrMod.cmake); don't set it.",
+      "type": "string",
+      "maxLength": 32
+    },
+    "issues": {
+      "description": "Where players' reports about the game your mod adds go (Get help > Report an issue… on its Game tab). Without it: a plain issue on your source's GitHub repository, its body filled in. A crash in Sim-QVFR's own core still goes to Sim-QVFR. Sim-QVFR's own form for you to copy: templates/.github/ISSUE_TEMPLATE/sqvfr-report.yml.",
+      "type": "object",
+      "properties": {
+        "repo": { "description": "\"owner/name\" on GitHub; default: your source link's.", "type": "string", "pattern": "^(https://github\\.com/)?[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/?$" },
+        "template": { "description": "Your issue form's file name in .github/ISSUE_TEMPLATE (\"sqvfr-report.yml\"); without it, a plain issue.", "type": "string", "pattern": "^[^/\\\\:?&#%]{1,60}\\.(yml|yaml|md)$" },
+        "fields": {
+          "description": "Your form's field ids for Sim-QVFR's keys, where they differ (sqvfr-report.yml uses the keys themselves).",
+          "type": "object",
+          "propertyNames": { "enum": ["what", "files", "version", "mod", "game", "headset", "runtime", "gpu", "settings", "crash"] },
+          "additionalProperties": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+        }
+      }
+    },
+    "patchesGameCode": {
+      "description": "true when the mod patches the game's own code or memory (hooks its functions, writes to its memory or exe, reads or writes its data by offsets). Hooking the graphics API (D3D11, D3D12, DXGI) isn't patching game code. Patching is the mod author's choice; this flag is required for it in every game. Not a permission: the launcher shows a Patches game code pill and asks the player to confirm it on approval, the core never loads the mod while a game's anti-cheat runs (no Allow online), and it is never curated. Default false.",
+      "type": "boolean"
+    },
+    "experimental": {
+      "description": "Optional (2.0.2 and later; older launchers ignore it): true marks the mod as experimental. The launcher shows an Experimental pill on it in Settings > Mods and an Experimental chip on the Game tab card of each game it covers. A marker only: it changes nothing about loading, trust or online rules. Default false.",
+      "type": "boolean"
+    },
+    "abi": {
+      "description": "The mod ABI (SQVFR_ABI_VERSION) of the SDK it was built with. Written by sqvfr_add_mod; don't set it.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "id": {
+      "description": "The mod's id: its folder under mods\\ and the [mod_<id>] section its settings are saved in.",
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    },
+    "name": {
+      "description": "Shown in Settings > Mods (up to 60 characters).",
+      "type": "string",
+      "maxLength": 60
+    },
+    "description": {
+      "description": "Optional: a line about the mod (up to 300 characters), shown with it where Sim-QVFR lists mods.",
+      "type": "string",
+      "maxLength": 300
+    },
+    "author": {
+      "description": "Shown in Settings > Mods (up to 60 characters).",
+      "type": "string",
+      "maxLength": 60
+    },
+    "version": {
+      "description": "Shown in Settings > Mods, and compared on update (up to 24 characters): numbers, \"1.2.0\"; raise it for every release.",
+      "type": "string",
+      "maxLength": 24
+    },
+    "updates": {
+      "description": "Optional: where your releases are, so players update your mod from Settings > Mods (Check for Updates, then Install). Sim-QVFR reads that repository's GitHub releases, takes the newest one with an asset named by your pattern (the * is the version, compared with this file's version), checks it against GitHub's SHA-256 and your zip's SHA256.txt, and keeps the version it replaces for Go back. An updated DLL needs the player's approval again, unless you signed it with the same certificate as the version they approved.",
+      "type": "object",
+      "required": ["repo", "asset"],
+      "properties": {
+        "repo": {
+          "description": "Your GitHub repository: \"owner/name\" (or https://github.com/owner/name).",
+          "type": "string",
+          "pattern": "^(https://github\\.com/)?[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/?$"
+        },
+        "asset": {
+          "description": "Your release zip's name, with one * for the version: \"sqvfr-mod-mymod-*.zip\" matches sqvfr-mod-mymod-0.2.0.zip (version 0.2.0), the name sqvfr_add_mod gives it. Always a zip (your mod's folder: its DLL, mod.json, settings and SHA256.txt), never a bare DLL.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]*\\*[A-Za-z0-9._-]*\\.[zZ][iI][pP]$"
+        },
+        "prerelease": {
+          "description": "Your pre-releases count too (default false: only full releases).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "minSimQvfr": {
+      "description": "Optional: the oldest Sim-QVFR this mod needs, as plain release numbers (\"2.0.0\"), when it uses a host service or a mod entry appended after ABI 1 froze. The launcher won't add it, or update to it, on an older Sim-QVFR, and says why.",
+      "type": "string",
+      "pattern": "^[0-9][0-9A-Za-z.-]{0,31}$"
+    },
+    "importIni": {
+      "description": "Optional, for a standalone mod ported to Sim-QVFR: its own ini, whose values the launcher copies into your settings once, so players keep what they had set. path: the ini, relative to the game's folder (\"x64\\\\qvfr\\\\qvfr.ini\"); map: \"<section>.<key>\" of that ini to a toggle, choice, slider or number of your settings.json (its key). Before the first launch of your game (and again whenever [mod_<id>] holds none of the mapped settings), each value is converted to the setting's type (a toggle: 1/0, true/false, on/off, yes/no; a choice: an option's value or label; a slider or number: a number in its range), written to [mod_<id>] of sim-qvfr.ini, and the import recorded. A value it can't take is skipped and the launch log says so. Your ini is only read, never written.",
+      "type": "object",
+      "required": [
+        "path",
+        "map"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[^\\\\/:][^:]*$"
+        },
+        "map": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[^\\[\\]=]+\\.[^\\[\\]=.]+$",
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{1,32}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "keepFiles": {
+      "description": "Optional: files players add to your mod's folder that an update or Go back carries over from the folder it replaces (a plain file name, or one with * wildcards: \"nvngx_dlssnr.dll\", \"*.ini\"), when the new folder has none of that name. Like any file there that Windows could load as code, a kept DLL counts for the online all-signed rule (README.md section 9).",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^[^\\\\/:?\"<>|]{1,60}$"
+      }
+    },
+    "dll": {
+      "description": "The mod's DLL, a file name in the mod's folder.",
+      "type": "string",
+      "pattern": "^[^\\\\/:]{1,60}\\.[dD][lL][lL]$"
+    },
+    "games": {
+      "description": "The games it is for. An entry with just an id names a game Sim-QVFR already has (acc, ace, ats, ets2, lmu, rf2, xplane: AGENTS.md section 1): the mod's settings show there, and the core never loads the mod's DLL in it. An entry with an exe adds a NEW game: the launcher lists it, and the core loads this mod when that exe starts OpenXR. A mod can't take a game Sim-QVFR has (its id or exe), nor another mod's.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,32}$",
+            "description": "The game's id: its settings folder games\\<id>\\ and its tab."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "description": "Shown in the launcher's rail and pages."
+          },
+          "short": {
+            "type": "string",
+            "maxLength": 8,
+            "description": "Its short name on the rail (\"SPC\")."
+          },
+          "exe": {
+            "type": "string",
+            "pattern": "^[^\\\\/:*?\"<>|]{1,60}\\.[eE][xX][eE]$",
+            "description": "The process the core recognises: a file name only."
+          },
+          "launchExe": {
+            "type": "string",
+            "pattern": "^[^\\\\/:*?\"<>|]{1,60}\\.[eE][xX][eE]$",
+            "description": "Optional: the file the launcher starts, in exeFolder, when it isn't exe: a game whose Steam entry starts a small program that then starts the process the core recognises (Automobilista 2: AMS2.exe starts AMS2AVX.exe). The launcher starts it, follows exe's process from there, and its launch checks want both files. Never exe itself or an anti-cheat's process."
+          },
+          "openvr": {
+            "type": "object",
+            "description": "Optional: the game reaches OpenXR through OpenVR, so through OpenComposite. dll: its openvr_api.dll under the game's folder (\"x64\\\\openvr_api.dll\"); provide: what goes there, \"opencomposite\" or a DLL of your mod's folder (a file name; like any DLL there, it counts for the online all-signed rule). The launch checks say whether the file there is the expected one. With \"opencomposite\", Sim-QVFR ships and copies none: the check links the guide and the player puts it in place. With your own file, the check's Fix keeps SteamVR's beside it (<dll>.sim-qvfr-backup) and copies yours in, and removing your mod puts SteamVR's back. A file that is neither SteamVR's, OpenComposite's nor yours (another mod's proxy) is named and never overwritten.",
+            "required": [
+              "dll",
+              "provide"
+            ],
+            "properties": {
+              "dll": {
+                "type": "string",
+                "maxLength": 120,
+                "pattern": "^[^:/*?\"<>|]+\\.[dD][lL][lL]$"
+              },
+              "provide": {
+                "type": "string",
+                "pattern": "^(opencomposite|[^\\\\/:*?\"<>|]{1,60}\\.[dD][lL][lL])$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "steamFolder": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Its folder under steamapps\\common (relative, no ..)."
+          },
+          "exeFolder": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "exe's folder under steamFolder; empty: steamFolder itself."
+          },
+          "steamAppId": {
+            "type": "string",
+            "pattern": "^[0-9]{1,12}$",
+            "description": "Its Steam app id, for a launch from outside Steam."
+          },
+          "launchArgs": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "The command line that starts it in VR (\"-vr\")."
+          },
+          "accent": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "description": "Its colour in the launcher (its tab and rail marker) until the player picks one: \"#rrggbb\"."
+          },
+          "icon": {
+            "type": "string",
+            "pattern": "^[^\\\\/:*?\"<>|]{1,60}\\.[pP][nN][gG]$",
+            "description": "A PNG in the mod's folder (a file name, at most 1 MB, up to 1024 x 1024), shown on its Game tab's card."
+          },
+          "image": {
+            "enum": [
+              "doubleWide",
+              "eyeColumns",
+              "oneViewSize",
+              "separateViews"
+            ],
+            "description": "How the core offers the game its QVFR views, so the launcher checks the right size. Default doubleWide."
+          },
+          "antiCheat": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            },
+            "description": "The game's anti-cheat processes: while one runs, Sim-QVFR stays off in that launch and only logs, unless the game was started through its anti-cheat (antiCheatStart)."
+          },
+          "antiCheatStart": {
+            "type": "string",
+            "pattern": "^[^\\\\/:*?\"<>|]{1,60}\\.[eE][xX][eE]$",
+            "description": "With antiCheat: the anti-cheat's bootstrapper beside the exe, a file name (\"start_protected_game.exe\"). The launcher then offers Run with anti-cheat for the game and starts it through this file; the mod runs in that launch only when signed by its author, allowed online by the player, and not declaring patchesGameCode."
+          },
+          "features": {
+            "type": "object",
+            "description": "The core features the launcher and headset menu offer for it, once the mod supports them.",
+            "properties": {
+              "liveResolution": {
+                "type": "boolean"
+              },
+              "helmet": {
+                "type": "boolean"
+              },
+              "fovCrop": {
+                "type": "boolean"
+              },
+              "sharpening": {
+                "type": "boolean"
+              },
+              "focusMask": {
+                "type": "boolean"
+              },
+              "eyeOff": {
+                "type": "boolean"
+              },
+              "multiView": {
+                "type": "boolean"
+              },
+              "layerMultiView": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "source": {
+      "description": "Required: an https link to the mod's source code (its repository). Sim-QVFR mods are open source; the link shows in Settings > Mods (View source) and on the card that asks the player to add the mod. Updates come from the \"updates\" block, not from this link.",
+      "type": "string",
+      "pattern": "^https://[^/\\s\"<>\\\\]+/[^\\s\"<>\\\\]+$",
+      "maxLength": 200
+    },
+    "license": {
+      "description": "Required: the source code's licence, as an SPDX id (\"MIT\", \"Apache-2.0\", \"GPL-3.0-only\").",
+      "type": "string",
+      "maxLength": 40
+    }
+  }
+}
