@@ -1,0 +1,249 @@
+"""Checks the Sim-QVFR mod's mod.json, settings.json and layout.json (when it has one) against the SDK's schemas and the rules the
+launcher applies on top of them (Sim-QVFR SDK AGENTS.md, "Your settings" and "Your game's tabs"), without packages:
+a JSON Schema check of the keywords those schemas use, failing on any keyword it doesn't know.
+
+Usage: python tools/sqvfr_json_check.py [--sdk <sdk folder>] [--mod <folder with the three files>] [--selftest]
+--selftest also breaks copies of the files in known ways and expects each to fail.
+"""
+import argparse
+import copy
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KNOWN = {"$schema", "$defs", "$ref", "title", "description", "type", "required", "properties", "additionalProperties",
+         "pattern", "maxLength", "minimum", "exclusiveMinimum", "enum", "const", "items", "minItems", "maxItems",
+         "minProperties", "maxProperties", "propertyNames", "if", "then"}
+TYPES = {"object": dict, "array": list, "string": str, "boolean": bool}
+
+
+def is_type(v, t):
+    if t == "integer":
+        return isinstance(v, int) and not isinstance(v, bool)
+    if t == "number":
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, TYPES[t]) and not (t != "boolean" and isinstance(v, bool))
+
+
+def check(root, s, v, path, errs):
+    if "$ref" in s:
+        ref = s["$ref"]
+        if not ref.startswith("#/$defs/"):
+            errs.append(f"{path}: $ref {ref!r} not supported here")
+            return
+        s = dict(root["$defs"][ref[len("#/$defs/"):]], **{k: x for k, x in s.items() if k != "$ref"})
+    unknown = set(s) - KNOWN
+    if unknown:
+        errs.append(f"{path}: schema keyword(s) not supported here: {sorted(unknown)}")
+    if "type" in s:
+        types = s["type"] if isinstance(s["type"], list) else [s["type"]]
+        if not any(is_type(v, t) for t in types):
+            errs.append(f"{path}: {v!r} is not {' or '.join(types)}")
+            return
+    if "const" in s and v != s["const"]:
+        errs.append(f"{path}: {v!r} is not {s['const']!r}")
+    if "enum" in s and v not in s["enum"]:
+        errs.append(f"{path}: {v!r} not in {s['enum']}")
+    if isinstance(v, str):
+        if "pattern" in s and not re.search(s["pattern"], v):
+            errs.append(f"{path}: {v!r} does not match {s['pattern']}")
+        if "maxLength" in s and len(v) > s["maxLength"]:
+            errs.append(f"{path}: longer than {s['maxLength']}")
+    if is_type(v, "number"):
+        if "minimum" in s and v < s["minimum"]:
+            errs.append(f"{path}: below {s['minimum']}")
+        if "exclusiveMinimum" in s and v <= s["exclusiveMinimum"]:
+            errs.append(f"{path}: not above {s['exclusiveMinimum']}")
+    if isinstance(v, list):
+        if "minItems" in s and len(v) < s["minItems"]:
+            errs.append(f"{path}: fewer than {s['minItems']} items")
+        if "maxItems" in s and len(v) > s["maxItems"]:
+            errs.append(f"{path}: more than {s['maxItems']} items")
+        if "items" in s:
+            for i, item in enumerate(v):
+                check(root, s["items"], item, f"{path}[{i}]", errs)
+    if isinstance(v, dict):
+        for r in s.get("required", []):
+            if r not in v:
+                errs.append(f"{path}: missing {r!r}")
+        if "minProperties" in s and len(v) < s["minProperties"]:
+            errs.append(f"{path}: fewer than {s['minProperties']} properties")
+        if "maxProperties" in s and len(v) > s["maxProperties"]:
+            errs.append(f"{path}: more than {s['maxProperties']} properties")
+        props = s.get("properties", {})
+        for k, x in v.items():
+            if "propertyNames" in s:
+                check(root, dict(s["propertyNames"], type="string"), k, f"{path}.<{k}>", errs)
+            if k in props:
+                check(root, props[k], x, f"{path}.{k}", errs)
+            else:
+                extra = s.get("additionalProperties", True)
+                if extra is False:
+                    errs.append(f"{path}: unexpected key {k!r}")
+                elif isinstance(extra, dict):
+                    check(root, extra, x, f"{path}.{k}", errs)
+    if "if" in s:
+        probe = []
+        check(root, s["if"], v, path, probe)
+        if not probe and "then" in s:
+            check(root, s["then"], v, path, errs)
+
+
+def check_settings_rules(settings, errs):
+    """The launcher's rules for settings.json beyond the schema."""
+    entries = settings.get("settings", [])
+    by_key, sections = {}, set()
+    for i, e in enumerate(entries):
+        where = f"$.settings[{i}]"
+        t = e.get("type")
+        if t in ("section", "text", "image"):
+            if t == "section":
+                if "label" not in e:
+                    errs.append(f"{where}: a section needs a label")
+                if "id" in e:
+                    if e["id"] in sections:
+                        errs.append(f"{where}: section id {e['id']!r} twice")
+                    sections.add(e["id"])
+        elif "key" not in e:
+            errs.append(f"{where}: a {t} needs a key")
+        if "key" in e:
+            if e["key"] in by_key:
+                errs.append(f"{where}: key {e['key']!r} twice")
+            by_key[e["key"]] = e
+        values = [o["value"] for o in e.get("options", [])]
+        if len(set(values)) != len(values):
+            errs.append(f"{where}: an option value twice")
+        if t == "toggle" and "default" in e and not isinstance(e["default"], bool):
+            errs.append(f"{where}: a toggle's default is true or false")
+        if t == "choice":
+            if not 2 <= len(values) <= 8:
+                errs.append(f"{where}: a choice has 2 to 8 options")
+            if "default" in e and e["default"] not in values:
+                errs.append(f"{where}: default {e['default']!r} is none of the options")
+        if t != "preset" and any("set" in o for o in e.get("options", [])):
+            errs.append(f"{where}: only a preset's options set others")
+    for i, e in enumerate(entries):
+        for cond in ("show_if", "enable_if"):
+            c = e.get(cond)
+            if not c:
+                continue
+            where = f"$.settings[{i}].{cond}"
+            other = by_key.get(c["key"])
+            if other is None or other.get("type") not in ("toggle", "choice", "slider", "number"):
+                errs.append(f"{where}: {c['key']!r} is no toggle, choice, slider or number")
+                continue
+            for op, x in c.items():
+                if op == "key":
+                    continue
+                for value in x if op == "in" else [x]:
+                    if other["type"] == "toggle" and not isinstance(value, bool):
+                        errs.append(f"{where}: {c['key']!r} is a toggle: compare with true or false")
+                    if other["type"] == "choice" and value not in [o["value"] for o in other.get("options", [])]:
+                        errs.append(f"{where}: {value!r} is none of {c['key']!r}'s options")
+    return sections
+
+
+def check_layout_rules(layout, sections, errs):
+    seen = set()
+    for p, page in enumerate(layout.get("pages", [])):
+        for c, card in enumerate(page.get("cards", [])):
+            where = f"$.pages[{p}].cards[{c}]"
+            name = json.dumps(card, sort_keys=True)
+            if name in seen:
+                errs.append(f"{where}: {name} twice")
+            seen.add(name)
+            if "mod" in card and card["mod"] not in sections:
+                errs.append(f"{where}: no section {card['mod']!r} in settings.json")
+    ids = [page.get("id") for page in layout.get("pages", [])]
+    if len(set(ids)) != len(ids):
+        errs.append("$.pages: a page id twice")
+
+
+def check_mod(sdk, docs):
+    """docs: {"mod.json": ..., "settings.json": ..., "layout.json": ...} (any may be missing). Errors by file."""
+    out = {}
+    sections = set()
+    for name in ("mod.json", "settings.json", "layout.json"):
+        if name not in docs:
+            continue
+        schema = json.load(open(os.path.join(sdk, "schemas", name.replace(".json", ".schema.json")), encoding="utf-8"))
+        errs = []
+        check(schema, schema, docs[name], "$", errs)
+        if name == "settings.json":
+            sections = check_settings_rules(docs[name], errs)
+        if name == "layout.json":
+            check_layout_rules(docs[name], sections, errs)
+        out[name] = errs
+    return out
+
+
+def report(label, results):
+    bad = 0
+    for name, errs in results.items():
+        print(f"{label}{name}: {'valid' if not errs else 'INVALID'}")
+        for e in errs:
+            print(f"  {e}")
+        bad += bool(errs)
+    return bad
+
+
+def breakages(docs):
+    """Copies of the files each broken in one way: (what, file, docs)."""
+    def broken(what, name, change):
+        d = copy.deepcopy(docs)
+        change(d[name])
+        return what, name, d
+
+    def first(d, key):
+        return next(e for e in d["settings"] if e.get("key") == key)
+
+    layout = [
+        broken("a card of no section", "layout.json", lambda l: l["pages"][0]["cards"].append({"mod": "nothing"})),
+        broken("an unknown core card", "layout.json", lambda l: l["pages"][0]["cards"].append({"core": "dlss5"})),
+        broken("a tab name over 16 characters", "layout.json",
+               lambda l: l["pages"][0].__setitem__("label", "Picture and upscaling")),
+        broken("six tabs", "layout.json", lambda l: l["pages"].extend(copy.deepcopy(l["pages"][:1]) * 4)),
+    ] if "layout.json" in docs else []
+    return layout + [
+        broken("a section on a tab there isn't", "settings.json",
+               lambda s: next(e for e in s["settings"] if e.get("type") == "section").__setitem__("tab", "rendering")),
+        broken("a choice's default not among its options", "settings.json",
+               lambda s: first(s, "upscaler").__setitem__("default", "xess")),
+        broken("a key twice", "settings.json", lambda s: s["settings"].append(copy.deepcopy(first(s, "upscaler")))),
+        broken("show_if naming no setting", "settings.json",
+               lambda s: first(s, "focus_mode").__setitem__("show_if", {"key": "nothing", "equals": True})),
+        broken("enable_if with a value no option has", "settings.json",
+               lambda s: first(s, "focus_preset").__setitem__("enable_if", {"key": "upscaler", "equals": "xess"})),
+        broken("an option label over 24 characters", "settings.json",
+               lambda s: first(s, "focus_mode")["options"][0].__setitem__("label", "x" * 25)),
+        broken("an unknown entry type", "settings.json", lambda s: first(s, "upscaling").__setitem__("type", "switch")),
+        broken("a key with a capital", "settings.json", lambda s: first(s, "upscaling").__setitem__("key", "Upscaling")),
+        broken("patchesGameCode as text", "mod.json", lambda m: m.__setitem__("patchesGameCode", "yes")),
+    ]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sdk", default=os.path.join(ROOT, "third_party", "sqvfr-sdk-2.0.4"))
+    ap.add_argument("--mod", default=os.path.join(ROOT, "src", "sqvfr_mod"))
+    ap.add_argument("--selftest", action="store_true")
+    args = ap.parse_args()
+    docs = {}
+    for name in ("mod.json", "settings.json", "layout.json"):
+        path = os.path.join(args.mod, name)
+        if os.path.exists(path):
+            docs[name] = json.load(open(path, encoding="utf-8"))
+    bad = report("", check_mod(args.sdk, docs))
+    if args.selftest:
+        for what, name, broken in breakages(docs):
+            errs = check_mod(args.sdk, broken)[name]
+            print(f"broken ({what}): {'refused' if errs else 'NOT REFUSED'}{': ' + errs[0] if errs else ''}")
+            bad += not errs
+    print("sqvfr_json_check: " + ("PASS" if not bad else f"FAIL ({bad})"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

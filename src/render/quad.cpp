@@ -3986,6 +3986,15 @@ const char* TakeViewsLocked(Views4& v) {
         for (int e = 0; e < 2; ++e)
             if (s[e].game) s[e].game->Release();  // the groups' own output, alive while the game keeps it
         if (!why) {
+            // [nr] mode=final as in ComposeLocked: the entry takes NR's copies (same size and format); the left eye's
+            // call gets the right eye's images for one evaluation with [nr] batch=1.
+            if (nr::WantedFinal()) {
+                ID3D11DeviceContext* imm = gpu::Context();
+                ID3D11Texture2D* rightFocus = s[1].focus;
+                ID3D11Texture2D* rightOuter = s[1].outer;
+                nr::ProcessFinal(imm, 0, s[0].focus, s[0].outer, rightFocus, rightOuter);
+                nr::ProcessFinal(imm, 1, s[1].focus, s[1].outer, nullptr, nullptr);
+            }
             for (int e = 0; e < 2; ++e) {
                 EyeViews& ev = v.eye[e];
                 ev.outer = s[e].outer;

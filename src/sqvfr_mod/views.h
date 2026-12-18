@@ -57,6 +57,10 @@ constexpr double kEyesParallelRad = 0.01;
 // library places the focus window from NDC.
 void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]);
 
+// The focus boxes jumped between two placements: either eye's centre (NDC) moved more than a quarter of the box's width
+// or height. focusX, focusY: the box as shares of the eye's image (2 x share in NDC).
+bool BoxJump(const float (&was)[2][2], const float (&now)[2][2], double focusX, double focusY);
+
 // The frame records for the core, one per frame, taken in drawing order. A record the core did not take before the next
 // frame's is dropped (counted): with the focus window moving every frame an older one would make the box swim.
 template <class Record, int N = 2>

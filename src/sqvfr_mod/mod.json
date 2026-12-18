@@ -8,6 +8,7 @@
   "license": "PolyForm-Noncommercial-1.0.0",
   "patchesGameCode": true,
   "minSimQvfr": "2.0.0",
+  "keepFiles": ["nvngx_dlssnr.dll"],
   "games": [
     {
       "id": "ams2",

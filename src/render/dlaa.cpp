@@ -489,7 +489,7 @@ bool InitDevice(ID3D11DeviceContext* c) {
 bool InitNgx() {
     ID3D11Device* dev = g_dev;
     g_ngxTried = true;
-    const std::wstring dllDir = (ModuleDir() / L"qvfr").wstring();
+    const std::wstring dllDir = RuntimeDir().wstring();
     const wchar_t* paths[] = {dllDir.c_str()};
     NVSDK_NGX_FeatureCommonInfo fi{};
     fi.PathListInfo.Path = paths;
@@ -534,7 +534,7 @@ bool InitNgx() {
 bool InitFsr() {
     std::string why;
     const fsr::Provider p = Cfg().dlaaFsrVersion == 3 ? fsr::Provider::Fsr3 : fsr::Provider::Newest;
-    if (!fsr::Start(g_dev, (ModuleDir() / L"qvfr").wstring(), p, why)) {
+    if (!fsr::Start(g_dev, RuntimeDir().wstring(), p, why)) {
         Log("DLAA: AMD FSR could not start: %s", why.c_str());
         SetState("off: AMD FSR could not start (" + why + ")");
         return false;
@@ -2379,7 +2379,7 @@ void Install() {
         return;
     }
     std::error_code ec;
-    const fs::path dir = ModuleDir() / L"qvfr";
+    const fs::path dir = RuntimeDir();
     const bool haveDlss = g_haveDlss = fs::exists(dir / L"nvngx_dlss.dll", ec);
     const bool haveFsr = fsr::Built() && fs::exists(dir / L"amd_fidelityfx_upscaler_dx12.dll", ec) &&
                          fs::exists(dir / L"amd_fidelityfx_loader_dx12.dll", ec);
@@ -2389,18 +2389,21 @@ void Install() {
         SetState("off: this build has no FSR");
         return;
     }
+    const std::string dirName = RuntimeDirName();
     if (Cfg().dlaaUpscaler == 1 && !haveFsr) {
         diag::Report(diag::Level::Warning, "dlaa-dll",
-                     "[dlaa] upscaler=fsr needs x64\\qvfr\\amd_fidelityfx_upscaler_dx12.dll and "
-                     "amd_fidelityfx_loader_dx12.dll (AMD FSR); they are missing, so the game's TAA stays.");
-        SetState("off: x64\\qvfr\\amd_fidelityfx_upscaler_dx12.dll missing");
+                     "[dlaa] upscaler=fsr needs %s\\amd_fidelityfx_upscaler_dx12.dll and "
+                     "amd_fidelityfx_loader_dx12.dll (AMD FSR); they are missing, so the game's TAA stays.",
+                     dirName.c_str());
+        SetState("off: " + dirName + "\\amd_fidelityfx_upscaler_dx12.dll missing");
         return;
     }
     if (Cfg().dlaaUpscaler == 0 && !haveDlss) {
         diag::Report(diag::Level::Warning, "dlaa-dll",
-                     "[dlaa] mode=dlaa needs x64\\qvfr\\nvngx_dlss.dll (NVIDIA DLSS); it is missing, so the game's TAA "
-                     "stays.");
-        SetState("off: x64\\qvfr\\nvngx_dlss.dll missing");
+                     "[dlaa] mode=dlaa needs %s\\nvngx_dlss.dll (NVIDIA DLSS); it is missing, so the game's TAA "
+                     "stays.",
+                     dirName.c_str());
+        SetState("off: " + dirName + "\\nvngx_dlss.dll missing");
         return;
     }
     Protect("Install", [&] {
@@ -2486,7 +2489,8 @@ void OnFrameStart() {
 #endif
         UpdateJitterNow();
         // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
-        if (!g_taaChecked && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
+        // Only while DLSS is wanted: an entry may keep the hooks with the game's TAA (or MSAA) switched in.
+        if (!g_taaChecked && Wanted() && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
             const double now = NowMs();
             if (g_trackStartMs < 0) {
                 g_trackStartMs = now;
@@ -2566,6 +2570,10 @@ void SetJitterSwitch(int mode) {
 }
 
 bool DlssNow() { return g_installed && Wanted(); }
+
+uint64_t Evaluations() { return g_evals.load(std::memory_order_relaxed); }
+
+uint64_t Fallbacks() { return g_fallbacks.load(std::memory_order_relaxed); }
 
 void LogStats(bool totals) {
     if (!g_installed) return;

@@ -1,0 +1,85 @@
+{
+  "settings": [
+    {
+      "type": "section",
+      "id": "upscaling",
+      "tab": "picture",
+      "label": "Upscaling",
+      "help": "Replaces the game's TAA with NVIDIA DLSS or AMD FSR on the periphery and the focus area. Turn TAA on in the game's graphics options."
+    },
+    {
+      "key": "upscaling",
+      "type": "toggle",
+      "label": "Upscaling",
+      "help": "Switches while you drive. When it is off, the game uses its own TAA.",
+      "default": false
+    },
+    {
+      "key": "upscaler",
+      "type": "choice",
+      "label": "Upscaler",
+      "help": "DLSS needs an NVIDIA RTX graphics card. FSR runs on any graphics card.",
+      "default": "dlss",
+      "show_if": { "key": "upscaling", "equals": true },
+      "options": [
+        { "value": "dlss", "label": "NVIDIA DLSS" },
+        { "value": "fsr", "label": "AMD FSR" }
+      ]
+    },
+    {
+      "key": "focus_mode",
+      "type": "choice",
+      "label": "Focus mode",
+      "help": "The focus area renders at this share of its resolution on each side, and the upscaler scales it up. Lower settings run faster and look softer.",
+      "default": "100",
+      "show_if": { "key": "upscaling", "equals": true },
+      "options": [
+        { "value": "100", "label": "DLAA (Native AA)" },
+        { "value": "77", "label": "Ultra quality (77%)" },
+        { "value": "67", "label": "Quality (67%)" },
+        { "value": "58", "label": "Balanced (58%)" },
+        { "value": "50", "label": "Performance (50%)" }
+      ]
+    },
+    {
+      "key": "focus_preset",
+      "type": "choice",
+      "label": "Focus preset",
+      "help": "Picks the DLSS model for the focus area. K is light on the GPU. M leaves less ghosting behind moving cars and in the mirrors, but costs several times more GPU time. Default uses K, and M at Performance.",
+      "default": "default",
+      "show_if": { "key": "upscaler", "equals": "dlss" },
+      "enable_if": { "key": "upscaler", "equals": "dlss" },
+      "options": [
+        { "value": "default", "label": "Default" },
+        { "value": "k", "label": "K" },
+        { "value": "m", "label": "M" }
+      ]
+    },
+    {
+      "key": "periphery_preset",
+      "type": "choice",
+      "label": "Periphery preset",
+      "help": "The DLSS model for the periphery. F costs about half as much GPU time as K and shows more aliasing.",
+      "default": "k",
+      "show_if": { "key": "upscaler", "equals": "dlss" },
+      "enable_if": { "key": "upscaler", "equals": "dlss" },
+      "options": [
+        { "value": "k", "label": "K (steadier)" },
+        { "value": "f", "label": "F (cheaper)" }
+      ]
+    },
+    {
+      "key": "fsr_version",
+      "type": "choice",
+      "label": "FSR version",
+      "help": "FSR 4 runs where the graphics card supports it, otherwise FSR 3.1. A change takes effect after you restart the game.",
+      "default": "auto",
+      "show_if": { "key": "upscaler", "equals": "fsr" },
+      "enable_if": { "key": "upscaler", "equals": "fsr" },
+      "options": [
+        { "value": "auto", "label": "FSR 4" },
+        { "value": "3", "label": "FSR 3.1" }
+      ]
+    }
+  ]
+}

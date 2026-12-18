@@ -117,4 +117,11 @@ void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]) {
     ndc[1] = h != 0 ? (2 * tanY - (fov[2] + fov[3])) / h : 0;
 }
 
+bool BoxJump(const float (&was)[2][2], const float (&now)[2][2], double focusX, double focusY) {
+    for (int e = 0; e < 2; ++e)
+        if (std::fabs(now[e][0] - was[e][0]) > 0.5 * focusX || std::fabs(now[e][1] - was[e][1]) > 0.5 * focusY)
+            return true;
+    return false;
+}
+
 }  // namespace sqvfr_mod

@@ -21,6 +21,7 @@ bool g_logTried = false;
 fs::path g_logFile;
 Config g_cfg;
 fs::path g_base;
+fs::path g_runtimeDir;  // empty: x64\qvfr
 
 const auto g_t0 = std::chrono::steady_clock::now();
 
@@ -145,6 +146,12 @@ bool BaseDirIsFallback() {
     BaseDir();
     return g_baseFallback;
 }
+
+void SetRuntimeDir(const fs::path& dir) { g_runtimeDir = dir; }
+
+fs::path RuntimeDir() { return g_runtimeDir.empty() ? ModuleDir() / L"qvfr" : g_runtimeDir; }
+
+std::string RuntimeDirName() { return g_runtimeDir.empty() ? "x64\\qvfr" : Narrow(g_runtimeDir.wstring()); }
 
 fs::path LogDir() { return BaseDir() / L"logs"; }
 
