@@ -20,7 +20,6 @@
 #include "common.h"
 #include "dlaa.h"
 #include "far_plane.h"
-#include "framegen.h"
 #include "framegen_camera.h"
 #include "framegen_check.h"
 #include "framegen_inputs.h"
@@ -421,7 +420,7 @@ void DropResources() {
 
 }  // namespace
 
-void OnFrameStart() {
+void OnFrameStart(bool generatorWants) {
     if (g_dead) {
         if (g_was) {
             g_was = false;
@@ -432,7 +431,7 @@ void OnFrameStart() {
     }
     Protect("frame", [&] {
         fginputs::Request(fginputs::kDebugSetting, Cfg().framegenInputs);
-        fginputs::Request(fginputs::kGenerator, framegen::WantsInputs());
+        fginputs::Request(fginputs::kGenerator, generatorWants);
         const bool on = fginputs::Wanted();
         if (on != g_was) {
             g_was = on;

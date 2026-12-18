@@ -1,5 +1,5 @@
 # M4 anchors in AMS2AVX.exe (reference). Format: <hex-rva> <Id> <description>
-# The Id is the C++ name in src/proxy/generated/anchors_ams2avx.inc (anchors.py --emit-cpp).
+# The Id is the C++ name in src/render/generated/anchors_ams2avx.inc (anchors.py --emit-cpp).
 7ae6a0 BuilderOculusRift BuildRenderTasksOculusRift (VR task graph builder)
 7b0ce0 BuilderGroupStore eye loop: mov [rsp+rax*8+0x50], r13 (group array store, disp8 at +4)
 7b0cfe BuilderGroupLoad eye loop: mov rdx, [rsp+rax*8+0x50] (previous group, disp8 at +4)

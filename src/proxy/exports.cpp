@@ -18,24 +18,22 @@
 #include <string>
 
 #include "common.h"
+#include "ini_config.h"
 #include "diag.h"
-#include "dlaa.h"
-#include "sr.h"
+#include "compose.h"
 #include "experiment.h"
+#include "render.h"
+#include "vr_system.h"
 #include "frame.h"
-#include "framegen_source.h"
 #include "framegen_vr.h"
 #include "gpu.h"
 #include "hooks.h"
-#include "live_track_mesh.h"
 #include "panel.h"
 #include "perf.h"
 #include "fps_hud.h"
 #include "modern_vr.h"
-#include "probe.h"
 #include "quad.h"
 #include "runtime.h"
-#include "samplers.h"
 #include "sysinfo.h"
 #include "wrappers.h"
 
@@ -232,7 +230,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     framegen::ovr::NotePath(runtime::OpenXrPath());
     frame::NoteSystem(real);  // eye frusta for the gaze from the OpenXR layer
     // OpenComposite is not asked for device properties: it aborts the game on calls it does not implement.
-    if (!runtime::OpenXrPath()) Guarded("diag::NoteOpenVrSystem", [&] { diag::NoteOpenVrSystem(real); });
+    if (!runtime::OpenXrPath()) Guarded("vrsystem::NoteHeadset", [&] { vrsystem::NoteHeadset(real); });
     Guarded("VR_Init (backend log)", [] {
         if (!modern::HasSystem())
             Log("%s: gaze %s, no SteamVR frame timing (GPU timestamps only)",
@@ -243,13 +241,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
                 runtime::OpenXrPath() ? "through the OpenXR layer" : "unavailable");
     });
     Guarded("LogModules", [] { sysinfo::LogModules("after VR_Init"); });
-    samplers::Install();  // [debug] sampler_log; guards itself
-    ltmesh::Install();  // [debug] live_track_fix; guards itself
-    probe::Install();  // [quad] mode=probe; guards itself
-    quad::Install();  // [quad] mode=quad; guards itself
-    dlaa::Install();   // [dlaa] mode=dlaa; guards itself
-    if (fgsource::NeedsEngineHooks()) dlaa::InstallCapture();
-    sr::Install();     // [dlaa] mode=dlss in stereo; guards itself
+    render::Install(quad::Composer{&compose::Draw, &compose::Release});
     return Wrap() ? wrap::System(real) : real;
 }
 
@@ -259,12 +251,7 @@ void VR_CALLTYPE VR_Shutdown() {
     framegen::ovr::Shutdown();  // its presenter calls SteamVR
     frame::OnShutdown();
     Guarded("LogCallStats", [] { LogCallStats(true); });
-    probe::Shutdown();
-    quad::Shutdown();
-    hooks::SessionEnded();  // no crash: an unverified build keeps its chance
-    sr::Shutdown();    // clones back before DLSS goes
-    fgsource::Shutdown();
-    dlaa::Shutdown();  // before the device reference goes
+    render::Shutdown();
     panel::Shutdown();
     hud::ShutdownVr();
     perf::Shutdown();

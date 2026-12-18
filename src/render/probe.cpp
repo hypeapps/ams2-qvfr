@@ -854,15 +854,15 @@ void OnFrameStart() {
     });
 }
 
-void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
+void OnSubmitBegin(int eye, bool d3d11, void* tex) {
     if (!g_on) return;
     Safe("Submit", [&] {
-        int e = eye == vr::Eye_Right ? 1 : 0;
-        if (tex && tex->eType == vr::API_DirectX && tex->handle && !IsSubmitTex(tex->handle, nullptr)) {
-            g_submitTex[e * 4 + g_submitTexNext[e]].store(tex->handle);
+        int e = eye == 1 ? 1 : 0;
+        if (d3d11 && tex && !IsSubmitTex(tex, nullptr)) {
+            g_submitTex[e * 4 + g_submitTexNext[e]].store(tex);
             g_submitTexNext[e] = (g_submitTexNext[e] + 1) % 4;
             ID3D11Texture2D* t = nullptr;
-            if (SUCCEEDED(static_cast<IUnknown*>(tex->handle)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t) {
+            if (SUCCEEDED(static_cast<IUnknown*>(tex)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t) {
                 ID3D11Device* dev = nullptr;
                 t->GetDevice(&dev);
                 if (dev && dev != g_dev) {
@@ -893,18 +893,18 @@ void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
         if (!g_detail) return;
         char note[200];
         snprintf(note, sizeof(note), "%s eye, %s", e ? "right" : "left",
-                 tex && tex->eType == vr::API_DirectX ? DescribeResourcePtr(tex->handle).c_str() : "not D3D11");
+                 d3d11 ? DescribeResourcePtr(tex).c_str() : "not D3D11");
         AddEventLocked(EvSubmit, e, note);
     });
-    t_inSubmit = eye == vr::Eye_Right ? 1 : 0;
+    t_inSubmit = eye == 1 ? 1 : 0;
 }
 
-void OnSubmitEnd(vr::EVREye eye) {
+void OnSubmitEnd(int eye) {
     t_inSubmit = -1;
     if (!g_on) return;
     Safe("Submit (after)", [&] {
         std::lock_guard lock(g_m);
-        if (g_detail) AddEventLocked(EvSubmitDone, eye == vr::Eye_Right ? 1 : 0, "");
+        if (g_detail) AddEventLocked(EvSubmitDone, eye == 1 ? 1 : 0, "");
     });
 }
 

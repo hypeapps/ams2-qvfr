@@ -4,14 +4,13 @@
 // context holds per view. The image does not change.
 #pragma once
 
-#include <openvr.h>  // 0.9.12
-
 namespace qvfr::probe {
 
 void Install();                                            // VR_Init (engine hooks); D3D11 hooks follow at the first Submit
 void OnFrameStart();                                       // WaitGetPoses entry on the game's render thread
-void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex);  // around the real Submit
-void OnSubmitEnd(vr::EVREye eye);
+// Around the real Submit of eye 0 (left) or 1 (right): `d3d11` when the texture is a D3D11 one, `tex` its handle.
+void OnSubmitBegin(int eye, bool d3d11, void* tex);
+void OnSubmitEnd(int eye);
 void LogStats(bool totals);
 void Shutdown();                                           // VR_Shutdown
 

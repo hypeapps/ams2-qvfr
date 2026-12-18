@@ -8,6 +8,7 @@
 
 #include "common.h"
 #include "focus_geometry.h"
+#include "vr_system.h"
 
 namespace qvfr::experiment {
 
@@ -65,7 +66,9 @@ void Setup(vr::IVRSystem* real) {
     g_s.mode = Cfg().expMode;
     if (g_s.mode == ExpMode::Off || !real) return;
     const float size = Cfg().expFocusSize;
-    if (!focus::Compute(real, size, size, Cfg().expCenterX, Cfg().expCenterY, "Experiment", g_s.geo)) {
+    focus::Views views;
+    if (!vrsystem::ReadViews(real, "Experiment", views) ||
+        !focus::Compute(views, size, size, Cfg().expCenterX, Cfg().expCenterY, "Experiment", g_s.geo)) {
         Log("Experiment: off (see the line above)");
         return;
     }

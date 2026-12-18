@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "common.h"
+#include "ini_config.h"
 #include "fps_hud_data.h"
 
 namespace qvfr::livecfg {
@@ -73,10 +74,6 @@ void To(Config& c, Key k, int v) {
 }
 
 }  // namespace
-
-bool RenderScalesLive(const Config& c) { return c.dlaa && (c.dlaaSr || c.quadMode == QuadMode::Quad); }
-
-bool Upscales(float outer, float focus) { return std::min(outer, focus) < 0.995f; }
 
 int Get(Key k) { return From(Cfg(), k); }
 int Ini(Key k) { return From(IniCfg(), k); }

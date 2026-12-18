@@ -7,16 +7,10 @@
 
 namespace qvfr::focus {
 
-namespace {
-
-bool Near(float a, float b) { return std::fabs(a - b) <= 1e-3f; }
-
-}  // namespace
-
-bool Compute(vr::IVRSystem* real, float sizeX, float sizeY, float cx, float cy, const char* who, Geometry& g) {
+bool Compute(const Views& v, float sizeX, float sizeY, float cx, float cy, const char* who, Geometry& g) {
     g = Geometry{};
-    if (!real) return false;
-    real->GetRecommendedRenderTargetSize(&g.gridW, &g.gridH);
+    g.gridW = v.gridW;
+    g.gridH = v.gridH;
     if (g.gridW < 64 || g.gridH < 64) {
         Log("%s: SteamVR size %u x %u is not usable", who, g.gridW, g.gridH);
         return false;
@@ -27,21 +21,14 @@ bool Compute(vr::IVRSystem* real, float sizeX, float sizeY, float cx, float cy, 
     g.focusH = std::min(g.focusH, g.gridH);
 
     for (int i = 0; i < 2; ++i) {
-        vr::EVREye ev = i ? vr::Eye_Right : vr::Eye_Left;
         Eye& e = g.eye[i];
-        real->GetProjectionRaw(ev, &e.l, &e.r, &e.t, &e.b);
+        e.l = v.eye[i].l;
+        e.r = v.eye[i].r;
+        e.t = v.eye[i].t;
+        e.b = v.eye[i].b;
         if (!(e.r > e.l) || !(e.b > e.t)) {
             Log("%s: unexpected projection (%s eye) l %.5f r %.5f t %.5f b %.5f", who, i ? "right" : "left", e.l, e.r, e.t,
                 e.b);
-            return false;
-        }
-        // The game uses GetProjectionMatrix; a replacement only works if it matches the formula above.
-        vr::HmdMatrix44_t m = real->GetProjectionMatrix(ev, 0.1f, 100.0f, vr::API_DirectX);
-        float m00 = 2 / (e.r - e.l), m02 = (e.r + e.l) / (e.r - e.l), m11 = 2 / (e.b - e.t), m12 = (e.b + e.t) / (e.b - e.t);
-        if (!Near(m.m[0][0], m00) || !Near(m.m[0][2], m02) || !Near(m.m[1][1], m11) || !Near(m.m[1][2], m12)) {
-            Log("%s: GetProjectionMatrix (%s eye) does not match GetProjectionRaw: matrix %.5f %.5f %.5f %.5f, "
-                "formula %.5f %.5f %.5f %.5f",
-                who, i ? "right" : "left", m.m[0][0], m.m[0][2], m.m[1][1], m.m[1][2], m00, m02, m11, m12);
             return false;
         }
         Place(g, e, cx, cy);

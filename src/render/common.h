@@ -464,24 +464,14 @@ struct Config {
 };
 
 const Config& Cfg();
-// The settings panel (panel.cpp): the live settings as qvfr.ini has them (without the panel's session values), and a
-// change of the live settings, which the modules take as from a live reload. Render thread.
-const Config& IniCfg();
-void EditCfg(const std::function<void(Config&)>& edit);
-void LoadConfig();                    // creates a default qvfr.ini if it does not exist
-// Render thread, every frame: at most once a second checks the ini date; a changed file updates the live settings
-// (listed at the end of the default ini) and logs the ones that need a restart. True when it reloaded. now: check at
-// once (the settings panel after it saved).
-bool ReloadConfig(bool now = false);
-// Render thread, every frame after ReloadConfig: the test hotkey ([debug] test_key) steps the test scenario.
-// `beforeChange` (may be null) runs first with the scenario that ends, so its stats window closes at the change.
-void TestScenarioFrame(void (*beforeChange)(int step, const char* name));
-int TestScenarioCount();
-const char* TestScenarioName();  // the current scenario's
-// The current test scenario's step and its quad switches ("name=value,..." with the names of the [benchmark] sequence
-// switches; "" none). quad.cpp sets them at the next frame and puts the previous values back when the step changes.
-int TestScenarioStep();
-const char* TestScenarioSwitches();
+// The entry that reads the settings (the proxy's ini_config.h) writes them here; the render modules only read Cfg().
+Config& WritableCfg();
+// The DLSS render scales change while the game runs: in quad views in any game started with DLSS (with mode=dlaa the
+// first one below 1 turns DLSS SR on, quad.cpp), in stereo only in one started with mode=dlss (SR's hooks must be in
+// before the game makes its targets).
+bool RenderScalesLive(const Config& c);
+// Some view renders below its size at these scales (the settings app's limit for DLAA).
+bool Upscales(float outer, float focus);
 
 fs::path ModuleDir();                 // folder of the proxy DLL (the game's x64\)
 fs::path BaseDir();                   // %QVFR_HOME% (tests) or x64\qvfr; %TEMP%\ams2-qvfr when x64\qvfr is not writable

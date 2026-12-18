@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common.h"
+#include "ini_config.h"
 #include "dlaa.h"
 #include "fps_hud.h"
 #include "framegen.h"
@@ -439,7 +440,7 @@ bool NrFiles() {
 // The row does not change anything in this session (dimmed; its hint says why). NeedNrOuter rows still change.
 bool Unavailable(const Item& it) {
     const Config& c = Cfg();
-    return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !livecfg::RenderScalesLive(c)) ||
+    return ((it.need & NeedDlss) && !c.dlaa) || ((it.need & NeedSr) && !RenderScalesLive(c)) ||
            ((it.need & NeedQuad) && !quad::GetInfo().on) || ((it.need & NeedMvr) && !quad::GetInfo().mvrInstalled) ||
            ((it.need & NeedNrFiles) && !NrFiles()) || ((it.need & NeedBoth) && !dlaa::UpscalerChoice()) ||
            ((it.need & NeedFgPath) && runtime::OpenXrPath() && !xrlayer::Loaded());
@@ -448,8 +449,8 @@ bool Unavailable(const Item& it) {
 // Some view renders below its size at the scales chosen now.
 bool Upscales() {
     const Config& c = Cfg();
-    return QuadSession() ? livecfg::Upscales(c.dlaaOuterRenderScale, c.dlaaFocusRenderScale)
-                         : livecfg::Upscales(c.dlaaRenderScale, c.dlaaRenderScale);
+    return QuadSession() ? qvfr::Upscales(c.dlaaOuterRenderScale, c.dlaaFocusRenderScale)
+                         : qvfr::Upscales(c.dlaaRenderScale, c.dlaaRenderScale);
 }
 
 // DLSS runs now: on in this game and not switched to the game's TAA (the panel's switch or the [dlaa] key).

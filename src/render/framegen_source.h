@@ -19,7 +19,8 @@
 namespace qvfr::fgsource {
 
 // Render thread unless said otherwise. The functions guard themselves.
-void OnFrameStart();           // WaitGetPoses entry, after dlaa::OnFrameStart
+// WaitGetPoses entry, after dlaa::OnFrameStart. `generatorWants`: the entry's frame generator asks for the inputs.
+void OnFrameStart(bool generatorWants);
 void SetGroup(int group);      // the quad view being drawn: 0 outer L, 1 outer R, 2 focus L, 3 focus R, -1 none
 void OnSubmit();               // before the frame's last Submit: the frame is complete
 // DLAA's inputs of a view (single typed textures; the vectors DLSS or FSR gets), inside its own context state.

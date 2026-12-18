@@ -6,7 +6,7 @@ until it is at least MIN_LEN bytes long; RIP-relative displacements, rel32 branc
 are wildcarded. If a pattern is not unique in the reference PE it grows (up to MAX_LEN) until it is.
 Output per anchor: the pattern and, for each PE, the matching RVAs.
 
---emit-cpp writes the anchors as an X-macro list for the proxy (src/proxy/generated/anchors_*.inc). The first word of
+--emit-cpp writes the anchors as an X-macro list for the proxy (src/render/generated/anchors_*.inc). The first word of
 each name is then the C++ identifier. The proxy checks each pattern at its fixed RVA (not by search), after matching
 the exe SHA256, so twin functions with identical code are fine there.
 """

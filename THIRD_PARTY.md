@@ -45,8 +45,8 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 - **nr-bridge** by LowPopLabs, https://github.com/lowpoplabs/nr-bridge. The DLSS5 bridge in `openvr_api.dll` (device,
   shared textures and the model's parameters) follows its direct engine, and `nvngx.dll_qvfr_nr.dll` is a port of its
   forwarder. MIT License, notice below. NVIDIA's DLSS5 model (`nvngx_dlssnr.dll`) is not part of the package.
-- **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend (`src/proxy/fsr.*`) and its D3D12
-  bridge (`src/proxy/d3d12_bridge.*`) are ported from it. So are Automatic of 2x frame generation and the
+- **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend (`src/render/fsr.*`) and its D3D12
+  bridge (`src/render/d3d12_bridge.*`) are ported from it. So are Automatic of 2x frame generation and the
   warp that draws the generated frames (`src/proxy/framegen.*`, `framegen_auto.h`, `framegen_warp.*`,
   `src/proxy/shaders/framegen_warp.hlsl`), with their tests in `src/proxy_smoke/framegen_smoke.cpp`. PolyForm Noncommercial
   License 1.0.0, the same license as the mod's (`LICENSE.md`).

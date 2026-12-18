@@ -13,20 +13,22 @@
 #include "dlaa.h"
 #include "sr.h"
 #include "experiment.h"
-#include "far_plane.h"
 #include "frame.h"
-#include "framegen_source.h"
+#include "framegen.h"
 #include "framegen_vr.h"
-#include "gpu.h"
 #include "fps_hud.h"
 #include "panel.h"
-#include "generated/wrappers_0912.h"
-#include "probe.h"
+#include "framegen_source.h"
 #include "live_track_mesh.h"
-#include "modern_vr.h"
+#include "probe.h"
 #include "samplers.h"
+#include "generated/wrappers_0912.h"
+#include "modern_vr.h"
 #include "quad.h"
+#include "render.h"
 #include "runtime.h"
+#include "ini_config.h"
+#include "vr_system.h"
 
 namespace qvfr {
 
@@ -99,6 +101,21 @@ void LogCallStats(bool totals) {
 
 namespace {
 
+// What the render library gets of the frame at its start (after frame::OnWaitGetPosesBegin stepped the test scenario).
+quad::FrameInputs FrameInputsNow() {
+    quad::FrameInputs in;
+    const Config& c = Cfg();
+    in.eyesParallel = c.bonnetOneImage && frame::EyesParallel();
+    if (c.shotBenchS > 0) in.benchMs = frame::RecordingMs(&in.benchRun);
+    in.testStep = TestScenarioStep();
+    in.testSwitches = TestScenarioSwitches();
+    return in;
+}
+
+bool FullBounds(const vr::VRTextureBounds_t* b) {
+    return !b || (b->uMin == 0.0f && b->vMin == 0.0f && b->uMax == 1.0f && b->vMax == 1.0f);
+}
+
 // ---------------------------------------------------------------- value logging
 
 // The first first_calls calls with values, then only changes (at most 30 per key).
@@ -146,7 +163,10 @@ public:
         uint32_t realW = w ? *w : 0, realH = h ? *h : 0;
         // Outside Guarded: must not depend on the diagnostics kill-switch. At most one of them is on (quad wins).
         experiment::AdjustSize(real_, w, h);
-        quad::AdjustSize(real_, w, h);
+        vr::IVRSystem* real = real_;
+        quad::AdjustSize(real ? quad::ReadViews([real](focus::Views& v) { return vrsystem::ReadViews(real, "Quad", v); })
+                              : quad::ReadViews(),
+                         w, h);
         if (w && h) sr::NoteGameSize(*w, *h);  // DLSS SR: the clones' sizes (guards itself)
         Guarded("GetRecommendedRenderTargetSize", [&] {
             if (!w || !h) return;
@@ -236,14 +256,7 @@ public:
         static callers::Site site{"IVRCompositor::WaitGetPoses"};
         callers::Note(site);
         frame::OnWaitGetPosesBegin();
-        probe::OnFrameStart();
-        // DLAA's hotkey first: quad's frame start puts the DLSS SR scene sets in only for a frame in which DLSS runs
-        // (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).
-        dlaa::OnFrameStart();
-        fgsource::OnFrameStart();
-        farplane::OnFrameStart(gpu::Context(), gpu::Generation());
-        quad::OnFrameStart();
-        sr::OnFrameStart(dlaa::SrWanted());
+        render::BeginFrame(framegen::WantsInputs(), FrameInputsNow());
         double t0 = NowMs();
         vr::EVRCompositorError err = vr::VRCompositorError_None;
         // Frame generation on the OpenVR path: its presenter calls SteamVR, the game is held to its pace here.
@@ -281,22 +294,24 @@ public:
         // Focus experiment: the compositor gets the game image placed into a full-FOV texture.
         vr::Texture_t padded{};
         const vr::Texture_t* out = experiment::PrepareSubmit(eye, tex, bounds, padded);
-        // The game's device, checked at every Submit (guards itself, also after a diagnostics fault).
-        if (tex && tex->eType == vr::API_DirectX) gpu::OnSubmitTexture(tex->handle);
-        probe::OnSubmitBegin(eye, tex);
-        quad::OnSubmitBegin(eye, tex);
-        if (tex && tex->eType == vr::API_DirectX) sr::OnSubmit((int)eye, tex->handle);  // DLSS SR shot
+        const int e = eye == vr::Eye_Right ? 1 : 0;
+        const bool d3d11 = tex && tex->eType == vr::API_DirectX;
+        render::OnEyeImage(e, d3d11, d3d11 ? tex->handle : nullptr);
         // Quad mode: the compositor gets the composed eye (outer upscaled to the grid, focus 1:1 in its window).
         vr::Texture_t composed{};
-        out = quad::PrepareSubmit(eye, out, bounds, composed);
-        if (eye == vr::Eye_Right) gpu::FrameEnd();
-        if (eye == vr::Eye_Right) fgsource::OnSubmit();
+        const bool outD3d11 = out && out->eType == vr::API_DirectX && out->handle;
+        if (void* image = render::PrepareEye(e, outD3d11 ? out->handle : nullptr, FullBounds(bounds))) {
+            composed = *out;
+            composed.handle = image;
+            out = &composed;
+        }
+        if (eye == vr::Eye_Right) render::EndFrame();
         panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
         if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
         double t0 = NowMs();
         vr::EVRCompositorError err = vr::VRCompositorError_None;
         if (!framegen::ovr::Submit(eye, out, bounds, err)) err = CompositorWrapBase::Submit(eye, out, bounds, flags);
-        probe::OnSubmitEnd(eye);
+        render::AfterEye(e);
         frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
         return err;
     }

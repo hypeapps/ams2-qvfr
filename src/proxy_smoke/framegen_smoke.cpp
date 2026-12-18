@@ -20,7 +20,8 @@
 #include <string>
 #include <vector>
 
-#include "../proxy/common.h"
+#include "../render/common.h"
+#include "../proxy/ini_config.h"
 #include "../proxy/framegen.h"
 #include "../proxy/framegen_auto.h"
 #include "../proxy/framegen_pace.h"

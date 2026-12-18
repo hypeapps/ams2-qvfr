@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "common.h"
+#include "ini_config.h"
 #include "diag.h"
 #include "dlaa.h"
 #include "experiment.h"

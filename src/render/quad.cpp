@@ -18,18 +18,15 @@
 
 #include "clones.h"
 #include "common.h"
-#include "compose.h"
 #include "dlaa.h"
 #include "focus_cull.h"
 #include "focus_geometry.h"
-#include "frame.h"
 #include "framegen_source.h"
 #include "fwd_rec.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "image_check.h"
-#include "live_cfg.h"
 #include "mvr_motion.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
@@ -307,6 +304,8 @@ uint32_t g_benchShotRun = 0;  // [quad] shot_bench_s: the recording the shots be
 int g_benchShots = 0;         // shots taken in that recording
 bool g_keyWasDown = false;
 void* g_lastSubmit[2] = {};  // texture of the latest Submit per eye (only compared)
+Composer g_composer;        // the entry's composition (Install)
+FrameInputs g_in;           // the entry's inputs of this frame (OnFrameStart)
 Focus g_focus;
 // Outer R, focus L and focus R all end in the right Submit texture, so the first two are copied at their CEndEye.
 // The composition takes outer L from the left Submit texture and focus R from the right one.
@@ -2065,7 +2064,8 @@ void HandleShotLocked() {
     bool benchShot = false;
     if (c.shotBenchS > 0 && !pressed && !autoShot) {
         uint32_t run = 0;
-        const double ms = frame::RecordingMs(&run);
+        const double ms = g_in.benchMs;
+        run = g_in.benchRun;
         if (ms >= 0 && run != g_benchShotRun) {
             g_benchShotRun = run;
             g_benchShots = 0;
@@ -2168,10 +2168,6 @@ void CopyLocked(int k, ID3D11Resource* res) {
     src->Release();
 }
 
-bool FullBounds(const vr::VRTextureBounds_t* b) {
-    return !b || (b->uMin == 0.0f && b->vMin == 0.0f && b->uMax == 1.0f && b->vMax == 1.0f);
-}
-
 void NoComposeLocked(int e, const char* why) {
     if (strcmp(g_noCompose[e], why) == 0) return;
     snprintf(g_noCompose[e], sizeof(g_noCompose[e]), "%s", why);
@@ -2205,7 +2201,7 @@ bool TexSize(void* res, uint32_t& w, uint32_t& h) {
     return true;
 }
 
-ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRTextureBounds_t* bounds) {
+ID3D11Texture2D* ComposeLocked(int e, void* tex, bool fullBounds) {
     ID3D11DeviceContext* imm = gpu::Context();
     const Copy& copy = g_copy[e ? CopyOuterR : CopyFocusL];
     const char* why = nullptr;
@@ -2213,9 +2209,11 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
         why = "no D3D11 device yet";
     else if (g_began != 0xF || g_ended != 0xF)
         why = "not all four eye groups ran in this frame";
-    else if (!FullBounds(bounds))
+    else if (!fullBounds)
         why = "Submit with texture bounds";
-    else if (!OutputsMatchLocked(e, tex->handle))
+    else if (!g_composer.draw)
+        why = "no composition in this entry";
+    else if (!OutputsMatchLocked(e, tex))
         why = "the eye groups did not write this frame's Submit textures";
     else if (!g_run[e ? FocusR : FocusL].projected)
         why = "no focus projection in this frame";
@@ -2236,7 +2234,7 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
     ID3D11Texture2D* outerTex = e ? copy.tex : game;
     ID3D11Texture2D* focusTex = e ? game : copy.tex;
     const focus::Geometry& g = g_focus.geo;
-    compose::Layout l;
+    EyeLayout l;
     l.gridW = g.gridW;
     l.gridH = g.gridH;
     // The sizes the groups rendered at: their own with clones (M7.4), else the game's.
@@ -2278,7 +2276,7 @@ ID3D11Texture2D* ComposeLocked(int e, const vr::Texture_t* tex, const vr::VRText
     }
     const gpu::Phase phase = e ? gpu::ComposeR : gpu::ComposeL;
     gpu::Begin(phase);
-    ID3D11Texture2D* out = compose::Draw(imm, e, outerTex, focusTex, l);
+    ID3D11Texture2D* out = g_composer.draw(imm, e, outerTex, focusTex, l);
     gpu::End(phase);
     game->Release();
     if (!out) NoComposeLocked(e, "composition failed, see the Compose line");
@@ -3084,7 +3082,7 @@ void ApplySrScalesLocked() {
 void TurnSrOnLocked() {
 #ifdef QVFR_HAVE_DLSS
     if (g_srOn || !g_patched || !g_d3dHooked || !g_focus.engaged || !Cfg().dlaa) return;
-    if (!livecfg::Upscales(OuterScaleNow(), FocusScaleNow()) || !dlaa::EvaluatesNow()) return;
+    if (!Upscales(OuterScaleNow(), FocusScaleNow()) || !dlaa::EvaluatesNow()) return;
     ID3D11DeviceContext* imm = gpu::Context();
     if (!imm) return;
     g_srOn = true;
@@ -3100,7 +3098,7 @@ void TurnSrOnLocked() {
 
 // First size query of a VR session: the focus window. Only with the engine hooks and the builder patch in place, so a
 // game without focus groups keeps its full size.
-void SetupLocked(vr::IVRSystem* real) {
+void SetupLocked(const ReadViews& read) {
     if (g_focus.setupDone) return;
     g_focus.setupDone = true;
     static const char* const plain[2] = {"focus L vs outer L", "focus R vs outer R"};
@@ -3109,14 +3107,15 @@ void SetupLocked(vr::IVRSystem* real) {
         shots::Pair& p = g_shotPairs[i];
         p = {p.a, p.b, p.label};
     }
-    if (!g_installed || !g_patched || !real) return;
+    if (!g_installed || !g_patched || !read) return;
     const Config& c = Cfg();
     focus::Geometry& g = g_focus.geo;
     // The window area of this session: the DFR section when it starts following the gaze, else the FFR one.
     g_focus.dfr = g_follow;
     const float secX = g_focus.dfr ? c.focusSectionX : c.fixedSectionX;
     const float secY = g_focus.dfr ? c.focusSectionY : c.fixedSectionY;
-    if (!focus::Compute(real, secX, secY, 0, 0, "Quad", g)) {
+    focus::Views views;
+    if (!read(views) || !focus::Compute(views, secX, secY, 0, 0, "Quad", g)) {
         Log("Quad: no focus window (see the line above); the game keeps the SteamVR size, the focus groups render the "
             "eye views");
         return;
@@ -3202,7 +3201,8 @@ void SetupLocked(vr::IVRSystem* real) {
 
 }  // namespace
 
-void Install() {
+void Install(const Composer& composer) {
+    g_composer = composer;
     if (Cfg().quadMode != QuadMode::Quad || !Cfg().wrap) return;
     if (!hooks::Init()) return;
     static bool first = true;
@@ -3339,8 +3339,9 @@ void Install() {
     g_on = g_installed;
 }
 
-void OnFrameStart() {
+void OnFrameStart(const FrameInputs& in) {
     if (!g_on) return;
+    g_in = in;
     g_frameStartMs = NowMs();
     // The restore is not gated by the fault flag (a swap left over from the faulting frame).
     Guard("frame", [&] {
@@ -3375,7 +3376,7 @@ void OnFrameStart() {
         mvrpass::SetSrActive(srNow);
         clones::OnFrameStart(gpu::Context(), g_clonesOn && g_focus.on);
         sunfx::SetBonnetFromOuter(Cfg().bonnetFromOuter);
-        sunfx::SetBonnetOneImage(Cfg().bonnetOneImage && frame::EyesParallel());
+        sunfx::SetBonnetOneImage(Cfg().bonnetOneImage && g_in.eyesParallel);
         sunfx::OnFrameStart(gpu::Context(), g_sunOn && g_focus.on && !g_frameSkip);
         mvrvs::OnFrameStart(gpu::Context());
         mvrps::OnFrameStart(gpu::Context());
@@ -3474,18 +3475,18 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
     return fw;
 }
 
-void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
+void OnSubmitBegin(int eye, void* tex) {
     if (!g_on) return;
     Safe("Submit", [&] {
-        if (!tex || tex->eType != vr::API_DirectX || !tex->handle) return;
+        if (!tex) return;
         std::lock_guard lock(g_m);
-        g_lastSubmit[eye == vr::Eye_Right ? 1 : 0] = tex->handle;
+        g_lastSubmit[eye == 1 ? 1 : 0] = tex;
         // gpu::OnSubmitTexture ran just before: a new device invalidates every object made with the old one.
         const uint32_t gen = gpu::Generation();
         if (gen != g_gen) {
             if (g_gen) Log("Quad: D3D11 device changed: copies, composition and a pending shot dropped");
             ReleaseCopies();
-            compose::Release();
+            if (g_composer.release) g_composer.release();
             shots::Cancel();
             g_shotFrame = false;
             g_gen = gen;
@@ -3509,11 +3510,11 @@ void OnSubmitBegin(vr::EVREye eye, const vr::Texture_t* tex) {
     });
 }
 
-void AdjustSize(vr::IVRSystem* real, uint32_t* w, uint32_t* h) {
+void AdjustSize(const ReadViews& read, uint32_t* w, uint32_t* h) {
     if (Cfg().quadMode != QuadMode::Quad) return;
     Guard("AdjustSize", [&] {
         std::lock_guard lock(g_m);
-        SetupLocked(real);
+        SetupLocked(read);
         if (!g_focus.on || !w || !h) return;
         *w = g_focus.gameW;
         *h = g_focus.gameH;
@@ -3522,23 +3523,20 @@ void AdjustSize(vr::IVRSystem* real, uint32_t* w, uint32_t* h) {
 
 bool Engaged() { return g_focus.engaged; }
 
-const vr::Texture_t* PrepareSubmit(vr::EVREye eye, const vr::Texture_t* tex, const vr::VRTextureBounds_t* bounds,
-                                   vr::Texture_t& storage) {
-    const vr::Texture_t* out = tex;
+void* PrepareSubmit(int eye, void* tex, bool fullBounds) {
+    void* out = nullptr;
     // After a fault the per-frame state is frozen, but no swap happens any more: both game textures are eye views.
     if (!g_on || g_fault.load(std::memory_order_relaxed)) return out;
     Guard("PrepareSubmit", [&] {
         std::lock_guard lock(g_m);
-        if (!g_focus.on || !g_graph.ok || !tex || tex->eType != vr::API_DirectX || !tex->handle) return;
-        const int e = eye == vr::Eye_Right ? 1 : 0;
+        if (!g_focus.on || !g_graph.ok || !tex) return;
+        const int e = eye == 1 ? 1 : 0;
         // Outer's output when it rendered into a clone of this Submit texture (M7.4): the game texture is stale, so
         // SteamVR gets the clone (it scales a smaller texture itself).
         auto outerClone = [&](int g) -> bool {
             void* o = g_run[g].out;
-            if (!o || o == tex->handle || clones::Original(o) != tex->handle) return false;
-            storage = *tex;
-            storage.handle = o;
-            out = &storage;
+            if (!o || o == tex || clones::Original(o) != tex) return false;
+            out = o;
             if (!g_cloneSubmitLogged) {
                 g_cloneSubmitLogged = true;
                 Log("Quad: %s eye goes to the compositor as outer's clone %s (no composition)", e ? "right" : "left",
@@ -3553,7 +3551,7 @@ const vr::Texture_t* PrepareSubmit(vr::EVREye eye, const vr::Texture_t* tex, con
         }
         const bool fullFrame = g_began == 0xF && g_ended == 0xF;
         if (Cfg().quadCompose) {
-            ID3D11Texture2D* composed = ComposeLocked(e, tex, bounds);
+            ID3D11Texture2D* composed = ComposeLocked(e, tex, fullBounds);
             // Watchdog: the focus groups ran, but the eyes keep going out without the composition.
             if (e && fullFrame) {
                 g_noComposeRun = composed ? 0 : g_noComposeRun + 1;
@@ -3565,9 +3563,7 @@ const vr::Texture_t* PrepareSubmit(vr::EVREye eye, const vr::Texture_t* tex, con
                 }
             }
             if (composed) {
-                storage = *tex;
-                storage.handle = composed;
-                out = &storage;
+                out = composed;
                 ++g_st.composed[e];
                 if (g_shotFrame) shots::Grab(gpu::Context(), composed, kComposed + e);
                 return;
@@ -3585,14 +3581,12 @@ const vr::Texture_t* PrepareSubmit(vr::EVREye eye, const vr::Texture_t* tex, con
             ++g_st.rightAsIs;
             return;
         }
-        storage = *tex;
-        storage.handle = c.tex;
-        out = &storage;
+        out = c.tex;
         ++g_st.outerOnly[1];
         if (!g_rightLogged) {
             g_rightLogged = true;
             Log("Quad: right eye goes to the compositor as the outer R copy %p (game texture %p ends the frame with "
-                "focus R)", (void*)c.tex, tex->handle);
+                "focus R)", (void*)c.tex, tex);
         }
     });
     return out;
@@ -3764,18 +3758,18 @@ const Switch* FindSwitch(const std::string& name, std::string* why) {
     return nullptr;
 }
 
-// Test scenarios ([debug] test_key, common.h TestScenarioSwitches): when the step changes, the switches the previous
+// Test scenarios ([debug] test_key, FrameInputs::testSwitches): when the step changes, the switches the previous
 // step set get their earlier values back and the new step's are set.
 int g_testSwitchStep = 0;
 std::vector<std::pair<const Switch*, int>> g_testSaved;  // switch, its value before the step
 
 void TestSwitchesLocked() {
-    const int step = TestScenarioStep();
+    const int step = g_in.testStep;
     if (step == g_testSwitchStep) return;
     g_testSwitchStep = step;
     for (auto it = g_testSaved.rbegin(); it != g_testSaved.rend(); ++it) it->first->set(it->second);
     g_testSaved.clear();
-    const std::string spec = TestScenarioSwitches();
+    const std::string spec = g_in.testSwitches ? g_in.testSwitches : "";
     for (size_t pos = 0; pos < spec.size();) {
         size_t end = spec.find(',', pos);
         if (end == std::string::npos) end = spec.size();
@@ -3957,7 +3951,7 @@ void Shutdown() {
         g_focus = Focus{};
         g_cull = Cull{};
         ReleaseCopies();
-        compose::Release();
+        if (g_composer.release) g_composer.release();
         g_rightLogged = g_cloneSubmitLogged = false;
         for (auto& s : g_noCompose) s[0] = 0;
     });

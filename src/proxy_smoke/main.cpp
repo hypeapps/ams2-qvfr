@@ -129,6 +129,7 @@
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "common.h"
+#include "ini_config.h"
 #include "compose.h"
 
 int RunSunFx();  // sun_fx_smoke.cpp
@@ -2868,12 +2869,12 @@ int RunDlssModes(const fs::path& home) {
         const qvfr::Config& c = qvfr::Cfg();
         return fabsf(c.dlaaOuterRenderScale - outer) < 0.001f && fabsf(c.dlaaFocusRenderScale - focus) < 0.001f;
     };
-    auto upscales = [] { return lc::Upscales(qvfr::Cfg().dlaaOuterRenderScale, qvfr::Cfg().dlaaFocusRenderScale); };
+    auto upscales = [] { return qvfr::Upscales(qvfr::Cfg().dlaaOuterRenderScale, qvfr::Cfg().dlaaFocusRenderScale); };
 
     write("quad", "mode=dlaa\nouter_render_scale=0.5\nfocus_render_scale=0.67\n");
     qvfr::LoadConfig();
     expect(qvfr::Cfg().dlaa && !qvfr::Cfg().dlaaSr && scales(1, 1) && !upscales(), "quad, dlaa: stale scales do nothing");
-    expect(lc::RenderScalesLive(qvfr::Cfg()) && lc::Get(LK::FocusRenderScale) == 100 && !lc::AnySet(),
+    expect(qvfr::RenderScalesLive(qvfr::Cfg()) && lc::Get(LK::FocusRenderScale) == 100 && !lc::AnySet(),
            "quad, dlaa: the modes are live, the panel shows DLAA");
     write("quad", "mode=dlaa\n");
     qvfr::ReloadConfig(true);
@@ -2920,7 +2921,7 @@ int RunDlssModes(const fs::path& home) {
 
     write("off", "mode=dlaa\nrender_scale=0.5\n");
     qvfr::LoadConfig();
-    expect(!lc::RenderScalesLive(qvfr::Cfg()) && qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa: the modes are not live");
+    expect(!qvfr::RenderScalesLive(qvfr::Cfg()) && qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa: the modes are not live");
     lc::Set(LK::RenderScale, 67);
     expect(qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa: the panel changes nothing");
     lc::ClearAll();
@@ -2929,12 +2930,12 @@ int RunDlssModes(const fs::path& home) {
     expect(qvfr::Cfg().dlaaRenderScale == 1, "stereo, dlaa -> dlss in the ini: waits for a restart");
     qvfr::LoadConfig();
     lc::Set(LK::RenderScale, 67);
-    expect(lc::RenderScalesLive(qvfr::Cfg()) && fabsf(qvfr::Cfg().dlaaRenderScale - 0.67f) < 0.001f,
+    expect(qvfr::RenderScalesLive(qvfr::Cfg()) && fabsf(qvfr::Cfg().dlaaRenderScale - 0.67f) < 0.001f,
            "stereo, started with dlss: live");
     lc::ClearAll();
     write("quad", "mode=off\nouter_render_scale=0.5\n");
     qvfr::LoadConfig();
-    expect(!lc::RenderScalesLive(qvfr::Cfg()), "DLSS off: the modes are not live");
+    expect(!qvfr::RenderScalesLive(qvfr::Cfg()), "DLSS off: the modes are not live");
     fs::remove(home / L"qvfr.ini");
     printf("DLSS modes check %s: %d wrong\n", bad ? "FAILED" : "OK", bad);
     return bad ? 9 : 0;
