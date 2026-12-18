@@ -201,27 +201,24 @@ Sim-QVFR 2.0.0 or newer.
 
 **Install.**
 
-1. Download `ams2-sim-qvfr-<version>.zip` of the latest release from
-   [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do not extract it into the game folder.
-2. Drop the zip on the Sim-QVFR launcher's window, or use **Settings > Mods > Add a mod…** and approve the mod.
-3. (With the standalone release installed, skip this step) Sim-QVFR needs OpenComposite in its `x64` folder. The zip brings `openvr_api.dll`:
-   - Open the game folder: in Steam, right-click Automobilista 2, then **Manage** and **Browse local files**. Open `x64`.
-   - Rename or backup `openvr_api.dll`.
-   - Copy `openvr_api.dll` from the zip (or from `mods\ams2-qvfr` in the Sim-QVFR folder) into `x64`.
-4. Start the game with **Launch** in the Sim-QVFR launcher
+1. Download `ams2-sim-qvfr-<version>.zip` from [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do
+   not extract it into the game folder.
+2. Drop the zip on the Sim-QVFR launcher's window and approve the mod.
+3. Sim-QVFR is OpenXR only, so you need to set up the `x64\openvr_api.dll`:
+   - **With the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. It replaces the standalone
+     release's file, so the standalone release stops working. To play it again, click **Repair** on the **Files** in the settings app `x64\qvfr\qvfr_config.exe`.
+   - **Without the AMS2-QVFR standalone release installed:** in the game's `x64` folder, rename or backup `openvr_api.dll` and copy `openvr_api.dll` from the zip there.
+4. Start the game with **Launch** in the Sim-QVFR launcher.
 
-**Settings.** Sim-QVFR's **Resolution** and **Foveation** cards set the sizes and the focus area. The mod's **Rendering**
-and **Upscaling** cards are on Sim-QVFR's **Picture** tab. On the first
-start, the Sim-QVFR takes the upscaler, the DLSS presets, the FSR version and MVR from the standalone release's
-`x64\qvfr\qvfr.ini`. 
+**Settings.** The mod's settings are on Sim-QVFR's **Picture** tab. On the first start, the mod takes its upscaler,
+DLSS and MVR settings from the standalone release's `qvfr.ini`.
 
-**Update.** **Settings > Mods > Check for Updates**, then **Install**. The mod's files are not code-signed, so Sim-QVFR asks
-you to approve each new version. **Go back** returns to the version before.
+**Update.** **Settings > Mods > Check for Updates**. 
 
-**Uninstall.** **Settings > Mods**, the mod, **Remove Mod…**
+**Uninstall.** **Settings > Mods > Remove Mod…**.
 
 **Reporting a problem.** On the **Game** tab of Automobilista 2, **Get help > Report an issue…** opens an issue here
-with the details filled in, and saves the logs as a zip for you to attach.
+and saves the logs as a zip for you to attach.
 
 ## Requirements
 
