@@ -5,6 +5,10 @@
 // frame's tangents, and the core composes them. The render library's image check compares each focus view with its
 // window in the periphery from that atlas (log only).
 //
+// Frame generation: Sim-QVFR's own 2x warps the composed eyes with the views' motion vectors and depth, which the
+// render library makes (framegen_inputs.h) when the core asks for them at the launch; the mod hands them over in
+// xrEndFrame and tells the core it has vectors only while they come (not with MSAA).
+//
 // Convergence: the core turns the boxes by the distance qvfr_fixation_m gives, which its fixation reader takes from the
 // scene depth along qvfr_set_fixation_aim's direction; the render library hands that depth over at outer L's end.
 //
@@ -29,6 +33,8 @@
 #include "checks.h"
 #include "common.h"
 #include "dlaa.h"
+#include "framegen_inputs.h"
+#include "framegen_source.h"
 #include "gpu.h"
 #include "hooks.h"
 #include "image_check.h"
@@ -151,6 +157,10 @@ public:
                                                : ": the game's own TAA or MSAA (the Upscaling card turns it on while "
                                                  "the game runs)");
         Info(cardLine.c_str());
+        framegenWanted_ = sqvfr::framegen_wanted(host_);
+        Info(framegenWanted_ ? "ams2-qvfr: frame generation: Sim-QVFR's 2x asks for the views' motion vectors this launch: "
+                               "made with the game's TAA or with upscaling, none with MSAA"
+                             : "ams2-qvfr: frame generation: off in Sim-QVFR this launch, so no motion vectors are made");
         // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
         if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
         qvfr::Log("ams2-qvfr " QVFR_MOD_VERSION " Sim-QVFR mod (SDK " QVFR_SQVFR_SDK_VERSION "), render library log");
@@ -259,6 +269,7 @@ public:
     void session_destroyed() override {
         if (!started_) return;
         StopFixation();
+        if (framegenWanted_) qvfr::fgsource::LogStats(true);
         // The game's session (the one that ended frames) ended without a crash: an unverified build keeps its chance.
         if (deviceGiven_) qvfr::hooks::SessionEnded();
         qvfr::render::OnDevice(nullptr);
@@ -266,6 +277,8 @@ public:
         qvfr::imgcheck::Release();
         ReleaseDevice();
         inFrame_ = endMark_ = false;
+        vectorsGate_ = sqvfr_mod::VectorsGate{};
+        vectorsOn_ = false;
         {
             std::lock_guard lock(recM_);
             records_.Clear();
@@ -315,7 +328,7 @@ public:
         if (views && count >= 2) NoteEyes(views[0].orientation, views[1].orientation);
         qvfr::quad::FrameInputs in;
         in.eyesParallel = qvfr::Cfg().bonnetOneImage && eyesParallel_ == 1;
-        qvfr::render::BeginFrame(false, in);
+        qvfr::render::BeginFrame(framegenWanted_, in);
         qvfr::gpu::FrameStart(++frameNo_);
         if (views && count >= 2) {
             float now[2][4];
@@ -448,10 +461,62 @@ public:
         checkSeen_ = check;
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
+        if (framegenWanted_) {
+            std::snprintf(line, sizeof line, "ams2-qvfr: frame generation inputs, last %.0f s: vectors %s; both outer "
+                          "views fresh in %llu of %llu frames; asked by the core (fresh): outer L %llu (%llu), outer R "
+                          "%llu (%llu), focus L %llu (%llu), focus R %llu (%llu)",
+                          (now - statsT0_) / 1000, vectorsOn_ ? "on" : "off", (unsigned long long)fgFreshFrames_,
+                          (unsigned long long)fgFrames_, (unsigned long long)fgAsked_[0], (unsigned long long)fgFresh_[0],
+                          (unsigned long long)fgAsked_[1], (unsigned long long)fgFresh_[1],
+                          (unsigned long long)fgAsked_[2], (unsigned long long)fgFresh_[2],
+                          (unsigned long long)fgAsked_[3], (unsigned long long)fgFresh_[3]);
+            Info(line);
+            qvfr::Log("Sim-QVFR: %s", line + 11);
+            qvfr::fgsource::LogStats(false);
+            fgFrames_ = fgFreshFrames_ = 0;
+            std::fill(std::begin(fgAsked_), std::end(fgAsked_), 0ull);
+            std::fill(std::begin(fgFresh_), std::end(fgFresh_), 0ull);
+        }
         statsT0_ = now;
         outerOnly_ = noViews_ = dropped_ = gazeFrames_ = gazeSamples_ = boxJumps_ = 0;
         std::fill(std::begin(gpuMs_), std::end(gpuMs_), 0.0);
         std::fill(std::begin(gpuN_), std::end(gpuN_), 0u);
+    }
+
+    // Every xrWaitFrame while the core's frame generation is on.
+    SqvfrFramegenCaps framegen_caps() override {
+        SqvfrFramegenCaps c = sqvfr::sized<SqvfrFramegenCaps>();
+        const int32_t on = vectorsOn_.load(std::memory_order_relaxed) ? 1 : 0;
+        c.vectors = c.depth = c.focusVectors = on;
+        c.uiMask = 0;  // the game's HUD is an overlay of its own, not in the eyes' images
+        return c;
+    }
+
+    // xrEndFrame, while the core composes: view 0-1 outer L/R, 2-3 focus L/R, as the library numbers them.
+    bool framegen_view(int32_t view, SqvfrFramegenView& out) override {
+        if (!started_ || !framegenWanted_ || view < 0 || view >= qvfr::fginputs::kViews) return false;
+        qvfr::fginputs::View v;
+        if (!qvfr::fginputs::Get(view, v)) return false;
+        out.motion = v.motion;
+        out.depth = v.depth;
+        out.width = v.width;
+        out.height = v.height;
+        out.viewWidth = v.viewWidth;
+        out.viewHeight = v.viewHeight;
+        out.depthTerms[0] = v.depthTerms[0];
+        out.depthTerms[1] = v.depthTerms[1];
+        out.fresh = v.fresh;
+        out.headRemoved = v.headRemoved;
+        out.jitter[0] = v.jitter[0];
+        out.jitter[1] = v.jitter[1];
+        out.api = 0;
+        out.reactive = v.reactive;
+        out.glassOpaque = v.glassOpaque;
+        out.glassComposed = v.glassComposed;
+        ++fgAsked_[view];
+        if (v.fresh) ++fgFresh_[view];
+        Note(v.fresh ? "framegen_view" : "framegen_view(stale)");
+        return true;
     }
 
     void qvfr_set_live(double focusFraction, double focusFractionY, double, bool) override {
@@ -640,6 +705,7 @@ private:
     void TakeFrameViews() {
         if (viewsFrame_ == frameNo_) return;
         viewsFrame_ = frameNo_;
+        if (framegenWanted_) FramegenInputs();
         frameAtlas_ = nullptr;
         frameOuterOnly_ = false;
         const char* why = nullptr;
@@ -675,6 +741,24 @@ private:
         } else {
             lastWhy_[0] = 0;
         }
+    }
+
+    // The frame's generation inputs completed before the core reads them in this xrEndFrame (the library's frame ends
+    // only at the next xrLocateViews), and whether the core is told it has vectors.
+    void FramegenInputs() {
+        qvfr::render::SubmitInputs();
+        qvfr::fginputs::View l, r;
+        const bool fresh = qvfr::fginputs::Get(0, l) && l.fresh && qvfr::fginputs::Get(1, r) && r.fresh;
+        ++fgFrames_;
+        if (fresh) ++fgFreshFrames_;
+        if (!vectorsGate_.Note(fresh, qvfr::NowMs())) return;
+        vectorsOn_ = vectorsGate_.On();
+        const char* line = vectorsOn_ ? "ams2-qvfr: frame generation: the views' motion vectors come: Sim-QVFR may make "
+                                        "the frames between"
+                                      : "ams2-qvfr: frame generation: no motion vectors for 3 s (MSAA in the game, a menu "
+                                        "or a load): Sim-QVFR keeps the game's full rate";
+        Info(line);
+        qvfr::Log("Sim-QVFR: %s (frame %llu)", line + 11, (unsigned long long)frameNo_);
     }
 
     void Push(const SqvfrViews4Frame& f) {
@@ -751,6 +835,11 @@ private:
     uint32_t gpuN_[qvfr::gpu::kPhases] = {};
     std::string order_;
     int orderLeft_ = 3;
+    bool framegenWanted_ = false;  // the core's frame generation asks for vectors this launch
+    sqvfr_mod::VectorsGate vectorsGate_;
+    std::atomic<bool> vectorsOn_{false};  // framegen_caps' answer (asked at xrWaitFrame)
+    uint64_t fgFrames_ = 0, fgFreshFrames_ = 0;
+    uint64_t fgAsked_[qvfr::fginputs::kViews] = {}, fgFresh_[qvfr::fginputs::kViews] = {};
 };
 
 }  // namespace

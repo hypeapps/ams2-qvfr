@@ -75,6 +75,8 @@ const wchar_t* HostLogDir() {
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir.c_str();
 }
+// Sim-QVFR's frame generation on for the launch (SqvfrHost::framegen_wanted).
+int32_t HostFramegenWanted() { return 1; }
 struct QvfrOff {
     int calls = 0;
     int32_t reason = -1;
@@ -102,6 +104,7 @@ SqvfrHost MakeHost(const char* gameId) {
     host.core_dir = HostEmptyPath;
     host.mod_setting = HostSetting;
     host.qvfr_off = HostQvfrOff;
+    host.framegen_wanted = HostFramegenWanted;
     return host;
 }
 
@@ -267,6 +270,27 @@ int RunCase(const std::string& name, const std::wstring& modDll) {
                                   "preset M; it replaces the game's TAA when TAA is on in the game";
     Check(cardLine == !renders, renders ? "qvfr_start: no upscaling line with the proxy"
                                         : "qvfr_start: the Upscaling card's values in the core's log");
+    bool framegenLine = false;
+    for (size_t i = beforeStart; i < g_lines.size(); ++i)
+        framegenLine |= Contains(g_lines[i], "ams2-qvfr: frame generation: Sim-QVFR's 2x asks for the views' motion vectors");
+    Check(framegenLine == !renders, renders ? "qvfr_start: no frame generation line with the proxy"
+                                            : "qvfr_start: frame generation asked for: said in the log");
+    // Frame generation: no vectors to report and no views to hand over without a running start.
+    Check(table->framegen_caps && table->framegen_view, "frame generation entries set");
+    if (table->framegen_caps && table->framegen_view) {
+        SqvfrFramegenCaps caps = {};
+        caps.size = sizeof(caps);
+        caps.vectors = caps.depth = caps.uiMask = caps.focusVectors = -1;
+        table->framegen_caps(table->self, &caps);
+        Check(caps.vectors == 0 && caps.depth == 0 && caps.uiMask == 0 && caps.focusVectors == 0,
+              "framegen_caps: nothing delivered before a frame with vectors");
+        SqvfrFramegenView fv = {};
+        fv.size = sizeof(fv);
+        bool none = true;
+        for (int v = -1; v <= 4; ++v)
+            none &= table->framegen_view(table->self, v, &fv) == 0;
+        Check(none, "framegen_view: no view's inputs without a running start");
+    }
     g_settings.clear();
     int32_t render[2] = {-1, -1}, output[2] = {-1, -1};
     Check(table->qvfr_target_sizes != nullptr, "qvfr_target_sizes set");
@@ -493,6 +517,16 @@ int RunMaths() {
     Check(BoxJump(still, rightX, 0.4, 0.35), "box jumps: the right eye's centre across");
     Check(BoxJump(still, leftY, 0.4, 0.35), "box jumps: the left eye's centre down");
     Check(!BoxJump(still, rightX, 0.5, 0.35), "box jumps: a wider box, the same move: none");
+
+    // The vectors' answer to the core's frame generation: on at the first fresh frame, off after 3 s without one.
+    VectorsGate gate;
+    Check(!gate.On() && !gate.Note(false, 0) && !gate.On(), "vectors: none at first, frames without them keep it off");
+    Check(gate.Note(true, 100) && gate.On(), "vectors: the first fresh frame turns it on");
+    Check(!gate.Note(false, 100 + VectorsGate::kOffMs - 1) && gate.On(), "vectors: a gap under 3 s keeps it on");
+    Check(!gate.Note(true, 3000) && !gate.Note(false, 3000 + VectorsGate::kOffMs - 1) && gate.On(),
+          "vectors: a fresh frame starts the 3 s again");
+    Check(gate.Note(false, 3000 + VectorsGate::kOffMs) && !gate.On(), "vectors: 3 s without them turn it off");
+    Check(gate.Note(true, 9000) && gate.On(), "vectors: back on at the next fresh frame");
     return g_failures ? 1 : 0;
 }
 
