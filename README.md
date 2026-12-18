@@ -18,6 +18,7 @@ That gives you headroom for higher settings or a steadier frame rate.
 - **Frame generation.** an extra frame between two frames of the game, for PCs that cannot hold the
   headset's refresh rate.
 - **OpenXR or OpenVR.** Works with SteamVR, Pimax Play, Meta and Varjo Base, and on Linux with Proton.
+- [Sim-QVFR](#openxr-or-openvr) integration
 
 > [!NOTE]
 > **This tool will always be free and open source, with no subscriptions, memberships or donations.
