@@ -56,6 +56,65 @@ Then delete `x64\qvfr`. You can also let Steam verify the game files and then de
 build that runs the game. Start AMS2 once through Steam first. Close the app before you start the game, because Proton
 waits for it to end.
 
+## Sim-QVFR mod
+
+The same quad views also come as a mod for [Sim-QVFR](https://github.com/Williem3/Sim-QVFR). Sim-QVFR then does the rest:
+it puts the views together, follows your eyes, and gives you its performance overlay, its headset menu and its settings
+in its launcher. This mod draws the four views in the game's own engine, as the standalone release does. It needs
+Sim-QVFR 2.0.0 or newer.
+
+**Install.**
+
+1. Download `ams2-sim-qvfr-<version>.zip` of the latest release from
+   [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do not extract it into the game folder.
+2. Drop the zip on the Sim-QVFR launcher's window, or use **Settings > Mods > Add a mod…**.
+3. Approve the mod. Sim-QVFR warns that it **patches game code**: the mod changes how AMS2 renders, so Sim-QVFR runs it
+   only offline and only when its launcher started the game. AMS2 has no anti-cheat.
+4. AMS2 reaches Sim-QVFR through OpenComposite in its `x64` folder. The zip brings `openvr_api.dll`, OpenComposite
+   1.0.1539, the build this mod is tested with. With the standalone release installed, skip this step and read
+   [Both releases installed](#both-releases-installed). Otherwise:
+   1. Open the game folder: in Steam, right-click Automobilista 2, then **Manage** and **Browse local files**. Open `x64`.
+   2. Rename `openvr_api.dll` there to `openvr_api.dll.original`.
+   3. Copy `openvr_api.dll` from the zip (or from `mods\ams2-qvfr` in the Sim-QVFR folder) into `x64`.
+
+   **Launch checks** on Automobilista 2's **Game** tab then says **The mod's openvr_api.dll is in place**. Sim-QVFR 2.0.4
+   doesn't recognise the game's own `openvr_api.dll` (OpenVR 0.9.12) as SteamVR's, so before the copy it calls it
+   someone else's file and offers no fix.
+5. Start the game with **Launch** in the Sim-QVFR launcher. Started from Steam, the game runs the standalone release if
+   you have it, and otherwise runs through OpenComposite without quad views.
+
+**Settings.** Sim-QVFR's **Resolution** and **Foveation** cards set the sizes and the focus area. The mod's **Rendering**
+and **Upscaling** cards are on Sim-QVFR's **Picture** tab, and each shows what the mod did at the last start. On the first
+start, the launcher takes the upscaler, the DLSS presets, the FSR version and MVR off from the standalone release's
+`x64\qvfr\qvfr.ini`. Turn upscaling on and choose the focus mode on the Upscaling card yourself. FSR uses the AMD files
+that come with Sim-QVFR. For DLSS5, put NVIDIA's `nvngx_dlssnr.dll` into the mod's folder, `mods\ams2-qvfr` in the
+Sim-QVFR folder, and set `dlss5=1` in the `[mod_ams2-qvfr]` section of `sim-qvfr.ini`. An update keeps that file.
+Sim-QVFR's frame generation does not work with this mod yet.
+
+**Update.** **Settings > Mods > Check for Updates**, then **Install**. The mod's files are not code-signed, so Sim-QVFR asks
+you to approve each new version. **Go back** returns to the version before.
+
+**Uninstall.** **Settings > Mods**, the mod, **Remove Mod…**. Then, without the standalone release, rename
+`x64\openvr_api.dll.original` back to `openvr_api.dll`, or let Steam verify the game files. If **Use the mod's file** put
+OpenComposite in place, Sim-QVFR puts the file it replaced back by itself, and it takes the standalone release's file for
+OpenComposite: if you installed the standalone release after that, press **Repair** in its settings app.
+
+**Reporting a problem.** On the **Game** tab of Automobilista 2, **Get help > Report an issue…** opens an issue here
+with the details filled in, and saves the logs as a zip for you to attach.
+
+### Both releases installed
+
+You can keep the standalone release and this mod. Start from Steam for the standalone release and from the Sim-QVFR
+launcher for this mod: when the launcher starts the game, the standalone release's `x64\openvr_api.dll` hands it over to
+the mod. Launch checks still says **OpenComposite isn't the mod's own build**, because that file is the standalone
+release's. Leave the warning. **Use the mod's file** would put OpenComposite over the standalone release's file, and
+started from Steam the game would then run without the standalone release until you press **Repair** on the **Files**
+page of its settings app.
+
+The standalone release 0.7.2 and older does not hand the game over: it renders the game itself also when the launcher
+starts it, and the mod's Rendering card says so. Update the standalone release to keep both. To play with the mod
+anyway, press **Use the mod's file**, and **Repair** in the standalone release's settings app when you want it back.
+
 ## Settings
 
 **The mod makes its own quad views inside the game.** It does not ask the VR runtime for quad views. Runtime quad views,

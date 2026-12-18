@@ -26,6 +26,7 @@ unsigned AdapterVendor(ID3D11Device* device) {
 }  // namespace qvfr::fsr
 
 #ifdef QVFR_HAVE_FSR
+#include <bcrypt.h>
 #include <d3d12.h>
 #include <softpub.h>
 #include <wincrypt.h>
@@ -43,6 +44,7 @@ unsigned AdapterVendor(ID3D11Device* device) {
 #include <ffx_upscale.h>
 
 #include "d3d12_bridge.h"
+#include "sysinfo.h"
 
 #pragma comment(lib, "wintrust.lib")
 #pragma comment(lib, "crypt32.lib")
@@ -149,6 +151,8 @@ HANDLE OpenSignedByAmd(const std::wstring& path, std::string& why) {
 bool LoadRuntime(const std::wstring& dllFolder, std::string& why) {
     std::vector<std::wstring> folders;
     if (!dllFolder.empty()) folders.push_back(dllFolder);
+    const std::wstring spare = FsrSpareDir().wstring();
+    if (!spare.empty()) folders.push_back(spare);
     folders.push_back(ExeFolder());
     std::string refused;  // the last unsigned pair's reason, if no folder had a signed one
     for (const std::wstring& f : folders) {
@@ -192,6 +196,13 @@ bool LoadRuntime(const std::wstring& dllFolder, std::string& why) {
         }
         rt.folder = f;
         Log("FSR: AMD's runtime loaded from %s", Narrow(f).c_str());
+        if (f == spare) {
+            // Not our copy: say whether it is the build the package pins (tools/package.ps1, AMD FSR SDK 2.4.0).
+            const std::string sha = sysinfo::HashFile(upscalerPath, BCRYPT_SHA256_ALGORITHM);
+            const bool tested = sha == "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace";
+            Log("FSR: %s SHA256 %s (%s)", Narrow(kUpscalerDll).c_str(), sha.c_str(),
+                tested ? "the tested build" : "an untested build");
+        }
         return true;
     }
     if (!refused.empty()) {
@@ -199,7 +210,7 @@ bool LoadRuntime(const std::wstring& dllFolder, std::string& why) {
         return false;
     }
     why = bridge.failure = "amd_fidelityfx_upscaler_dx12.dll and amd_fidelityfx_loader_dx12.dll aren't both in " +
-                           RuntimeDirName() + " or beside the game";
+                           RuntimeDirName() + (spare.empty() ? "" : ", in " + Narrow(spare)) + " or beside the game";
     return false;
 }
 

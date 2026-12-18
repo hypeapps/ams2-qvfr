@@ -1,7 +1,9 @@
 # Builds the mod on every push and pull request, runs the tests that need no GPU or headset, and keeps the release zip
 # as an artifact. A tag v<version> (the version in CMakeLists.txt) also publishes a GitHub release with the zip, and a tag
 # v<version>-<label> (QVFR_VERSION_LABEL in CMakeLists.txt, e.g. v0.6.0-alpha3) a pre-release. The settings GUI finds
-# updates among these releases by their tag and their zip ams2-qvfr-<version>.zip. A manual run with "diagnostic"
+# updates among these releases by their tag and their zip ams2-qvfr-<version>.zip. The Sim-QVFR mod's zip,
+# ams2-sim-qvfr-<version>.zip, goes into the same release (the launcher's updates find it by that name), and with its
+# PDB's zip into an artifact of its own. A manual run with "diagnostic"
 # builds the beta testers' diagnostic build (the test hotkey on by default) as the artifact ams2-qvfr-<version>-diag.zip,
 # never a release.
 name: Build
@@ -67,16 +69,33 @@ jobs:
         shell: pwsh
         run: |
           if ('${{ inputs.diagnostic }}' -eq 'true') { ./tools/package.ps1 -Label diag } else { ./tools/package.ps1 }
-          $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
+          # The standalone release's zip; without a label also the Sim-QVFR mod's zip and its PDB's.
+          $zip = Get-ChildItem dist/ams2-qvfr-*.zip | Where-Object Name -notlike 'ams2-qvfr-pdb-*' | Select-Object -First 1
           $version = $zip.BaseName -replace '^ams2-qvfr-', '' -replace '-diag$', ''
           "zip=$($zip.FullName)" >> $env:GITHUB_OUTPUT
           "name=$($zip.Name)" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
+          $mod = Get-ChildItem dist/ams2-sim-qvfr-*.zip -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($mod) {
+            "mod_zip=$($mod.FullName)" >> $env:GITHUB_OUTPUT
+            "mod_name=$($mod.Name)" >> $env:GITHUB_OUTPUT
+            "mod_pdb=$((Get-Item "dist/ams2-qvfr-pdb-$version.zip").FullName)" >> $env:GITHUB_OUTPUT
+          }
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.package.outputs.name }}
           path: ${{ steps.package.outputs.zip }}
+          if-no-files-found: error
+
+      # The Sim-QVFR mod's zip with its PDB's zip beside it (crash dumps of that build).
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.mod_zip != ''
+        with:
+          name: ${{ steps.package.outputs.mod_name }}
+          path: |
+            ${{ steps.package.outputs.mod_zip }}
+            ${{ steps.package.outputs.mod_pdb }}
           if-no-files-found: error
 
       - name: Release
@@ -87,6 +106,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ steps.package.outputs.version }}
           ZIP: ${{ steps.package.outputs.zip }}
+          MOD_ZIP: ${{ steps.package.outputs.mod_zip }}
         run: |
           # v<version> is a release; v<version>-<label> (e.g. v0.6.0-alpha3) a pre-release. The version and its label come
           # from CMakeLists.txt (project VERSION, QVFR_VERSION_LABEL): the settings GUI built from it compares that whole
@@ -110,5 +130,8 @@ jobs:
           AMD FSR SDK 2.4.0 (``x64\qvfr\amd_fidelityfx_*_dx12.dll``, AMD's license, unmodified) for the optional anti-aliasing;
           see [THIRD_PARTY.md](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:TAG/THIRD_PARTY.md) for their licenses and
           OpenComposite's source.
+
+          **Sim-QVFR:** ``ams2-sim-qvfr-$name.zip`` is the same mod for Sim-QVFR's launcher: drop it on the launcher, not into the game's folder. See [Sim-QVFR mod](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:TAG/README.md#sim-qvfr-mod).
           "@
-          gh release create $env:TAG $zip --title "AMS2 QVFR $name" --notes $notes @pre
+          # The Sim-QVFR mod's zip in the same release: its mod.json "updates" finds it there by name.
+          gh release create $env:TAG $zip $env:MOD_ZIP --title "AMS2 QVFR $name" --notes $notes @pre

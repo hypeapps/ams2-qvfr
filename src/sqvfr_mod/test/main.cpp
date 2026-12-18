@@ -855,19 +855,29 @@ int RunStatus() {
     Check(Contains(UpscalingStatus(u, false, true), "; DLSS5 needs nvngx_dlssnr.dll") &&
               UpscalingStatus(u, false, true).size() <= kStatusMax,
           "upscaling line: DLSS5's model missing");
+    Upscaling withFsr = u;
+    withFsr.upscaler = 1;
+    Check(UpscalingStatus(withFsr, false, false, true).rfind("Off: AMD FSR needs amd_fidelityfx_*_dx12.dll", 0) == 0 &&
+              Contains(UpscalingStatus(withFsr, false, false, true), "Update Sim-QVFR") &&
+              UpscalingStatus(withFsr, false, false, false).rfind("On: AMD FSR", 0) == 0,
+          "upscaling line: FSR without AMD's DLLs beside the mod or in Sim-QVFR's folder");
+    Check(UpscalingStatus(u, false, false, true).rfind("On: NVIDIA DLSS", 0) == 0 &&
+              UpscalingStatus(Upscaling{}, false, false, true) == "Off: the game's own TAA or MSAA",
+          "upscaling line: AMD's DLLs missing matter only for FSR");
     bool fitUp = true;
     for (int up : {0, 1})
         for (bool taa : {false, true})
-            for (bool nr : {false, true}) {
-                Upscaling w;
-                w.on = w.dlss5 = true;
-                w.upscaler = up;
-                w.focusPercent = 77;
-                w.focusPreset = 13;
-                w.peripheryPreset = 6;
-                w.fsrVersion = 3;
-                fitUp &= UpscalingStatus(w, taa, nr).size() <= kStatusMax;
-            }
+            for (bool nr : {false, true})
+                for (bool noFsr : {false, true}) {
+                    Upscaling w;
+                    w.on = w.dlss5 = true;
+                    w.upscaler = up;
+                    w.focusPercent = 77;
+                    w.focusPreset = 13;
+                    w.peripheryPreset = 6;
+                    w.fsrVersion = 3;
+                    fitUp &= UpscalingStatus(w, taa, nr, noFsr).size() <= kStatusMax;
+                }
     Check(fitUp, "upscaling line: the longest fit");
 
     Check(MultiViewAnswer(false, 1, false) == SQVFR_MULTI_VIEW_NONE, "badge: not started: none");

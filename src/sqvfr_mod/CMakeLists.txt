@@ -16,7 +16,8 @@ configure_file(${CMAKE_CURRENT_BINARY_DIR}/mod.json.new ${CMAKE_CURRENT_BINARY_D
 sqvfr_add_mod(ams2_qvfr
   SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp status.cpp
   MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/mod.json
-  SETTINGS settings.json)
+  SETTINGS settings.json
+  FILES icon.png)
 target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_SQVFR_SDK_VERSION="${SQVFR_SDK_VERSION}")
 # The render library: the engine patches, the focus groups and their clones (the same as the standalone proxy's).
@@ -36,6 +37,26 @@ if(QVFR_HAVE_FSR_SDK)
             $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/amd_fidelityfx_upscaler_dx12.dll
     VERBATIM)
 endif()
+# The pinned OpenComposite as openvr_api.dll, ready for players to copy into the game's x64 folder (mod.json "provide":
+# Launch checks' fix copies it there where it can); its licenses and source in opencomposite\. Nothing loads it from the
+# mod's folder: the mod doesn't import it, and the game has x64\openvr_api.dll loaded by that name already.
+set(QVFR_MOD_OC ${PROJECT_SOURCE_DIR}/third_party/opencomposite-1.0.1539)
+file(GLOB qvfr_mod_oc_licenses ${QVFR_MOD_OC}/*.txt)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/opencomposite-SOURCE.txt.new
+  "OpenComposite 1.0.1539, the official AppVeyor build of commit a27e7e6a64bdcd1eff6b7fba1ea2ea34bcf1273d, unmodified.\r\n"
+  "License: GNU General Public License v3 (LICENSE.txt), parts under the licenses in the other LICENSE files here.\r\n"
+  "Complete corresponding source code: https://gitlab.com/znixian/OpenOVR/-/tree/a27e7e6a64bdcd1eff6b7fba1ea2ea34bcf1273d\r\n"
+  "Project: https://gitlab.com/znixian/OpenOVR\r\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/opencomposite-SOURCE.txt.new ${CMAKE_CURRENT_BINARY_DIR}/opencomposite-SOURCE.txt
+               COPYONLY)
+add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/opencomposite
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${QVFR_MOD_OC}/bin/win64/openvr_api.dll
+          $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/openvr_api.dll
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${qvfr_mod_oc_licenses} $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/opencomposite/
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/opencomposite-SOURCE.txt
+          $<TARGET_FILE_DIR:sqvfr_mod_ams2_qvfr>/opencomposite/SOURCE.txt
+  VERBATIM)
 # DLSS5's loader: the player's nvngx_dlssnr.dll goes beside it (mod.json keepFiles keeps it through updates).
 add_dependencies(sqvfr_mod_ams2_qvfr qvfr_nr_forwarder)
 add_custom_command(TARGET sqvfr_mod_ams2_qvfr POST_BUILD

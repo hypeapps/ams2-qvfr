@@ -1,0 +1,54 @@
+# A problem report from Sim-QVFR's launcher (Get help > Report an issue… on your mod's game). Copy this file into your
+# mod's repository as .github/ISSUE_TEMPLATE/sqvfr-report.yml, and name it in your mod.json:
+#   "issues": { "template": "sqvfr-report.yml" }
+# The launcher opens a new issue on this form with every field below filled in (the field ids are the ones it fills:
+# keep them, or map them to your own form's in "issues".fields). The player drags in the zip of logs it saved.
+name: Problem with the mod
+description: Reported from Sim-QVFR's launcher, the details filled in.
+labels: ["sim-qvfr report"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Logs and screenshots
+      description: Drag in the zip the launcher saved (it showed it in Explorer), and any screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: Sim-QVFR version
+  - type: input
+    id: mod
+    attributes:
+      label: Mod and version
+  - type: input
+    id: game
+    attributes:
+      label: Game
+  - type: input
+    id: headset
+    attributes:
+      label: Headset
+  - type: input
+    id: runtime
+    attributes:
+      label: OpenXR runtime
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+  - type: textarea
+    id: settings
+    attributes:
+      label: Settings
+  - type: textarea
+    id: crash
+    attributes:
+      label: Last crash
+      description: Whose the launcher found the last crash to be (a fault in Sim-QVFR's own core goes to Sim-QVFR instead).

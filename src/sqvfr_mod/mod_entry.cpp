@@ -229,8 +229,11 @@ public:
         c.framegenMode = qvfr::FramegenMode::Off;
         c.warningBox = false;  // no message boxes in the headset's game
         c.resolveFail = dev.resolveFail;
-        // nvngx_dlss.dll and AMD's FSR DLLs beside the mod's DLL, not in the game's x64\qvfr.
+        // nvngx_dlss.dll and DLSS5's loader beside the mod's DLL, not in the game's x64\qvfr. AMD's FSR DLLs too in a
+        // developer build; the released zip leaves them out (its 64 MB limit) and FSR takes Sim-QVFR's own copies.
         qvfr::SetRuntimeDir(ModDir());
+        if (host_->core_dir && *host_->core_dir()) qvfr::SetFsrSpareDir(host_->core_dir());
+        fsrMissing_ = !HasFsrFiles(ModDir()) && !(host_->core_dir && HasFsrFiles(host_->core_dir()));
         qvfr::Log("Sim-QVFR: layout outer %.4f, focus %.4f x %.4f, focus box %.4f x %.4f, crop %.3f x %.3f; core focus "
                   "culling %d (scale %.2f); offer scale %.4f%s%s",
                   L.outer, L.focus, L.focusHeight, fx, fy, L.cropWidth, L.cropHeight, start.focusCull,
@@ -621,7 +624,13 @@ private:
 
     void NoteUpscalingStatus() {
         status_.Set(sqvfr_mod::kUpscalingStateKey,
-                    sqvfr_mod::UpscalingStatus(card_, gameTaaMissing_.load(), dlss5Missing_));
+                    sqvfr_mod::UpscalingStatus(card_, gameTaaMissing_.load(), dlss5Missing_, fsrMissing_));
+    }
+
+    static bool HasFsrFiles(const std::wstring& dir) {
+        return !dir.empty() &&
+               GetFileAttributesW((dir + L"\\amd_fidelityfx_upscaler_dx12.dll").c_str()) != INVALID_FILE_ATTRIBUTES &&
+               GetFileAttributesW((dir + L"\\amd_fidelityfx_loader_dx12.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
     }
 
     // The library's log folder keeps the newest kKeepLogs logs, this start's among them. Before its first line.
@@ -908,7 +917,7 @@ private:
     unsigned viewSizes_[4] = {};  // outer and focus as set up
     std::atomic<int32_t> multiView_{SQVFR_MULTI_VIEW_NONE};
     std::atomic<bool> gameTaaMissing_{false};  // the library found no TAA on the track while DLSS was on
-    bool taaShown_ = false, dlss5Missing_ = false;
+    bool taaShown_ = false, dlss5Missing_ = false, fsrMissing_ = false;
     std::atomic<int> echoed_{0}, echoSkipped_{0};
     bool started_ = false;
     SqvfrLayout layout_{};

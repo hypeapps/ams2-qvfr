@@ -2381,8 +2381,11 @@ void Install() {
     std::error_code ec;
     const fs::path dir = RuntimeDir();
     const bool haveDlss = g_haveDlss = fs::exists(dir / L"nvngx_dlss.dll", ec);
-    const bool haveFsr = fsr::Built() && fs::exists(dir / L"amd_fidelityfx_upscaler_dx12.dll", ec) &&
-                         fs::exists(dir / L"amd_fidelityfx_loader_dx12.dll", ec);
+    const auto fsrIn = [&](const fs::path& d) {
+        return !d.empty() && fs::exists(d / L"amd_fidelityfx_upscaler_dx12.dll", ec) &&
+               fs::exists(d / L"amd_fidelityfx_loader_dx12.dll", ec);
+    };
+    const bool haveFsr = fsr::Built() && (fsrIn(dir) || fsrIn(FsrSpareDir()));
     g_haveFsr = haveFsr;
     if (Cfg().dlaaUpscaler == 1 && !fsr::Built()) {
         Log("DLAA: [dlaa] upscaler=fsr, but this proxy was built without the AMD FSR SDK; the game's TAA stays");
