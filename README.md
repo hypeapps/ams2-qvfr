@@ -102,19 +102,6 @@ OpenComposite: if you installed the standalone release after that, press **Repai
 **Reporting a problem.** On the **Game** tab of Automobilista 2, **Get help > Report an issue…** opens an issue here
 with the details filled in, and saves the logs as a zip for you to attach.
 
-### Both releases installed
-
-You can keep the standalone release and this mod. Start from Steam for the standalone release and from the Sim-QVFR
-launcher for this mod: when the launcher starts the game, the standalone release's `x64\openvr_api.dll` hands it over to
-the mod. Launch checks still says **OpenComposite isn't the mod's own build**, because that file is the standalone
-release's. Leave the warning. **Use the mod's file** would put OpenComposite over the standalone release's file, and
-started from Steam the game would then run without the standalone release until you press **Repair** on the **Files**
-page of its settings app.
-
-The standalone release 0.7.2 and older does not hand the game over: it renders the game itself also when the launcher
-starts it, and the mod's Rendering card says so. Update the standalone release to keep both. To play with the mod
-anyway, press **Use the mod's file**, and **Repair** in the standalone release's settings app when you want it back.
-
 ## Settings
 
 **The mod makes its own quad views inside the game.** It does not ask the VR runtime for quad views. Runtime quad views,
