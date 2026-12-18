@@ -23,6 +23,15 @@
   before .\build.ps1), so that the proxy has both.
   Entries use forward slashes (Compress-Archive in Windows PowerShell 5.1 writes backslashes).
 
+  Without -Label it also builds the Sim-QVFR mod's zip from build\mods\<Config>\ams2-qvfr, which players drop on
+  Sim-QVFR's launcher and which its updates find by name (src/sqvfr_mod/mod.json "updates"):
+    ams2-sim-qvfr-<version>.zip   the mod's DLL, mod.json, settings.json, icon.png, nvngx_dlss.dll, DLSS5's loader,
+                                  openvr_api.dll (the pinned OpenComposite, for players to copy into x64, or Launch
+                                  checks' fix; its licenses and SOURCE.txt in opencomposite\), licenses\ and SHA256.txt
+                                  over every other file. No AMD FSR DLLs:
+                                  the mod takes Sim-QVFR's own, and with them the zip would pass the launcher's 64 MB.
+    ams2-qvfr-pdb-<version>.zip   the mod's PDB, for crash dumps of that build
+
 .EXAMPLE
   .\tools\package.ps1                 dist\ams2-qvfr-<version>.zip from build\bin\Release
   .\tools\package.ps1 -Label diag     dist\ams2-qvfr-<version>-diag.zip (the diagnostic build, build.ps1 -Diagnostic)
@@ -142,3 +151,99 @@ try {
 "  proxy MD5 $(Md5 $proxy), GUI MD5 $(Md5 $gui), OpenComposite MD5 $(Md5 $oc)"
 $check = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
 try { $check.Entries | ForEach-Object { "  {0,10}  {1}" -f $_.Length, $_.FullName } } finally { $check.Dispose() }
+
+if ($Label) { return }  # a labelled build (the diagnostic one) has no Sim-QVFR mod zip
+
+# The Sim-QVFR mod: ams2-sim-qvfr-<version>.zip, the mod's folder as Sim-QVFR's launcher adds it (mod.json "updates"
+# finds it by that name), with SHA256.txt over every other file. AMD's FSR DLLs stay out: with them the zip would pass
+# the launcher's 64 MB limit, and the mod takes Sim-QVFR's own copies. Its PDB goes into ams2-qvfr-pdb-<version>.zip, a
+# name the "updates" pattern doesn't match.
+$modDir = Join-Path $root "build\mods\$Config\ams2-qvfr"
+$modDll = Need (Join-Path $modDir "sim-qvfr-ams2-qvfr.dll")
+$modJson = Need (Join-Path $modDir "mod.json")
+$modOc = Need (Join-Path $modDir "openvr_api.dll")
+$modPdb = Need (Join-Path $modDir "sim-qvfr-ams2-qvfr.pdb")
+$modDlss = Need (Join-Path $modDir "nvngx_dlss.dll")
+if ((Get-FileHash $modDlss -Algorithm SHA256).Hash.ToLower() -ne $DlssSha256) { throw "$modDlss is not the pinned NVIDIA DLSS 310.9.16 DLL." }
+if ((Md5 $modOc) -ne $OpenCompositeMd5) { throw "$modOc is not the pinned OpenComposite build (MD5 $OpenCompositeMd5)." }
+$modVersion = (Get-Content $modJson -Raw | ConvertFrom-Json).version
+if ($modVersion -ne $version) { throw "$modJson has version $modVersion, not $version. Run .\build.ps1 first." }
+$dllVersion = [regex]::Match([IO.File]::ReadAllText($modDll, [Text.Encoding]::ASCII), "ams2-qvfr (\S+) \(Sim-QVFR SDK")
+if (-not $dllVersion.Success -or $dllVersion.Groups[1].Value -ne $version) {
+    throw "$modDll is not version $version. Run .\build.ps1 first."
+}
+
+# Path in the mod's folder (as SHA256.txt names it) -> source file.
+$modFiles = [ordered]@{
+    "sim-qvfr-ams2-qvfr.dll"              = $modDll
+    "mod.json"                            = $modJson
+    "settings.json"                       = Need (Join-Path $modDir "settings.json")
+    "icon.png"                            = Need (Join-Path $modDir "icon.png")
+    "nvngx_dlss.dll"                      = $modDlss
+    "nvngx.dll_qvfr_nr.dll"               = Need (Join-Path $modDir "nvngx.dll_qvfr_nr.dll")
+    "openvr_api.dll"                      = $modOc
+    "opencomposite\SOURCE.txt"            = Need (Join-Path $modDir "opencomposite\SOURCE.txt")
+    "licenses\LICENSE.md"                 = Need (Join-Path $root "LICENSE.md")
+    "licenses\THIRD_PARTY.md"             = Need (Join-Path $root "THIRD_PARTY.md")
+    "licenses\sqvfr-sdk-LICENSE.txt"      = Need (Join-Path $root "third_party\sqvfr-sdk-2.0.4\LICENSE")
+    "licenses\minhook-LICENSE.txt"        = Need (Join-Path $root "third_party\minhook\LICENSE.txt")
+    "licenses\openxr-sdk-LICENSE.txt"     = Need (Join-Path $root "third_party\openxr-1.1.65\LICENSE")
+    "licenses\nvidia-rtx-sdks-LICENSE.txt" = Need (Join-Path $DlssSdk "LICENSE.txt")
+    "licenses\nvapi-LICENSE.txt"          = Need (Join-Path $root "third_party\nvapi-r615\License.txt")
+    "licenses\amd-fsr-sdk-LICENSE.md"     = Need (Join-Path $FsrSdk "LICENSE.md")
+}
+foreach ($f in Get-ChildItem $OpenCompositeDir -File) { $modFiles["opencomposite\$($f.Name)"] = $f.FullName }
+foreach ($f in $modFiles.GetEnumerator()) { if (-not (Test-Path $f.Value)) { throw "$($f.Value) not found." } }
+
+$hashes = [ordered]@{}
+foreach ($f in $modFiles.GetEnumerator()) { $hashes[$f.Key] = (Get-FileHash $f.Value -Algorithm SHA256).Hash.ToLower() }
+$hashList = (($hashes.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" }) -join "`r`n") + "`r`n"
+
+$modZipPath = Join-Path (Resolve-Path $OutDir) "ams2-sim-qvfr-$version.zip"
+$pdbZipPath = Join-Path (Resolve-Path $OutDir) "ams2-qvfr-pdb-$version.zip"
+foreach ($p in $modZipPath, $pdbZipPath) { if (Test-Path $p) { Remove-Item $p -Force } }
+$zip = [System.IO.Compression.ZipFile]::Open($modZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    foreach ($f in $modFiles.GetEnumerator()) {
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.Value, $f.Key.Replace('\', '/'),
+            [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    }
+    $entry = $zip.CreateEntry("SHA256.txt")
+    $w = New-Object System.IO.StreamWriter($entry.Open(), (New-Object System.Text.ASCIIEncoding))
+    $w.Write($hashList)
+    $w.Dispose()
+} finally {
+    $zip.Dispose()
+}
+$zip = [System.IO.Compression.ZipFile]::Open($pdbZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $modPdb, "sim-qvfr-ams2-qvfr.pdb",
+        [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+} finally {
+    $zip.Dispose()
+}
+
+# The launcher refuses a zip over 64 MiB; stop well before it, so a growing file never ships a zip it refuses.
+$modZipSize = (Get-Item $modZipPath).Length
+if ($modZipSize -gt 60MB) { throw "$modZipPath is $modZipSize B, over 60 MiB (the launcher takes at most 64 MiB)." }
+# Read back: every entry as SHA256.txt says, and nothing else.
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$check = [System.IO.Compression.ZipFile]::OpenRead($modZipPath)
+try {
+    $seen = 0
+    foreach ($e in $check.Entries) {
+        if ($e.FullName -eq "SHA256.txt") { continue }
+        $name = $e.FullName.Replace('/', '\')
+        $s = $e.Open()
+        try { $got = -join ($sha.ComputeHash($s) | ForEach-Object { $_.ToString("x2") }) } finally { $s.Dispose() }
+        if ($hashes[$name] -ne $got) { throw "$($e.FullName) in $modZipPath doesn't match its SHA256.txt line." }
+        $seen++
+    }
+    if ($seen -ne $hashes.Count) { throw "$modZipPath holds $seen files, SHA256.txt lists $($hashes.Count)." }
+    "Sim-QVFR mod: $modZipPath ($modZipSize B)"
+    "  mod DLL SHA256 $($hashes['sim-qvfr-ams2-qvfr.dll']); symbols: $pdbZipPath ($((Get-Item $pdbZipPath).Length) B)"
+    $check.Entries | ForEach-Object { "  {0,10}  {1}" -f $_.Length, $_.FullName }
+} finally {
+    $check.Dispose()
+    $sha.Dispose()
+}
