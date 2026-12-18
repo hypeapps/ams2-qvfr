@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iterator>
@@ -19,6 +20,8 @@
 #include "clones.h"
 #include "common.h"
 #include "dlaa.h"
+#include "far_plane.h"
+#include "fixation_depth.h"
 #include "focus_cull.h"
 #include "focus_geometry.h"
 #include "framegen_source.h"
@@ -454,6 +457,29 @@ thread_local bool t_inBuilder = false;
 thread_local int t_buildGroup = -1;
 thread_local bool t_inEndEye = false;
 thread_local ID3D11Resource* t_endRes = nullptr;  // referenced: the RTV may be gone once CEndEye returns
+
+// Convergence reads (SetFixationSink): outer L's linear depth, found at its G-buffer bind (three targets, the third R32,
+// as bound after the clones' and MVR's maps), read round the aim at its CEndEye.
+std::atomic<FixationSink> g_fixSink{nullptr};
+std::mutex g_fixM;  // the aim and the far plane
+bool g_fixAimValid = false;
+float g_fixAim[2] = {};
+float g_fixFar = farplane::kTrackFar;
+struct FixStats {
+    uint64_t reads = 0, noDepth = 0, failed = 0;
+};
+std::atomic<uint64_t> g_fixReads{0}, g_fixNoDepth{0}, g_fixFailed{0};  // since the last stats line
+FixStats g_fixTot;
+bool g_fixDepthLogged = false, g_fixReadLogged = false;
+char g_fixWhy[96] = "";
+// Outer L's group with a sink: its G-buffer bind is looked for. The engine runs its render tasks on more than one
+// thread (one at a time on the immediate context), so this is not per thread.
+std::atomic<bool> g_fixWatch{false};
+ID3D11Texture2D* g_fixTex = nullptr;  // referenced, under g_fixM: outer L's linear depth this frame
+UINT g_fixSlice = 0;
+int g_fixBindLogs = 0;                // outer L's binds described in the log (the first watched frames)
+uint32_t g_fixBeginTid = 0;
+uint32_t g_fixMinW = 0, g_fixMinH = 0;  // outer's view: smaller G-buffers (the mirror's camera) are not the eye's
 
 // D3D11: the game's immediate context comes from gpu::Context() (referenced there and checked at every Submit).
 bool g_d3dHooked = false;
@@ -2442,6 +2468,101 @@ void* __fastcall D_BonnetCtor(void* task, void* ctx, void* view, void* d) {
     return r;
 }
 
+// A convergence read of this frame, prepared at outer L's CEndEye under the lock and made after it.
+struct FixationRequest {
+    bool on = false;
+    fixdepth::Request req;
+    double tanX = 0, tanY = 0;
+    bool aimed = false;
+};
+
+void FixationPrepareLocked(FixationRequest& f) {
+    g_fixWatch = false;
+    ID3D11Texture2D* tex = nullptr;
+    {
+        std::lock_guard lock(g_fixM);
+        tex = g_fixTex;
+        g_fixTex = nullptr;
+        f.req.slice = g_fixSlice;
+    }
+    if (!g_fixSink.load(std::memory_order_relaxed) || !g_focus.on) {
+        if (tex) tex->Release();
+        return;
+    }
+    f.on = true;
+    f.req.linear = tex;  // the request owns the reference
+    f.req.viewW = g_focus.outerW;
+    f.req.viewH = g_focus.outerH;
+    const focus::Eye& e = WindowEyeLocked(0);
+    {
+        std::lock_guard lock(g_fixM);
+        f.aimed = g_fixAimValid;
+        f.tanX = g_fixAimValid ? g_fixAim[0] : 0.5 * (e.fl + e.fr);
+        f.tanY = g_fixAimValid ? g_fixAim[1] : 0.5 * (e.fb + e.ft);
+        f.req.farM = g_fixFar;
+    }
+    // Outer L covers the eye's frustum: l .. r left to right, b (upper) .. t (lower) top to bottom.
+    const double u = e.r != e.l ? (f.tanX - e.l) / (e.r - e.l) : 0.5;
+    const double v = e.b != e.t ? (e.b - f.tanY) / (e.b - e.t) : 0.5;
+    f.req.px = (int32_t)std::floor(u * g_focus.outerW);
+    f.req.py = (int32_t)std::floor(v * g_focus.outerH);
+    // The core's 3 x 3 grid reads every other output texel: about the view's width / 150 apart in outer.
+    f.req.halfStep = (int32_t)std::max(1u, g_focus.outerW / 300);
+}
+
+void NoteFixationWhy(const char* why) {
+    if (strcmp(why, g_fixWhy) == 0) return;
+    snprintf(g_fixWhy, sizeof g_fixWhy, "%s", why);
+    Log("Quad: convergence: frame %llu without a depth read (%s)", (unsigned long long)g_frameNo, why);
+}
+
+// Render thread, after outer L's CEndEye and outside the lock (the sink's work goes through this module's hooks).
+void ReadFixation(FixationRequest& f) {
+    Guard("convergence read", [&] {
+        const FixationSink sink = g_fixSink.load(std::memory_order_relaxed);
+        if (!sink) return;
+        if (!f.req.linear) {
+            g_fixNoDepth.fetch_add(1, std::memory_order_relaxed);
+            NoteFixationWhy("no G-buffer bind with a linear depth in outer L's group");
+            return;
+        }
+        if (!g_fixDepthLogged) {
+            g_fixDepthLogged = true;
+            Log("Quad: convergence: outer L's linear depth is %s, slice %u; outer %ux%u, far plane %.0f m",
+                DescribeTex(f.req.linear).c_str(), f.req.slice, f.req.viewW, f.req.viewH, f.req.farM);
+        }
+        const char* why = nullptr;
+        ID3D11Texture2D* depth = fixdepth::Make(gpu::Context(), f.req, &why);
+        if (!depth) {
+            g_fixFailed.fetch_add(1, std::memory_order_relaxed);
+            NoteFixationWhy(why ? why : "not made");
+            return;
+        }
+        g_fixWhy[0] = 0;
+        FixationRead r;
+        r.depth = depth;
+        r.rect[2] = r.rect[3] = fixdepth::kSize;
+        r.px = r.py = fixdepth::kSize / 2;
+        r.step = 2;
+        r.tanX = f.tanX;
+        r.tanY = f.tanY;
+        r.a = 0;
+        r.b = fixdepth::kNearM;
+        r.outerPx = f.req.px;
+        r.outerPy = f.req.py;
+        if (!g_fixReadLogged) {
+            g_fixReadLogged = true;
+            Log("Quad: convergence: first read in frame %llu at outer L texel %d,%d (%s %.4f %.4f), grid step %d",
+                (unsigned long long)g_frameNo, f.req.px, f.req.py, f.aimed ? "aim" : "the left window's centre",
+                f.tanX, f.tanY, 2 * f.req.halfStep);
+        }
+        sink(r);
+        g_fixReads.fetch_add(1, std::memory_order_relaxed);
+    });
+    if (f.req.linear) f.req.linear->Release();
+    f.req.linear = nullptr;
+}
+
 void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
     Safe("CBeginEye", [&] {
         std::lock_guard lock(g_m);
@@ -2469,6 +2590,17 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         const unsigned before = (1u << g) - 1;
         if ((g_ended & before) != before) return;
         if (g < FocusL) MvrWindowLocked(g);
+        if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) {
+            {
+                std::lock_guard fixLock(g_fixM);
+                if (g_fixTex) g_fixTex->Release();
+                g_fixTex = nullptr;
+            }
+            g_fixBeginTid = GetCurrentThreadId();
+            g_fixMinW = g_focus.outerW;
+            g_fixMinH = g_focus.outerH;
+            g_fixWatch = true;
+        }
         if (g < FocusL) {
             clones::BeginGroup(gpu::Context(), clones::Outer);
             sunfx::BeginGroup(g, 0, 0, 1, 1);
@@ -2514,6 +2646,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     t_inEndEye = false;
     ID3D11Resource* res = t_endRes;
     t_endRes = nullptr;
+    FixationRequest fix;
     // Not gated by the fault flag: without the restore focus R would render with the left eye's data.
     Guard("CEndEye", [&] {
         std::lock_guard lock(g_m);
@@ -2530,6 +2663,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         g_ended |= 1u << g;
         gpu::End((gpu::Phase)g);
         run.out = res;
+        if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) FixationPrepareLocked(fix);
         if (!res) return;
         if (g == OuterL && g_watchCtx && !g_eyeSeen.load(std::memory_order_relaxed) && g_focus.on) {
             uint32_t w = 0, h = 0;
@@ -2558,6 +2692,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     });
     hookprof::SetGroup(-1);
     if (res) res->Release();
+    if (fix.on) ReadFixation(fix);
     return r;
 }
 
@@ -2938,6 +3073,64 @@ using OMSetRenderTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT
 OMSetRenderTargetsFn o_omSetRt = nullptr;
 constexpr int kSlotOMSetRenderTargets = 33;  // ID3D11DeviceContext vtable (d3d11.h order)
 
+// Outer L's G-buffer bind (RGBA8, RGBA16 unorm and the linear depth, R32 float) at outer's size or larger: that depth
+// as bound. The rear-view mirror's camera draws a G-buffer of its own (512 x 512) earlier in the group. The first
+// watched frames' binds are described in the log.
+void FixationTargets(UINT n, ID3D11RenderTargetView* const* rtv) {
+    const bool describe = g_fixBindLogs < 64;
+    char line[400];
+    int len = 0;
+    int r32 = -1, rgba16 = -1;
+    UINT slice = 0;
+    for (UINT i = 0; i < n && i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+        if (!rtv[i]) {
+            if (describe && len < (int)sizeof line - 40) len += snprintf(line + len, sizeof line - len, " -");
+            continue;
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC d{};
+        rtv[i]->GetDesc(&d);
+        if (describe && len < (int)sizeof line - 40)
+            len += snprintf(line + len, sizeof line - len, " %d/%d%s", (int)d.Format, (int)d.ViewDimension,
+                            d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY ? "a" : "");
+        if (d.Format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && d.Format <= DXGI_FORMAT_R16G16B16A16_SINT) rgba16 = (int)i;
+        if (r32 < 0 && (d.Format == DXGI_FORMAT_R32_FLOAT || d.Format == DXGI_FORMAT_R32_TYPELESS) &&
+            (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D || d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY)) {
+            r32 = (int)i;
+            slice = d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice : 0;
+        }
+    }
+    bool hit = r32 >= 0 && rgba16 >= 0;
+    ID3D11Texture2D* tex = nullptr;
+    D3D11_TEXTURE2D_DESC td{};
+    if (hit) {
+        ID3D11Resource* res = nullptr;
+        rtv[r32]->GetResource(&res);
+        if (res) {
+            res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex);
+            res->Release();
+        }
+        if (tex) tex->GetDesc(&td);
+        hit = tex && td.Width >= g_fixMinW && td.Height >= g_fixMinH;
+        if (describe && len < (int)sizeof line - 40)
+            len += snprintf(line + len, sizeof line - len, ", the R32 %ux%u", td.Width, td.Height);
+    }
+    if (describe) {
+        ++g_fixBindLogs;
+        Log("Quad: convergence: outer L binds %u targets (format/dimension):%s (thread %lu, the group's %lu)%s", n,
+            len ? line : "", GetCurrentThreadId(), (unsigned long)g_fixBeginTid,
+            hit ? ": the G-buffer, its linear depth taken" : "");
+    }
+    if (!hit) {
+        if (tex) tex->Release();
+        return;
+    }
+    std::lock_guard lock(g_fixM);
+    if (g_fixTex) g_fixTex->Release();
+    g_fixTex = tex;
+    g_fixSlice = slice;
+    g_fixWatch = false;
+}
+
 // Inside CEndEye::Execute the game first binds the eye's Submit texture and copies the view's final image into it
 // (0xdb7ab0), then draws the desktop mirror (3440 x 1440 in the first M4.2 run), so only the first bind counts.
 void STDMETHODCALLTYPE D_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv,
@@ -2971,6 +3164,7 @@ void STDMETHODCALLTYPE D_OMSetRenderTargets(ID3D11DeviceContext* c, UINT n, ID3D
         hookprof::Orig o;
         o_omSetRt(c, n, rtv, dsv);
     }
+    if (g_fixWatch.load(std::memory_order_relaxed) && n && rtv && c == gpu::Context()) FixationTargets(n, rtv);
     clones::OnOMSetRenderTargets(c, n, rtv, dsv, caller);
     sunfx::OnSetTargets(c, n, rtv);
     taaviews::OnSetTargets(c, n, rtv);
@@ -3575,6 +3769,7 @@ namespace {
 
 void ReleaseDeviceObjectsLocked() {
     ReleaseCopies();
+    fixdepth::Release();
     if (g_composer.release) g_composer.release();
     shots::Cancel();
     g_shotFrame = false;
@@ -3887,7 +4082,31 @@ void LogStats(bool totals) {
         taaviews::LogStats(totals);
         windscreen::LogStats();
         imgcheck::LogStats(totals);
+        if (g_fixSink.load(std::memory_order_relaxed)) {
+            const FixStats n{g_fixReads.exchange(0), g_fixNoDepth.exchange(0), g_fixFailed.exchange(0)};
+            g_fixTot.reads += n.reads;
+            g_fixTot.noDepth += n.noDepth;
+            g_fixTot.failed += n.failed;
+            const FixStats& o = totals ? g_fixTot : n;
+            Log("Quad convergence%s: depth reads %llu, frames without outer L's linear depth %llu, reads not made %llu",
+                totals ? " (session total)" : "", (unsigned long long)o.reads, (unsigned long long)o.noDepth,
+                (unsigned long long)o.failed);
+        }
     });
+}
+
+void SetFixationSink(FixationSink sink) { g_fixSink.store(sink, std::memory_order_relaxed); }
+
+void SetFixationAim(bool valid, float tanX, float tanY) {
+    std::lock_guard lock(g_fixM);
+    g_fixAimValid = valid;
+    g_fixAim[0] = tanX;
+    g_fixAim[1] = tanY;
+}
+
+void SetFixationFar(float metres) {
+    std::lock_guard lock(g_fixM);
+    if (metres > 0) g_fixFar = metres;
 }
 
 void LastWindowCpu(double groupMs[4]) {

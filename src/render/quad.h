@@ -127,6 +127,26 @@ struct Views4 {
 // counted as handed over in the stats, with the composition's watchdog. False: none (`why`, a static string): no eye
 // groups ran (a menu), quad views off or stopped.
 bool TakeViews(Views4& v, const char** why = nullptr);
+// Convergence for an entry whose runtime turns the focus boxes by the distance the player looks at: each frame at outer
+// L's CEndEye (render thread, the immediate context, outside this module's lock) the sink gets the scene depth round
+// the aim (fixation_depth.h): `depth` a 5 x 5 R32_TYPELESS texture (valid until the next frame's), the read at texel
+// (px, py) with a 3 x 3 grid of `step` texels inside `rect` (x, y, width, height), (tanX, tanY) the direction read in
+// the left eye (x right, y up), depth = a + b / distance in metres. outerPx, outerPy: the texel in outer L's view (for
+// the log). Without a sink none of this runs.
+struct FixationRead {
+    ID3D11Texture2D* depth = nullptr;
+    int32_t rect[4] = {};
+    int32_t px = 0, py = 0, step = 0;
+    double tanX = 0, tanY = 0, a = 0, b = 0;
+    int32_t outerPx = 0, outerPy = 0;
+};
+using FixationSink = void (*)(const FixationRead& r);
+void SetFixationSink(FixationSink sink);
+// Any thread: where the next reads look, as the left eye's tangents (x right, y up). Not valid: the centre of the left
+// focus window of the frame.
+void SetFixationAim(bool valid, float tanX, float tanY);
+// Far plane of the game's linear depth used by the reads, metres (the track's by default).
+void SetFixationFar(float metres);
 // Quad views stopped for the process after a fault in this module (the game renders outer alone from then on).
 bool Faulted();
 void LogStats(bool totals);

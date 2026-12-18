@@ -83,4 +83,10 @@ AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], 
     return a;
 }
 
+void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]) {
+    const float w = fov[1] - fov[0], h = fov[2] - fov[3];
+    ndc[0] = w != 0 ? (2 * tanX - (fov[0] + fov[1])) / w : 0;
+    ndc[1] = h != 0 ? (2 * tanY - (fov[2] + fov[3])) / h : 0;
+}
+
 }  // namespace sqvfr_mod

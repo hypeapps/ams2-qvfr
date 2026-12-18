@@ -78,6 +78,8 @@
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
 //                                     (CSDilate) against a CPU reference on a D3D11 device (windscreen_smoke.cpp)
+//   --fixation-depth                  without SteamVR and without the proxy DLL: the scene depth for an entry's
+//                                     convergence (fixation_depth.h) on a WARP device (fixation_smoke.cpp)
 //   --samplers                        without SteamVR and without the proxy DLL: the sampler log's CreateSamplerState
 //                                     hook on a WARP device (distinct descriptions, negative bias; samplers_smoke.cpp)
 //                                     and the mip bias test's PSSetSamplers hook (variants per setting and eye group)
@@ -153,6 +155,7 @@ int RunFarPlane();  // far_plane_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 int RunWindscreenDepth();  // windscreen_smoke.cpp
+int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
 int RunNrBridge();   // nr_bridge_smoke.cpp
 int RunSamplers();   // samplers_smoke.cpp
@@ -3010,6 +3013,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
+        else if (!strcmp(argv[i], "--fixation-depth")) return RunFixationDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
         else if (!strcmp(argv[i], "--nr-bridge")) return RunNrBridge();
         else if (!strcmp(argv[i], "--ngx-log")) return RunNgxLog();
