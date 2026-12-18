@@ -192,7 +192,7 @@ overlay opened, the clock, and a GPU and a CPU column with the frame times and a
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
-## Sim-QVFR mod
+## Sim-QVFR mod (0.8.0 beta only)
 
 The same quad views also come as a mod for [Sim-QVFR](https://github.com/Williem3/Sim-QVFR). Sim-QVFR then does the rest:
 it puts the views together, follows your eyes, and gives you its performance overlay, its headset menu and its settings
@@ -203,7 +203,7 @@ Sim-QVFR 2.0.0 or newer.
 
 1. Download `ams2-sim-qvfr-<version>.zip` from [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do
    not extract it into the game folder.
-2. Drop the zip on the Sim-QVFR launcher's window and approve the mod.
+2. Drag and drop the zip on the Sim-QVFR launcher's window and approve the mod.
 3. Sim-QVFR is OpenXR only, so you need to set up the `x64\openvr_api.dll`:
    - **With the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. It replaces the standalone
      release's file, so the standalone release stops working. To play it again, click **Repair** on the **Files** in the settings app `x64\qvfr\qvfr_config.exe`.
