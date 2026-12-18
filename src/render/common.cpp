@@ -23,6 +23,7 @@ fs::path g_logFile;
 Config g_cfg;
 fs::path g_base;
 fs::path g_runtimeDir;  // empty: x64\qvfr
+fs::path g_fsrSpareDir;  // empty: none
 
 const auto g_t0 = std::chrono::steady_clock::now();
 
@@ -174,6 +175,10 @@ void SetRuntimeDir(const fs::path& dir) { g_runtimeDir = dir; }
 fs::path RuntimeDir() { return g_runtimeDir.empty() ? ModuleDir() / L"qvfr" : g_runtimeDir; }
 
 std::string RuntimeDirName() { return g_runtimeDir.empty() ? "x64\\qvfr" : Narrow(g_runtimeDir.wstring()); }
+
+void SetFsrSpareDir(const fs::path& dir) { g_fsrSpareDir = dir; }
+
+fs::path FsrSpareDir() { return g_fsrSpareDir; }
 
 fs::path LogDir() { return BaseDir() / L"logs"; }
 

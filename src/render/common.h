@@ -489,6 +489,9 @@ bool BaseDirIsFallback();             // BaseDir is the %TEMP% fallback
 void SetRuntimeDir(const fs::path& dir);
 fs::path RuntimeDir();
 std::string RuntimeDirName();         // RuntimeDir for messages: x64\qvfr, or the entry's folder in full
+// A second folder for AMD's FSR DLLs, taken when RuntimeDir lacks them (an entry's host's own copies); empty: none.
+void SetFsrSpareDir(const fs::path& dir);
+fs::path FsrSpareDir();
 fs::path LogDir();
 fs::path LogFile();                   // this session's log
 fs::path IniFile();                   // qvfr.ini

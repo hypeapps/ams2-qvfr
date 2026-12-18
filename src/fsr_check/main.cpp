@@ -44,6 +44,12 @@ std::string Narrow(const std::wstring& w) {
 
 std::string RuntimeDirName() { return "x64\\qvfr"; }
 
+std::filesystem::path FsrSpareDir() { return {}; }
+
+namespace sysinfo {
+std::string HashFile(const std::filesystem::path&, const wchar_t*) { return {}; }  // only for a spare folder
+}  // namespace sysinfo
+
 }  // namespace qvfr
 
 namespace {
