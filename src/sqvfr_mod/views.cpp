@@ -83,6 +83,34 @@ AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], 
     return a;
 }
 
+CheckWindow ImageCheckWindow(const float outerUv[4], const float focusUv[4], const float window[4]) {
+    CheckWindow w;
+    for (int k = 0; k < 2; ++k) {
+        w.focusOffset[k] = focusUv[k];
+        w.focusScale[k] = focusUv[2 + k];
+        w.outerOffset[k] = outerUv[k] + window[k] * outerUv[2 + k];
+        w.outerScale[k] = window[2 + k] * outerUv[2 + k];
+    }
+    return w;
+}
+
+double EyesTurn(const float q0[4], const float q1[4]) {
+    double n0 = 0, n1 = 0;
+    for (int k = 0; k < 4; ++k) {
+        n0 += double{q0[k]} * q0[k];
+        n1 += double{q1[k]} * q1[k];
+    }
+    if (std::fabs(n0 - 1) > 0.1 || std::fabs(n1 - 1) > 0.1) return -1;
+    // conj(q0) * q1: w = w0 w1 + v0.v1, v = w0 v1 - w1 v0 - v0 x v1.
+    const double x0 = q0[0], y0 = q0[1], z0 = q0[2], w0 = q0[3];
+    const double x1 = q1[0], y1 = q1[1], z1 = q1[2], w1 = q1[3];
+    const double w = w0 * w1 + x0 * x1 + y0 * y1 + z0 * z1;
+    const double x = w0 * x1 - w1 * x0 - (y0 * z1 - z0 * y1);
+    const double y = w0 * y1 - w1 * y0 - (z0 * x1 - x0 * z1);
+    const double z = w0 * z1 - w1 * z0 - (x0 * y1 - y0 * x1);
+    return 2 * std::atan2(std::sqrt(x * x + y * y + z * z), std::fabs(w));
+}
+
 void TangentToNdc(const float fov[4], float tanX, float tanY, float ndc[2]) {
     const float w = fov[1] - fov[0], h = fov[2] - fov[3];
     ndc[0] = w != 0 ? (2 * tanX - (fov[0] + fov[1])) / w : 0;

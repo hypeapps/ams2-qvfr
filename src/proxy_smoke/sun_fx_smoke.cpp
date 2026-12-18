@@ -3,7 +3,8 @@
 // "lens flare" (a rectangle, alpha 0.5, blend SrcAlpha + One) and "rays" (a constant) with registered pixel shaders,
 // then an anchor pass reads the HDR target into the group's output. Focus L draws the effects (skipped, the module's
 // pass adds outer's accumulation instead), focus R draws none (the pass runs at the anchor). Checks the outputs pixel by
-// pixel, the module's counters and the debug layer; then a frame with the module off (the focus draws its own effects).
+// pixel, the module's counters and the debug layer; then a frame with the module off (the focus draws its own effects),
+// and two frames with outer in the corner of a target twice its size (as outer smaller than the game's size draws).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -327,6 +328,55 @@ int RunSunFx() {
     const qvfr::sunfx::TestState st2 = qvfr::sunfx::TestGet();
     const bool offCountsOk = st2.replays == st.replays && st2.skipped == st.skipped;
 
+    // Frames 3 and 4, module on, outer smaller than the game's size: outer draws its flare into the corner of a
+    // game-sized target twice its size (its viewport) and its rays into a target of its own size; the focus reads the
+    // corner of the accumulation, which keeps both draws (no accumulation made again between the two targets).
+    D3D11_TEXTURE2D_DESC bigDesc = d;
+    bigDesc.Width = 2 * kW;
+    bigDesc.Height = 2 * kH;
+    bigDesc.SampleDesc = {4, 0};
+    bigDesc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* big = nullptr;
+    ID3D11RenderTargetView* bigRtv = nullptr;
+    const bool bigMade = SUCCEEDED(dev->CreateTexture2D(&bigDesc, nullptr, &big)) &&
+                         SUCCEEDED(dev->CreateRenderTargetView(big, nullptr, &bigRtv));
+    auto cornerOuter = [&](int g) {
+        qvfr::sunfx::BeginGroup(g, 0, 0, 1, 1);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+        ctx->VSSetShader(vs, nullptr, 0);
+        ctx->PSSetConstantBuffers(0, 1, &cbuf);
+        ctx->RSSetViewports(1, &vp);  // outer's view: the corner of the large target
+        const float base[4] = {kBase, kBase, kBase, 1};
+        bind(bigRtv);
+        ctx->ClearRenderTargetView(bigRtv, base);
+        ctx->OMSetBlendState(additive, nullptr, 0xFFFFFFFF);
+        ctx->PSSetShader(flare, nullptr, 0);
+        ctx->DrawIndexed(3, 0, 0);
+        bind(hdrRtv);
+        ctx->ClearRenderTargetView(hdrRtv, base);
+        ctx->PSSetShader(rays, nullptr, 0);
+        ctx->DrawIndexed(3, 0, 0);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        qvfr::sunfx::EndGroup();
+    };
+    float errCorner[2] = {1e9f, 1e9f};
+    bool cornerOk = bigMade;
+    for (int frame = 0; frame < 2 && bigMade; ++frame) {
+        qvfr::sunfx::OnFrameStart(ctx, true);
+        cornerOuter(0);
+        cornerOuter(1);
+        group(2, true, true);
+        group(3, true, true);
+        cornerOk = check(out[2], focusExpect, errCorner[frame]) && check(out[3], focusExpect, errCorner[frame]) &&
+                   cornerOk;
+    }
+    const qvfr::sunfx::TestState st3 = qvfr::sunfx::TestGet();
+    cornerOk = cornerOk && st3.composites == st2.composites + 4 && st3.missed == 0 && st3.faults == 0;
+    if (bigRtv) bigRtv->Release();
+    if (big) big->Release();
+
     // DLAA in quad mode: a replaced DrawIndexed does not reach D3D11; a draw of DLSS itself passes untouched.
     static int s_replaceCalls = 0;
     static bool s_inside = false;
@@ -534,8 +584,10 @@ int RunSunFx() {
     }
     ctx->Release();
     dev->Release();
-    const bool ok = outerOk && focusDrawOk && focusAnchorOk && countsOk && offOk && offCountsOk && replaceOk &&
-                    bonnetOk && skyOk && !warnings;
+    const bool ok = outerOk && focusDrawOk && focusAnchorOk && countsOk && offOk && offCountsOk && cornerOk &&
+                    replaceOk && bonnetOk && skyOk && !warnings;
+    printf("Sun effects with outer in the corner of a larger target %s: focus max error %.4f, then %.4f\n",
+           cornerOk ? "OK" : "FAILED", errCorner[0], errCorner[1]);
     printf("Bonnet reflection check %s: %s\n", bonnetOk ? "OK" : "FAILED", bonnetText);
     printf("Sun effects check %s: outer max error %.4f, focus with effect draws %.4f, focus at the anchor %.4f, module "
            "off %.4f; outer draws repeated %llu, focus draws skipped %llu, passes at an effect draw %llu, at the anchor "

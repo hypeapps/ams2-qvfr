@@ -2,7 +2,8 @@
 // (through OpenComposite) and calls sqvfr_mod_entry. Quad views: the render library patches the engine and renders the
 // focus views at the core's sizes, each eye's where the core places its box (qvfr_set_gaze: converged, offset by the
 // player, on the gaze with eye tracking); at each xrEndFrame the mod hands the core an atlas of the four views with the
-// frame's tangents, and the core composes them.
+// frame's tangents, and the core composes them. The render library's image check compares each focus view with its
+// window in the periphery from that atlas (log only).
 //
 // Convergence: the core turns the boxes by the distance qvfr_fixation_m gives, which its fixation reader takes from the
 // scene depth along qvfr_set_fixation_aim's direction; the render library hands that depth over at outer L's end.
@@ -27,6 +28,7 @@
 #include "common.h"
 #include "gpu.h"
 #include "hooks.h"
+#include "image_check.h"
 #include "mod.hpp"
 #include "quad.h"
 #include "render.h"
@@ -211,6 +213,7 @@ public:
         if (deviceGiven_) qvfr::hooks::SessionEnded();
         qvfr::render::OnDevice(nullptr);
         atlas_.Release();
+        qvfr::imgcheck::Release();
         ReleaseDevice();
         inFrame_ = endMark_ = false;
         {
@@ -255,7 +258,10 @@ public:
         }
         endMark_ = false;
         inFrame_ = true;
-        qvfr::render::BeginFrame(false, qvfr::quad::FrameInputs{});
+        if (views && count >= 2) NoteEyes(views[0].orientation, views[1].orientation);
+        qvfr::quad::FrameInputs in;
+        in.eyesParallel = qvfr::Cfg().bonnetOneImage && eyesParallel_ == 1;
+        qvfr::render::BeginFrame(false, in);
         qvfr::gpu::FrameStart(++frameNo_);
         if (views && count >= 2)
             for (int e = 0; e < 2; ++e)
@@ -360,16 +366,20 @@ public:
         qvfr::quad::LogStats(false);
         double ms[qvfr::gpu::kPhases] = {};
         for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
-        char line[512];
+        char line[640];
         const uint64_t requests = fixRequests_.exchange(0), refused = fixRefused_.exchange(0);
+        const qvfr::imgcheck::Counts check = qvfr::imgcheck::GetCounts();
         std::snprintf(line, sizeof line, "ams2-qvfr: last %.0f s: %llu atlases (%llu of them outer alone), %llu frames "
                       "without one, %llu frame records dropped untaken; box centres in %llu frames (%llu from eye "
-                      "tracking); depth reads %llu (%llu refused), distance %.2f m; GPU per frame outer L %.2f, outer R "
-                      "%.2f, focus L %.2f, focus R %.2f ms",
+                      "tracking); depth reads %llu (%llu refused), distance %.2f m; image check: %llu compared, %llu "
+                      "mismatches, %llu warnings; GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
                       (now - statsT0_) / 1000, (unsigned long long)atlas_.TakeFrames(), (unsigned long long)outerOnly_,
                       (unsigned long long)noViews_, (unsigned long long)dropped_, (unsigned long long)gazeFrames_,
                       (unsigned long long)gazeSamples_, (unsigned long long)requests, (unsigned long long)refused,
-                      qvfr_fixation_m(), ms[0], ms[1], ms[2], ms[3]);
+                      qvfr_fixation_m(), (unsigned long long)(check.compared - checkSeen_.compared),
+                      (unsigned long long)(check.bad - checkSeen_.bad),
+                      (unsigned long long)(check.warnings - checkSeen_.warnings), ms[0], ms[1], ms[2], ms[3]);
+        checkSeen_ = check;
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
         statsT0_ = now;
@@ -430,6 +440,18 @@ private:
             qvfr::Log("Sim-QVFR: first depth read to the core %s (outer L texel %d,%d, tangents %.4f %.4f)",
                       ok ? "queued" : "REFUSED", r.outerPx, r.outerPy, r.tanX, r.tanY);
         }
+    }
+
+    // Whether the eyes look the same way (the bonnet reflection's one image for both needs it), each frame: the first
+    // views may come before tracking.
+    void NoteEyes(const float (&q0)[4], const float (&q1)[4]) {
+        const double turn = sqvfr_mod::EyesTurn(q0, q1);
+        if (turn < 0) return;
+        const int parallel = turn < sqvfr_mod::kEyesParallelRad;
+        if (parallel == eyesParallel_) return;
+        eyesParallel_ = parallel;
+        qvfr::Log("Eyes: the views are %s (angle between the eyes' orientations %.4f rad)",
+                  parallel ? "parallel" : "turned against each other", turn);
     }
 
     // This frame's focus windows at the latest box centres (the library keeps them for the frame's focus groups).
@@ -527,6 +549,7 @@ private:
     float gaze_[2][2] = {};                               // the latest box centres (tangents)
     uint64_t gazeFrame_ = 0;                              // the frame the last qvfr_set_gaze placed
     uint64_t gazeFrames_ = 0, gazeSamples_ = 0;
+    int eyesParallel_ = -1;  // -1 until the views had two rotations
     std::recursive_mutex fixM_;  // the reader: started and stopped on the session's thread, asked from any (also inside it)
     sqvfr::Fixation fixation_;
     bool fixOn_ = false, fixLogged_ = false;
@@ -539,6 +562,7 @@ private:
     char lastWhy_[160] = "";
     uint64_t outerOnly_ = 0, noViews_ = 0;
     double statsT0_ = 0;
+    qvfr::imgcheck::Counts checkSeen_;  // the image check's counts at the last stats line
     double gpuMs_[qvfr::gpu::kPhases] = {};
     uint32_t gpuN_[qvfr::gpu::kPhases] = {};
     std::string order_;

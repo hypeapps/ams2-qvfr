@@ -7,12 +7,13 @@
 //                  and qvfr_start refuses as a game setting, naming the proxy
 //   opencomposite  OpenComposite's openvr_api.dll loaded first: the same as alone (skipped without vulkan-1.dll)
 // Before the cases, the mod's sizes and atlas layout (views.cpp, compiled in): the offer scale, the session sizes from
-// the size offered, and the atlas places.
+// the size offered, the atlas places, the image check window in the atlas, box centres, the eyes' turn, frame records.
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -304,6 +305,65 @@ int RunMaths() {
     const float sym[4] = {-1, 1, 1, -1};
     TangentToNdc(sym, 0.126f, 0, ndc);
     Check(Near(ndc[0], 0.126f, 1e-6) && Near(ndc[1], 0), "box centre: a symmetric FOV keeps the tangent");
+
+    // Image check: the focus view whole, outer over the same window, both in atlas uv.
+    a = LayoutAtlas(outer, focus, false, window);
+    CheckWindow c = ImageCheckWindow(a.uv[1], a.uv[3], window[1]);
+    Check(Near(c.focusOffset[0], a.uv[3][0]) && Near(c.focusOffset[1], a.uv[3][1]) &&
+              Near(c.focusScale[0], a.uv[3][2]) && Near(c.focusScale[1], a.uv[3][3]),
+          "image check: the right focus view whole");
+    Check(Near(c.outerOffset[0], (3018 + 0.25 * 3018) / 6036.0) && Near(c.outerOffset[1], 0.3 * 2528 / 4298.0, 1e-6) &&
+              Near(c.outerScale[0], 0.5 * 3018 / 6036.0) && Near(c.outerScale[1], 0.4 * 2528 / 4298.0, 1e-6),
+          "image check: the right eye's window in its outer view");
+    // A window at the outer view's corner, outer smaller than focus (outer in clones).
+    const float corner[4] = {0.0f, 0.6f, 0.4f, 0.4f};
+    a = LayoutAtlas(small, big, false, window);
+    c = ImageCheckWindow(a.uv[0], a.uv[2], corner);
+    Check(Near(c.outerOffset[0], 0) && Near(c.outerOffset[1], 0.6 * 1264 / 4095.0, 1e-6) &&
+              Near(c.outerScale[0], 0.4 * 1509 / 6760.0, 1e-6) && Near(c.outerScale[1], 0.4 * 1264 / 4095.0, 1e-6) &&
+              Near(c.focusOffset[1], 1264 / 4095.0, 1e-6) && Near(c.focusScale[0], 3380 / 6760.0, 1e-6),
+          "image check: a corner window, outer smaller than focus");
+    // The far corner of the window lands on the outer view's corner.
+    Check(Near(c.outerOffset[1] + c.outerScale[1], a.uv[0][1] + a.uv[0][3], 1e-6),
+          "image check: the window's lower edge on outer's lower edge");
+
+    // The angle between the eyes' orientations (x, y, z, w).
+    const double deg = 3.14159265358979 / 180;
+    auto turnY = [](double rad, float q[4]) {
+        q[0] = 0;
+        q[1] = static_cast<float>(std::sin(rad / 2));
+        q[2] = 0;
+        q[3] = static_cast<float>(std::cos(rad / 2));
+    };
+    float l[4], rq[4];
+    turnY(0, l);
+    turnY(0, rq);
+    Check(Near(EyesTurn(l, rq), 0) && EyesTurn(l, rq) < kEyesParallelRad, "eyes: the same orientation: parallel");
+    turnY(0.3 * deg, rq);
+    Check(Near(EyesTurn(l, rq), 0.3 * deg, 1e-5) && EyesTurn(l, rq) < kEyesParallelRad, "eyes: 0.3 degrees: parallel");
+    turnY(5 * deg, rq);
+    Check(Near(EyesTurn(l, rq), 5 * deg, 1e-5) && EyesTurn(l, rq) > kEyesParallelRad, "eyes: canted 5 degrees: turned");
+    // The head turned and pitched: the same for both eyes, so they stay parallel; canted 5 degrees they stay turned.
+    const float head[4] = {0.2f, 0.35f, -0.1f, 0.9095f};  // about unit
+    auto mul = [](const float a4[4], const float b4[4], float out[4]) {
+        out[0] = a4[3] * b4[0] + b4[3] * a4[0] + a4[1] * b4[2] - a4[2] * b4[1];
+        out[1] = a4[3] * b4[1] + b4[3] * a4[1] + a4[2] * b4[0] - a4[0] * b4[2];
+        out[2] = a4[3] * b4[2] + b4[3] * a4[2] + a4[0] * b4[1] - a4[1] * b4[0];
+        out[3] = a4[3] * b4[3] - a4[0] * b4[0] - a4[1] * b4[1] - a4[2] * b4[2];
+    };
+    float hl[4], hr[4];
+    turnY(0, l);
+    turnY(0, rq);
+    mul(head, l, hl);
+    mul(head, rq, hr);
+    Check(Near(EyesTurn(hl, hr), 0, 1e-5), "eyes: the head turned, eyes parallel: 0");
+    turnY(-2.5 * deg, l);
+    turnY(2.5 * deg, rq);
+    mul(head, l, hl);
+    mul(head, rq, hr);
+    Check(Near(EyesTurn(hl, hr), 5 * deg, 1e-4), "eyes: the head turned, eyes canted 5 degrees: 5 degrees");
+    const float zero[4] = {0, 0, 0, 0};
+    Check(EyesTurn(zero, rq) < 0 && EyesTurn(rq, zero) < 0, "eyes: an untracked view's zeros: no answer");
 
     // Frame records: one a frame, taken in order; an untaken older one is dropped.
     RecordQueue<int> q;

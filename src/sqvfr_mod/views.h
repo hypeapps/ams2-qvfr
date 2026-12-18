@@ -37,6 +37,21 @@ struct AtlasLayout {
 // `window[e]` (x, y, w, h as shares of the outer view) inside its eye's outer view; `focus` unused.
 AtlasLayout LayoutAtlas(const uint32_t outer[2][2], const uint32_t focus[2][2], bool outerOnly, const float window[2][4]);
 
+// The render library's image check over the atlas: texture uv = offset + w * scale for w = 0..1 over the focus window,
+// in the focus view (all of it: the core shows the whole view) and in its eye's outer view. outerUv, focusUv: the views'
+// places in the atlas (u0, v0, du, dv); window: the focus window as x, y, w, h shares of the outer view.
+struct CheckWindow {
+    float focusOffset[2] = {}, focusScale[2] = {};
+    float outerOffset[2] = {}, outerScale[2] = {};
+};
+CheckWindow ImageCheckWindow(const float outerUv[4], const float focusUv[4], const float window[4]);
+
+// The angle in radians between the eyes' orientations (quaternions x, y, z, w, as OpenXR gives the views), the head's
+// turn being the same in both. Negative when one is not a rotation (an untracked view's zeros).
+double EyesTurn(const float q0[4], const float q1[4]);
+// Below this the eyes look the same way (about half a degree, as the standalone proxy's check of eye-to-head rotations).
+constexpr double kEyesParallelRad = 0.01;
+
 // A point given as tangents off the eye's axis (x right, y up) as NDC of the eye's full projection, whose edges are
 // fov's tangents: left, right, up, down (left and down negative). The core's box centres come as tangents, the render
 // library places the focus window from NDC.

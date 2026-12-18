@@ -2,6 +2,7 @@
 
 #include <intrin.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -174,7 +175,10 @@ int BonnetSlot(const void* code, SIZE_T len) {
 
 // ---------------------------------------------------------------- render thread state
 
-// Accumulation of the effects of one outer eye: what its effect draws added, at outer's HDR size.
+// Accumulation of the effects of one outer eye: what its effect draws added, at the largest of the HDR targets they
+// drew into. Outer draws with its own viewport: smaller than the game's size, it renders in the corner of game-sized
+// targets (MVR's arrays), and its effects may go to targets of both sizes in one frame. The view rect is the first
+// effect draw's viewport in the frame; the focus pass reads that rect.
 struct Accum {
     ID3D11Texture2D* tex = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
@@ -182,6 +186,8 @@ struct Accum {
     UINT w = 0, h = 0;
     ID3D11RenderTargetView* checkedFor = nullptr;  // the HDR view whose size was checked in this group (only compared)
     bool failed = false;
+    float view[4] = {};  // x, y, width, height in pixels
+    bool cornerLogged = false;
 };
 
 struct Pipeline {
@@ -353,7 +359,8 @@ bool EnsurePipeline(ID3D11Device* dev) {
     return true;
 }
 
-// The accumulation of outer eye `e` in the size of the bound HDR target `rtv`.
+// The accumulation of outer eye `e`, at least the size of the bound HDR target `rtv` (it only grows: a smaller target
+// draws into its corner).
 bool EnsureAccum(int e, ID3D11RenderTargetView* rtv) {
     Accum& a = g_acc[e];
     if (a.tex && a.checkedFor == rtv) return true;
@@ -366,19 +373,22 @@ bool EnsureAccum(int e, ID3D11RenderTargetView* rtv) {
     D3D11_TEXTURE2D_DESC hd{};
     t->GetDesc(&hd);
     t->Release();
-    if (a.tex && (a.w != hd.Width || a.h != hd.Height)) {
+    const UINT w = a.tex ? (std::max)(a.w, hd.Width) : hd.Width;
+    const UINT h = a.tex ? (std::max)(a.h, hd.Height) : hd.Height;
+    if (a.tex && (a.w != w || a.h != h)) {
         SafeRelease(a.srv);
         SafeRelease(a.rtv);
         SafeRelease(a.tex);
         a.failed = false;
+        g_valid[e] = false;  // made again mid-frame: cleared at the next replay
     }
     if (!a.tex) {
-        if (a.failed && a.w == hd.Width && a.h == hd.Height) return false;
-        a.w = hd.Width;
-        a.h = hd.Height;
+        if (a.failed && a.w == w && a.h == h) return false;
+        a.w = w;
+        a.h = h;
         D3D11_TEXTURE2D_DESC d{};
-        d.Width = hd.Width;
-        d.Height = hd.Height;
+        d.Width = w;
+        d.Height = h;
         d.MipLevels = 1;
         d.ArraySize = 1;
         d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -412,6 +422,41 @@ void* OriginalOf(ID3D11View* v) {
     return o;
 }
 
+// The view rect of outer eye `e` in its accumulation: the bound viewport 0, else all of the target `rtv`.
+void NoteView(ID3D11DeviceContext* c, int e, ID3D11RenderTargetView* rtv) {
+    Accum& a = g_acc[e];
+    D3D11_VIEWPORT vp{};
+    UINT nvp = 1;
+    c->RSGetViewports(&nvp, &vp);
+    D3D11_TEXTURE2D_DESC d{};
+    ID3D11Resource* res = nullptr;
+    rtv->GetResource(&res);
+    ID3D11Texture2D* t = nullptr;
+    if (res) res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t);
+    SafeRelease(res);
+    if (t) {
+        t->GetDesc(&d);
+        t->Release();
+    }
+    if (nvp && vp.Width > 0 && vp.Height > 0) {
+        a.view[0] = vp.TopLeftX;
+        a.view[1] = vp.TopLeftY;
+        a.view[2] = vp.Width;
+        a.view[3] = vp.Height;
+    } else {
+        a.view[0] = a.view[1] = 0;
+        a.view[2] = (float)d.Width;
+        a.view[3] = (float)d.Height;
+    }
+    const bool corner = a.view[0] != 0 || a.view[1] != 0 || a.view[2] != (float)d.Width || a.view[3] != (float)d.Height;
+    if (corner && !a.cornerLogged) {
+        a.cornerLogged = true;
+        Log("Sun effects: %s outer draws its effects into %.0f x %.0f at (%.0f, %.0f) of a %u x %u target; the focus "
+            "views read that rect of the %u x %u accumulation",
+            e ? "right" : "left", a.view[2], a.view[3], a.view[0], a.view[1], d.Width, d.Height, a.w, a.h);
+    }
+}
+
 // Outer: the game's effect draw, then the same draw into the eye's accumulation.
 template <class D>
 void ReplayOuter(ID3D11DeviceContext* c, int e, D&& draw) {
@@ -427,6 +472,7 @@ void ReplayOuter(ID3D11DeviceContext* c, int e, D&& draw) {
             c->ClearRenderTargetView(a.rtv, zero);
             g_valid[e] = true;
             g_hdrOrig[e] = OriginalOf(rtv[0]);
+            NoteView(c, e, rtv[0]);
         }
         c->OMSetRenderTargets(1, &a.rtv, nullptr);
         draw();
@@ -468,9 +514,12 @@ bool Pass(ID3D11DeviceContext* c, int e) {
     c->RSGetViewports(&nvp, &vp);
     if (!nvp || vp.Width <= 0 || vp.Height <= 0) return false;
     D3D11_MAPPED_SUBRESOURCE m{};
+    if (!a.w || !a.h || a.view[2] <= 0 || a.view[3] <= 0) return false;
     if (FAILED(c->Map(g_p.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
-    const float k[8] = {g_origin[0], g_origin[1], g_scale[0], g_scale[1], vp.TopLeftX, vp.TopLeftY, 1 / vp.Width,
-                        1 / vp.Height};
+    // The focus window in outer's view (outer UV) to the accumulation's UV through outer's view rect.
+    const float sx = a.view[2] / a.w, sy = a.view[3] / a.h;
+    const float k[8] = {a.view[0] / a.w + g_origin[0] * sx, a.view[1] / a.h + g_origin[1] * sy, g_scale[0] * sx,
+                        g_scale[1] * sy, vp.TopLeftX, vp.TopLeftY, 1 / vp.Width, 1 / vp.Height};
     memcpy(m.pData, k, sizeof(k));
     c->Unmap(g_p.cb, 0);
     PassState s;
