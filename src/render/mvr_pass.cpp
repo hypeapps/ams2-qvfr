@@ -5120,6 +5120,7 @@ bool Install() {
 }
 
 static bool g_instHooks = false;  // S2.2: DrawIndexedInstanced and DrawInstanced hooked here (sr_cb's go through them)
+static std::atomic<bool> g_instanced{false};  // the device draws the second view by instancing
 
 void InstallD3DHooks(ID3D11DeviceContext* imm) {
     if (!g_installed || g_d3dHooked || !imm) return;
@@ -5155,6 +5156,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
         ComPtr<ID3D11Device> dev;
         imm->GetDevice(&dev);
         const mvrvs::Api api = mvrvs::DeviceApi(dev.Get());
+        g_instanced = api == mvrvs::Api::Instanced;
         if (api == mvrvs::Api::None) {
             g_on = false;
             Log("MVR G-buffer: off (the graphics card cannot draw a second view)");
@@ -5184,6 +5186,8 @@ bool On() { return g_on.load(std::memory_order_relaxed); }
 bool SlotOff() { return g_slotOff; }
 
 bool InstancedDrawHooks() { return g_instHooks; }
+
+bool Instanced() { return g_instanced.load(std::memory_order_relaxed); }
 
 void OnFrameStart(bool enabled) {
     if (!g_installed) return;

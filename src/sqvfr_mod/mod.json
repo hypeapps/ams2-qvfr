@@ -9,6 +9,16 @@
   "patchesGameCode": true,
   "minSimQvfr": "2.0.0",
   "keepFiles": ["nvngx_dlssnr.dll"],
+  "importIni": {
+    "path": "x64\\qvfr\\qvfr.ini",
+    "map": {
+      "mvr.mode": "mvr",
+      "dlaa.upscaler": "upscaler",
+      "dlaa.focus_preset": "focus_preset",
+      "dlaa.outer_preset": "periphery_preset",
+      "dlaa.fsr_version": "fsr_version"
+    }
+  },
   "games": [
     {
       "id": "ams2",

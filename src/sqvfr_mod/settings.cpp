@@ -1,6 +1,7 @@
 #include "settings.h"
 
 #include <cstdio>
+#include <iterator>
 
 namespace sqvfr_mod {
 
@@ -88,6 +89,34 @@ std::string UpscalingChanges(const Upscaling& was, const Upscaling& now) {
         add(std::string("periphery preset ") + Name(kPeripheryPresets, now.peripheryPreset));
     if (now.fsrVersion != was.fsrVersion) add(std::string("FSR version ") + Name(kFsrVersions, now.fsrVersion) + kNextStart);
     if (now.dlss5 != was.dlss5) add(std::string("DLSS5 ") + (now.dlss5 ? "on" : "off"));
+    return s;
+}
+
+Rendering ReadRendering(const std::function<bool(const char*, std::string&)>& get) {
+    const Rendering d;
+    Rendering r;
+    r.mvr = Toggle(get, "mvr", d.mvr);
+    r.mvrInstancing = Toggle(get, "mvr_instancing", d.mvrInstancing);
+    r.focusCull = Toggle(get, "focus_cull", d.focusCull);
+    r.sunEffects = Toggle(get, "sun_effects", d.sunEffects);
+    r.bonnetFromOuter = Toggle(get, "bonnet_from_outer", d.bonnetFromOuter);
+    r.bonnetOneImage = Toggle(get, "bonnet_one_image", d.bonnetOneImage);
+    r.liveTrackFix = Toggle(get, "live_track_fix", d.liveTrackFix);
+    r.taaViews = Toggle(get, "taa_views", d.taaViews);
+    r.taaMotionFix = Toggle(get, "taa_motion_fix", d.taaMotionFix);
+    return r;
+}
+
+std::string RenderingChanged(const Rendering& r) {
+    const Rendering d;
+    const bool now[] = {r.mvr,          r.mvrInstancing, r.focusCull, r.sunEffects,  r.bonnetFromOuter,
+                        r.bonnetOneImage, r.liveTrackFix, r.taaViews,  r.taaMotionFix};
+    const bool def[] = {d.mvr,          d.mvrInstancing, d.focusCull, d.sunEffects,  d.bonnetFromOuter,
+                        d.bonnetOneImage, d.liveTrackFix, d.taaViews,  d.taaMotionFix};
+    static_assert(std::size(now) == std::size(kRenderingKeys));
+    std::string s;
+    for (size_t i = 0; i < std::size(now); ++i)
+        if (now[i] != def[i]) s += (s.empty() ? "" : ", ") + std::string(kRenderingKeys[i]) + (now[i] ? "=1" : "=0");
     return s;
 }
 

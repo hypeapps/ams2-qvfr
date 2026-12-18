@@ -172,6 +172,10 @@ struct Info {
     uint32_t gridW = 0, gridH = 0, windowW = 0, windowH = 0;
 };
 Info GetInfo();
+// How the focus views are drawn now (any thread, no lock): MVR off in the settings, NVIDIA's Multi-View Rendering,
+// instancing, or MVR set but not drawing them (no support on the graphics card, stopped by a fault, switched off live).
+enum class MultiView { Off, Nvidia, Instancing, Stopped };
+MultiView MultiViewNow();
 std::string Describe();   // one line for summary.txt
 const char* RunSuffix();  // "_quad" while the focus groups run, else ""
 void Shutdown();          // VR_Shutdown: hooks off, builder patch removed

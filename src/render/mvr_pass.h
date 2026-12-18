@@ -70,6 +70,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm);
 // probe, so sr_cb does not hook them again (a second hook on a function fails).
 bool InstancedDrawHooks();
 bool On();  // installed and not stopped (cheap)
+bool Instanced();  // the second view by doubled instances, not NVIDIA's Multi-View Rendering (any thread)
 // Render thread: a game shader on the slots MVR binds drew in an MVR pass (refused by the patch: it declares VS or PS
 // constant buffer 3 or a PS texture slot of the extra view); MVR stays off for the session, with one WARNING.
 bool SlotOff();

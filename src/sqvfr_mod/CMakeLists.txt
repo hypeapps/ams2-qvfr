@@ -11,10 +11,10 @@ string(JSON qvfr_mod_manifest SET "${qvfr_mod_manifest}" version "\"${QVFR_VERSI
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mod.json.new "${qvfr_mod_manifest}\n")
 configure_file(${CMAKE_CURRENT_BINARY_DIR}/mod.json.new ${CMAKE_CURRENT_BINARY_DIR}/mod.json COPYONLY)
 
-# settings.json: the Upscaling card, on Sim-QVFR's own Picture tab (its section's "tab"; without a layout.json the game
-# keeps the core's Picture and Headset tabs, and the launcher adds the mod's sections to them).
+# settings.json: the Rendering and Upscaling cards, on Sim-QVFR's own Picture tab (their sections' "tab"; without a
+# layout.json the game keeps the core's Picture and Headset tabs, and the launcher adds the mod's sections to them).
 sqvfr_add_mod(ams2_qvfr
-  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp
+  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp status.cpp
   MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/mod.json
   SETTINGS settings.json)
 target_compile_definitions(sqvfr_mod_ams2_qvfr PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
@@ -51,7 +51,7 @@ set_target_properties(qvfr_sqvfr_mod_test_old_proxy PROPERTIES OUTPUT_NAME openv
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
 # qvfr_start with a stand-in host, alone, beside the standalone proxy (rendering, passing through, older) and beside
 # OpenComposite.
-add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp)
+add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp status.cpp)
 target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(qvfr_sqvfr_mod_test PRIVATE QVFR_MOD_VERSION="${QVFR_VERSION_FULL}"
                            QVFR_TEST_MOD_DLL="$<TARGET_FILE:sqvfr_mod_ams2_qvfr>"

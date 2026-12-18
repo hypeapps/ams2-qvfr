@@ -25,9 +25,12 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "atlas.h"
 #include "checks.h"
@@ -42,6 +45,7 @@
 #include "quad.h"
 #include "render.h"
 #include "settings.h"
+#include "status.h"
 #include "views.h"
 
 #ifndef QVFR_MOD_VERSION
@@ -54,6 +58,10 @@
 namespace {
 
 constexpr char kGameId[] = "ams2";
+// The render library's logs kept in its folder (the core keeps as many session logs).
+constexpr size_t kKeepLogs = 30;
+// Render library warnings and errors copied to the core's session log per launch (the rest are counted).
+constexpr int kEchoLines = 20;
 
 // The folder of this DLL (the developer folder's dev.ini sits beside it).
 std::wstring ModDir() {
@@ -102,6 +110,8 @@ public:
     int32_t qvfr_live_resolution() override { return 0; }
     int32_t qvfr_focus_dlss() override { return 0; }
     int32_t defer_swapchain_destroy() override { return 0; }
+    // The core's overlay badge, any thread: as of the last frame with an atlas.
+    int32_t qvfr_multi_view() override { return multiView_.load(std::memory_order_relaxed); }
 
     void instance_created(const wchar_t*, const wchar_t* mode) override {
         std::wstring exe(32768, L'\0');
@@ -125,6 +135,14 @@ public:
         }
         line += " (core QVFR mode " + (mode && *mode ? sqvfr_mod::Utf8(mode) : std::string("unknown")) + ")";
         Info(line.c_str());
+        const std::string clock = sqvfr_mod::ClockNow();
+        const bool coreOff = mode && std::wcscmp(mode, L"off") == 0;
+        status_.Set(sqvfr_mod::kStateKey, ProxyRenders() ? sqvfr_mod::StateOlderProxy()
+                                          : coreOff      ? sqvfr_mod::StateWithoutQvfr(clock)
+                                                         : sqvfr_mod::StateStarting(clock));
+        status_.Set(sqvfr_mod::kUpscalingStateKey, "");  // written once QVFR starts
+        status_.Flush();
+        StartModThread();
     }
 
     bool qvfr_start(const SqvfrQvfrStart& start) override {
@@ -142,6 +160,7 @@ public:
             std::snprintf(why, sizeof why, "the launch's focus box %.3f x %.3f or layout (outer %.3f, focus %.3f x %.3f) "
                           "is unusable", fx, fy, L.outer, L.focus, L.focusHeight);
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_SETTING, why);
+            status_.Set(sqvfr_mod::kStateKey, sqvfr_mod::StateUnusableLayout(sqvfr_mod::ClockNow()));
             return false;
         }
         layout_ = L;
@@ -163,6 +182,8 @@ public:
                              : "ams2-qvfr: frame generation: off in Sim-QVFR this launch, so no motion vectors are made");
         // The library's log and the resolver's memory beside the core's session log, not in the mod's folder.
         if (host_->log_dir && *host_->log_dir()) qvfr::SetBaseDir(std::wstring(host_->log_dir()) + L"\\ams2-qvfr");
+        RemoveOldLogs();
+        qvfr::SetLogEcho(&EchoSink);
         qvfr::Log("ams2-qvfr " QVFR_MOD_VERSION " Sim-QVFR mod (SDK " QVFR_SQVFR_SDK_VERSION "), render library log");
         qvfr::Config& c = qvfr::WritableCfg();
         c.quadMode = qvfr::QuadMode::Quad;
@@ -178,6 +199,24 @@ public:
         c.fixedSectionY = c.focusSectionY = static_cast<float>(fy);
         c.gazeKey = 0;
         c.testKey = 0;
+        // The Rendering card and the keys off the cards (qvfr.ini's [mvr] and [debug] names).
+        const sqvfr_mod::Rendering r = sqvfr_mod::ReadRendering(
+            [this](const char* key, std::string& value) { return sqvfr::setting(host_, key, value); });
+        c.mvr = r.mvr;
+        c.mvrInstancing = r.mvr && r.mvrInstancing;
+        c.mvrVsPatch = c.mvrPsPatch = c.mvrGbuffer = c.mvr;
+        c.focusCull = r.focusCull;
+        c.sunEffects = r.sunEffects;
+        c.bonnetFromOuter = r.bonnetFromOuter;
+        c.bonnetOneImage = r.bonnetOneImage;
+        c.liveTrackFix = r.liveTrackFix;
+        c.taaViews = r.taaViews;
+        c.taaMotionFix = r.taaMotionFix;
+        if (const std::string changed = sqvfr_mod::RenderingChanged(r); !changed.empty()) {
+            const std::string line = "ams2-qvfr: settings other than the defaults: " + changed;
+            Info(line.c_str());
+            qvfr::Log("Sim-QVFR: %s", line.c_str() + 11);
+        }
         // DLSS (or FSR) in place of the game's TAA on all four views. Its engine hooks go in at every start (where the
         // game has TAA), so the Upscaling card switches between it and the game's TAA while the game runs; off, nothing
         // of DLSS runs and the engine keeps its own jitter. Started below 100%, DLSS SR's hooks go in from the start;
@@ -203,13 +242,17 @@ public:
             const std::string why = "quad views can't run on this game build: " + res.why;
             qvfr::Log("Sim-QVFR: QVFR off: %s", why.c_str());
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_GAME_BUILD, why.c_str());
+            status_.Set(sqvfr_mod::kStateKey, sqvfr_mod::StateNewGameBuild(sqvfr_mod::ClockNow()));
             return false;
         }
         started_ = true;
+        startClock_ = sqvfr_mod::ClockNow();
         if (!card_.on) qvfr::dlaa::SetGameTaaSwitch(1);  // from the first frame
         upscalingOn_ = card_.on;
         qvfr::Log("Sim-QVFR: %s", cardLine.c_str() + 11);
-        StartCardReader();
+        NoteUpscalingStatus();
+        cardOn_ = true;
+        StartModThread();
         char crop[96] = "";
         if (crop_.On())
             std::snprintf(crop, sizeof crop, ", view crop keeps %.0f%% x %.0f%% of the eye (from this start to the game's "
@@ -315,6 +358,14 @@ public:
                           on ? "quad views set up" : "NO quad views (see the render library log)", i.gridW, i.gridH,
                           i.outerW, i.outerH, i.focusW, i.focusH, i.windowW, i.windowH, sizes_.gameW, sizes_.gameH);
             Info(line);
+            viewSizes_[0] = i.outerW;
+            viewSizes_[1] = i.outerH;
+            viewSizes_[2] = i.focusW;
+            viewSizes_[3] = i.focusH;
+            if (on)
+                NoteState();
+            else
+                status_.Set(sqvfr_mod::kStateKey, sqvfr_mod::StateStopped(sqvfr_mod::ClockNow()));
         }
         // The frame's boundary: the first xrLocateViews after an xrEndFrame ends that frame and starts the next.
         if (inFrame_ && !endMark_) return;
@@ -424,6 +475,7 @@ public:
         if (qvfr::quad::Faulted() && !offReported_) {
             offReported_ = true;
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_RENDERING, "quad views stopped after a fault in the render library");
+            status_.Set(sqvfr_mod::kStateKey, sqvfr_mod::StateStopped(sqvfr_mod::ClockNow()));
         }
         qvfr::gpu::Result r[16];
         int n;
@@ -459,6 +511,11 @@ public:
                       (unsigned long long)(check.warnings - checkSeen_.warnings), (unsigned long long)boxJumps_,
                       UpscalerState(frames).c_str(), ms[0], ms[1], ms[2], ms[3]);
         checkSeen_ = check;
+        if (const int skipped = echoSkipped_.exchange(0)) {
+            const size_t used = std::strlen(line);
+            std::snprintf(line + used, sizeof line - used, "; %d more render library warnings or errors in its log",
+                          skipped);
+        }
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
         if (framegenWanted_) {
@@ -537,21 +594,70 @@ private:
             [this](const char* key, std::string& value) { return sqvfr::setting(host_, key, value); });
     }
 
-    // Changes from the headset menu or the launcher, read once a second on a thread of the mod's own; the table lives
-    // for the process, so the thread does too.
-    void StartCardReader() {
+    // The mod's own thread, once a second: the Upscaling card's changes from the headset menu or the launcher once QVFR
+    // started, and the status lines' file. The table lives for the process, so the thread does too.
+    void StartModThread() {
+        if (threadStarted_.exchange(true)) return;
         std::thread([this] {
             for (;;) {
                 Sleep(1000);
-                const sqvfr_mod::Upscaling u = ReadCard();
-                std::lock_guard lock(cardM_);
-                cardNew_ = u;
+                if (cardOn_.load()) {
+                    const sqvfr_mod::Upscaling u = ReadCard();
+                    std::lock_guard lock(cardM_);
+                    cardNew_ = u;
+                }
+                status_.Flush();
             }
         }).detach();
     }
 
+    // The Rendering card's line: the sizes set up and how the focus views are drawn now.
+    void NoteState() {
+        if (!viewSizes_[0]) return;
+        status_.Set(sqvfr_mod::kStateKey,
+                    sqvfr_mod::StateOn(startClock_, viewSizes_[0], viewSizes_[1], viewSizes_[2], viewSizes_[3],
+                                       sqvfr_mod::MultiViewName(static_cast<int>(qvfr::quad::MultiViewNow()))));
+    }
+
+    void NoteUpscalingStatus() {
+        status_.Set(sqvfr_mod::kUpscalingStateKey,
+                    sqvfr_mod::UpscalingStatus(card_, gameTaaMissing_.load(), dlss5Missing_));
+    }
+
+    // The library's log folder keeps the newest kKeepLogs logs, this start's among them. Before its first line.
+    static void RemoveOldLogs() {
+        std::vector<std::string> names;
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(qvfr::LogDir(), ec))
+            names.push_back(qvfr::Narrow(e.path().filename().wstring()));
+        for (const std::string& name : sqvfr_mod::OldLogs(std::move(names), kKeepLogs))
+            std::filesystem::remove(qvfr::LogDir() / qvfr::Widen(name), ec);
+    }
+
+    // The library's warnings and errors, on the thread that logged them: to the core's session log (the logs a report
+    // takes), the game's TAA missing under DLSS on the Upscaling card.
+    static void EchoSink(const char* id, const char* text) {
+        if (!g_mod) return;
+        if (id && std::strcmp(id, "dlaa-taa") == 0) {
+            g_mod->gameTaaMissing_ = true;
+            g_mod->Info("ams2-qvfr: upscaling is on, but the game ran 90 s on the track without TAA: turn TAA on and "
+                        "MSAA off in the game's graphics options");
+            return;
+        }
+        if (g_mod->echoed_.fetch_add(1) >= kEchoLines) {
+            g_mod->echoSkipped_.fetch_add(1);
+            return;
+        }
+        const std::string line = std::string("ams2-qvfr: render library: ") + text;
+        g_mod->Info(line.c_str());
+    }
+
     // The frame's boundary (render thread): the card's latest values.
     void TakeCardChange() {
+        if (gameTaaMissing_.load() && !taaShown_) {
+            taaShown_ = true;
+            NoteUpscalingStatus();
+        }
         sqvfr_mod::Upscaling u;
         {
             std::lock_guard lock(cardM_);
@@ -569,13 +675,15 @@ private:
         }
         ApplyCard(qvfr::WritableCfg());
         if ((u.dlss5 && !was.dlss5) || (u.on && !was.on)) NoteDlss5Model();
+        NoteUpscalingStatus();
     }
 
     // DLSS5's model is the player's (keepFiles in mod.json): without it NR stops at its first frame, the log says why.
     void NoteDlss5Model() {
         if (!qvfr::Cfg().nrMode) return;
         const std::wstring model = ModDir() + L"\\nvngx_dlssnr.dll";
-        if (GetFileAttributesW(model.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+        dlss5Missing_ = GetFileAttributesW(model.c_str()) == INVALID_FILE_ATTRIBUTES;
+        if (!dlss5Missing_) return;
         const std::string line = "ams2-qvfr: DLSS5 needs nvngx_dlssnr.dll (NVIDIA's model, not included) in " +
                                  sqvfr_mod::Utf8(ModDir());
         Info(line.c_str());
@@ -721,6 +829,9 @@ private:
                 }
                 Push(f);
                 frameOuterOnly_ = v.outerOnly;
+                const int32_t mv =
+                    sqvfr_mod::MultiViewAnswer(true, static_cast<int>(qvfr::quad::MultiViewNow()), v.outerOnly);
+                if (multiView_.exchange(mv) != mv && !offReported_) NoteState();
                 if (v.outerOnly) ++outerOnly_;
                 if (!recordLogged_) {
                     recordLogged_ = true;
@@ -791,6 +902,14 @@ private:
     std::atomic<bool> upscalingOn_{false};  // card_.on, for the stats line on xrEndFrame's thread
     std::mutex cardM_;
     sqvfr_mod::Upscaling cardNew_;  // the reader thread's latest
+    std::atomic<bool> threadStarted_{false}, cardOn_{false};
+    sqvfr_mod::StatusLines status_;
+    std::string startClock_;
+    unsigned viewSizes_[4] = {};  // outer and focus as set up
+    std::atomic<int32_t> multiView_{SQVFR_MULTI_VIEW_NONE};
+    std::atomic<bool> gameTaaMissing_{false};  // the library found no TAA on the track while DLSS was on
+    bool taaShown_ = false, dlss5Missing_ = false;
+    std::atomic<int> echoed_{0}, echoSkipped_{0};
     bool started_ = false;
     SqvfrLayout layout_{};
     sqvfr_mod::Crop crop_;  // the launch's view crop: the game renders it until its next start

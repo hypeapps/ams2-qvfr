@@ -2,6 +2,10 @@
 launcher applies on top of them (Sim-QVFR SDK AGENTS.md, "Your settings" and "Your game's tabs"), without packages:
 a JSON Schema check of the keywords those schemas use, failing on any keyword it doesn't know.
 
+mod.json's importIni is checked against settings.json and the standalone proxy: each target a setting the launcher
+can import into, each source a qvfr.ini key the proxy reads (src/proxy/ini_config.cpp), and the default qvfr.ini
+(src/proxy/default_ini.inc) bringing nothing but the settings' own defaults.
+
 Usage: python tools/sqvfr_json_check.py [--sdk <sdk folder>] [--mod <folder with the three files>] [--selftest]
 --selftest also breaks copies of the files in known ways and expects each to fail.
 """
@@ -145,6 +149,65 @@ def check_settings_rules(settings, errs):
     return sections
 
 
+def proxy_ini_keys():
+    """The "section.key" names the standalone proxy reads from qvfr.ini."""
+    text = open(os.path.join(ROOT, "src", "proxy", "ini_config.cpp"), encoding="utf-8").read()
+    return {f"{a}.{b}" for a, b in re.findall(r'Ini[A-Za-z]*\(\s*ini\s*,\s*L"([a-z_]+)"\s*,\s*L"([a-z0-9_]+)"', text)}
+
+
+def default_ini():
+    """The default qvfr.ini's values by "section.key" (the C string literals of default_ini.inc)."""
+    text = open(os.path.join(ROOT, "src", "proxy", "default_ini.inc"), encoding="utf-8").read()
+    body = "".join(bytes(m, "utf-8").decode("unicode_escape") for m in re.findall(r'^\s*"((?:[^"\\]|\\.)*)"', text, re.M))
+    values, section = {}, ""
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif line and not line.startswith(";") and "=" in line:
+            k, v = line.split("=", 1)
+            values[f"{section}.{k.strip()}"] = v.strip()
+    return values
+
+
+def import_value(entry, text):
+    """The launcher's conversion of an ini value for a setting (None: skipped)."""
+    t, low = entry.get("type"), text.strip().lower()
+    if t == "toggle":
+        return {"1": True, "true": True, "on": True, "yes": True, "0": False, "false": False, "off": False,
+                "no": False}.get(low)
+    if t == "choice":
+        for o in entry.get("options", []):
+            if low in (o["value"].lower(), o.get("label", "").lower()):
+                return o["value"]
+        return None
+    try:
+        x = float(text)
+    except ValueError:
+        return None
+    return x if entry.get("min", x) <= x <= entry.get("max", x) else None
+
+
+def check_import_rules(mod, settings, errs, ini_keys, defaults):
+    imp = mod.get("importIni")
+    if not imp:
+        return
+    by_key = {e["key"]: e for e in settings.get("settings", []) if "key" in e}
+    for source, target in imp.get("map", {}).items():
+        where = f"$.importIni.map.{source}"
+        e = by_key.get(target)
+        if e is None or e.get("type") not in ("toggle", "choice", "slider", "number"):
+            errs.append(f"{where}: {target!r} is no toggle, choice, slider or number of settings.json")
+            continue
+        if source not in ini_keys:
+            errs.append(f"{where}: the proxy doesn't read {source!r} from qvfr.ini")
+        if source in defaults:
+            got = import_value(e, defaults[source])
+            if got is not None and got != e.get("default"):
+                errs.append(f"{where}: the default qvfr.ini's {defaults[source]!r} imports as {got!r}, not the "
+                            f"setting's default {e.get('default')!r}")
+
+
 def check_layout_rules(layout, sections, errs):
     seen = set()
     for p, page in enumerate(layout.get("pages", [])):
@@ -161,7 +224,7 @@ def check_layout_rules(layout, sections, errs):
         errs.append("$.pages: a page id twice")
 
 
-def check_mod(sdk, docs):
+def check_mod(sdk, docs, ini_keys=None, defaults=None):
     """docs: {"mod.json": ..., "settings.json": ..., "layout.json": ...} (any may be missing). Errors by file."""
     out = {}
     sections = set()
@@ -176,6 +239,10 @@ def check_mod(sdk, docs):
         if name == "layout.json":
             check_layout_rules(docs[name], sections, errs)
         out[name] = errs
+    if "mod.json" in docs and "settings.json" in docs:
+        check_import_rules(docs["mod.json"], docs["settings.json"], out["mod.json"],
+                           proxy_ini_keys() if ini_keys is None else ini_keys,
+                           default_ini() if defaults is None else defaults)
     return out
 
 
@@ -221,6 +288,12 @@ def breakages(docs):
         broken("an unknown entry type", "settings.json", lambda s: first(s, "upscaling").__setitem__("type", "switch")),
         broken("a key with a capital", "settings.json", lambda s: first(s, "upscaling").__setitem__("key", "Upscaling")),
         broken("patchesGameCode as text", "mod.json", lambda m: m.__setitem__("patchesGameCode", "yes")),
+        broken("an import into no setting", "mod.json", lambda m: m["importIni"]["map"].__setitem__("dlaa.preset", "nothing")),
+        broken("an import into a status line", "mod.json", lambda m: m["importIni"]["map"].__setitem__("dlaa.preset", "state")),
+        broken("an import from a key the proxy doesn't read", "mod.json",
+               lambda m: m["importIni"]["map"].__setitem__("dlaa.sharpness", "upscaler")),
+        broken("the default qvfr.ini importing other than the default", "mod.json",
+               lambda m: m["importIni"]["map"].__setitem__("dlaa.mip_bias", "upscaling")),
         broken("a feature the core doesn't know", "mod.json",
                lambda m: m["games"][0]["features"].__setitem__("visor", True)),
         broken("a feature as text", "mod.json", lambda m: m["games"][0]["features"].__setitem__("fovCrop", "on")),

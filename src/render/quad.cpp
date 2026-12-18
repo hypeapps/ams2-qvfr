@@ -347,7 +347,7 @@ bool g_clonesKeyDown = false;
 bool g_cullOn = true;
 bool g_cullCfg = true;
 bool g_cullKeyDown = false;
-bool g_mvrOn = true;  // MVR gate B8 (the hotkey switches; mvr_gbuffer=1 installs it)
+std::atomic<bool> g_mvrOn{true};  // MVR gate B8 (the hotkey switches; mvr_gbuffer=1 installs it)
 bool g_mvrKeyDown = false;
 bool g_mvrModeKeyDown = false;
 int g_mvrEarlyCfg = 0;  // Cfg().mvrEarly last seen (a reload sets the step)
@@ -1900,7 +1900,7 @@ void HandleToolsLocked() {
             "until the next track load" : "");
     }
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrKey, g_mvrKeyDown)) {
-        g_mvrOn = !g_mvrOn;
+        g_mvrOn = !g_mvrOn.load();
         Log("Quad: MVR G-buffer %s (hotkey)", g_mvrOn ? "on" : "off");
     }
     if (mvrpass::On() && c.mvrEarly != g_mvrEarlyCfg) {
@@ -4351,6 +4351,12 @@ Info GetInfo() {
         i.windowH = g_focus.geo.focusH;
     });
     return i;
+}
+
+MultiView MultiViewNow() {
+    if (!Cfg().mvr) return MultiView::Off;
+    if (!g_mvrOn.load(std::memory_order_relaxed) || !mvrpass::On() || mvrpass::SlotOff()) return MultiView::Stopped;
+    return mvrpass::Instanced() ? MultiView::Instancing : MultiView::Nvidia;
 }
 
 std::string Describe() {
