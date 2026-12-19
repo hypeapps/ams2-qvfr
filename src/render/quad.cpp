@@ -290,8 +290,6 @@ std::atomic<float> g_fovY[kGroups] = {};
 // until the first one in the game's or outer's size (the standalone proxy's first Submit).
 ID3D11DeviceContext* g_watchCtx = nullptr;  // referenced
 std::atomic<bool> g_eyeSeen{false};
-// Frames of focus R with its projection after which an unverified build counts as running (hooks::Confirm).
-constexpr uint64_t kConfirmFrames = 900;
 
 std::mutex g_m;
 Graph g_graph;
@@ -1672,8 +1670,6 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
             }
         } else {
             g_focus.projMisses = 0;
-            static uint64_t projected = 0;
-            if (group == FocusR && ++projected == kConfirmFrames) hooks::Confirm();
             if (!g_focus.logged[group]) {
                 g_focus.logged[group] = true;
                 LogFocusFirst(group, srcEye, data, cam);

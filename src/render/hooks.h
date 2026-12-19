@@ -3,9 +3,8 @@
 // of the loaded exe runs as a check: a value the scan finds differently is an ERROR in the log and the table value is
 // used. On any other build (unverified) the values come from the scan; each module runs when the scan found every
 // value it needs (Ready), so a missing value turns off only the modules that need it. A check in the game that fails
-// on an unverified build is remembered by the exe's SHA256 in x64\qvfr\unverified_builds.ini, and so is a start that
-// ended before quad views ran for a while (a crash): later starts on that build keep the engine hooks off. Hooks at
-// other addresses (D3D11) work anywhere.
+// on an unverified build is remembered by the exe's SHA256 in x64\qvfr\unverified_builds.ini: later starts on that
+// build keep the engine hooks off. Hooks at other addresses (D3D11) work anywhere.
 #pragma once
 
 #include <cstddef>
@@ -32,10 +31,6 @@ bool Unverified();
 // A check in the game found the engine other than the mod expects (focus projection, task graph). On an unverified
 // build it is remembered and later starts on this build keep the engine hooks off; the caller handles this session.
 void CheckFailed(const char* check, const char* why);
-// Quad views ran long enough on an unverified build: later starts do not take this one for a crash.
-void Confirm();
-// VR_Shutdown: the session ended without a crash.
-void SessionEnded();
 // [debug] resolve_fail names this check in the game (e.g. "camera_check"): the caller fails it on purpose.
 bool ForcedCheck(const char* name);
 uintptr_t ExeBase();

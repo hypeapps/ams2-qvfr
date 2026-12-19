@@ -39,7 +39,6 @@
 #include "framegen_inputs.h"
 #include "framegen_source.h"
 #include "gpu.h"
-#include "hooks.h"
 #include "image_check.h"
 #include "mod.hpp"
 #include "quad.h"
@@ -316,8 +315,6 @@ public:
         if (!started_) return;
         StopFixation();
         if (framegenWanted_) qvfr::fgsource::LogStats(true);
-        // The game's session (the one that ended frames) ended without a crash: an unverified build keeps its chance.
-        if (deviceGiven_) qvfr::hooks::SessionEnded();
         qvfr::render::OnDevice(nullptr);
         atlas_.Release();
         qvfr::imgcheck::Release();
