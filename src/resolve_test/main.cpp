@@ -1,7 +1,7 @@
 // qvfr_resolve_test <exe> [--quiet] [--fail <item>,...]: runs the proxy's resolver on a game exe file without loading
 // it (the file is read and laid out by section RVAs by hand; nothing from the game folder runs). Prints every value
 // with the way it was found and which modules have all they need; on a known build compares each value with the known
-// table and with the anchors the proxy checks today. --fail makes the items fail as missing (as [debug] resolve_fail
+// table and, on the anchors' reference build, with the anchors the proxy checks today. --fail makes the items fail as missing (as [debug] resolve_fail
 // does in the proxy), to see which modules go off.
 // Exit code: 0 when every value is found and, on a known build, equal to the table; 1 otherwise; 2 on a bad file.
 #include <windows.h>
@@ -31,6 +31,13 @@ const Anchor kAnchors[] = {
 #undef QVFR_ANCHOR
 #undef QVFR_ANCHOR_EXE
 };
+#define QVFR_ANCHOR(id, rva, desc, pattern)
+#define QVFR_ANCHOR_EXE(file, sha, size) sha
+const char* const kAnchorSha =
+#include "generated/anchors_ams2avx.inc"
+    ;
+#undef QVFR_ANCHOR
+#undef QVFR_ANCHOR_EXE
 
 bool ReadFile(const wchar_t* path, std::vector<uint8_t>& out) {
     FILE* f = _wfopen(path, L"rb");
@@ -184,7 +191,8 @@ int wmain(int argc, wchar_t** argv) {
 
     // Today's anchors (same names as the items) against the scan on the reference build.
     int anchorDiff = 0, anchorMissing = 0;
-    if (known) {
+    const bool anchorBuild = sha == kAnchorSha;
+    if (anchorBuild) {
         for (const Anchor& a : kAnchors) {
             int found = -1;
             for (size_t i = 0; i < kCount; ++i)
@@ -217,7 +225,8 @@ int wmain(int argc, wchar_t** argv) {
         printf("  %-10s %s%s\n", Name((Module)m), lacks.empty() ? "complete" : "INCOMPLETE, needs ", lacks.c_str());
     }
     if (known)
-        printf("Known build: %d values differ from the table; anchors: %zu, %d differ, %d without an item\n", differ,
-               std::size(kAnchors), anchorDiff, anchorMissing);
+        printf("Known build: %d values differ from the table%s", differ, anchorBuild ? "" : "\n");
+    if (anchorBuild)
+        printf("; anchors: %zu, %d differ, %d without an item\n", std::size(kAnchors), anchorDiff, anchorMissing);
     return bad || differ || anchorDiff || anchorMissing ? 1 : 0;
 }
