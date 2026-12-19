@@ -1,8 +1,11 @@
 // Engine hooks: identifies the game exe, takes the engine addresses and field offsets from the resolver (resolve.h) and
 // installs MinHook hooks. On a known build (SHA256 in the resolver's table) the values come from the table and the scan
 // of the loaded exe runs as a check: a value the scan finds differently is an ERROR in the log and the table value is
-// used. On any other build (unverified) the values come from the scan; each module runs when the scan found every
-// value it needs (Ready), so a missing value turns off only the modules that need it. A check in the game that fails
+// used. A build of another SHA256 whose scan finds every value of a known build the same (an update that changed only
+// other bytes) takes that build's table and counts as known. On any other build (unverified) the values come from the
+// scan; each module runs when the scan found every value it needs (Ready), so a missing value turns off only the
+// modules that need it. With every value found and every module on, the unverified build is a note in the log, else a
+// warning. A check in the game that fails
 // on an unverified build is remembered by the exe's SHA256 in x64\qvfr\unverified_builds.ini: later starts on that
 // build keep the engine hooks off. Hooks at other addresses (D3D11) work anywhere.
 #pragma once

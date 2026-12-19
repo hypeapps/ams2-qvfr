@@ -1,7 +1,8 @@
 // qvfr_resolve_test <exe> [--quiet] [--fail <item>,...]: runs the proxy's resolver on a game exe file without loading
 // it (the file is read and laid out by section RVAs by hand; nothing from the game folder runs). Prints every value
 // with the way it was found and which modules have all they need; on a known build compares each value with the known
-// table and, on the anchors' reference build, with the anchors the proxy checks today. --fail makes the items fail as missing (as [debug] resolve_fail
+// table and, on the anchors' reference build, with the anchors the proxy checks today; on an unknown build tells whether
+// the scan finds the values of a known build (the proxy then takes that table). --fail makes the items fail as missing (as [debug] resolve_fail
 // does in the proxy), to see which modules go off.
 // Exit code: 0 when every value is found and, on a known build, equal to the table; 1 otherwise; 2 on a bad file.
 #include <windows.h>
@@ -223,6 +224,13 @@ int wmain(int argc, wchar_t** argv) {
                 lacks += std::string(lacks.empty() ? "" : ", ") + Name((Id)i);
         }
         printf("  %-10s %s%s\n", Name((Module)m), lacks.empty() ? "complete" : "INCOMPLETE, needs ", lacks.c_str());
+    }
+    if (!known && fail.empty()) {
+        const KnownBuild* same = MatchKnownBuild("", r);
+        if (same)
+            printf("Same values as the known build %.8s... (%s): the proxy takes its table\n", same->sha256, same->file);
+        else
+            printf("The values of no known build: an unverified build\n");
     }
     if (known)
         printf("Known build: %d values differ from the table%s", differ, anchorBuild ? "" : "\n");

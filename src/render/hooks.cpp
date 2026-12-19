@@ -251,15 +251,34 @@ void TableValues(const std::string& file, const resolve::KnownBuild* known, doub
         file.c_str(), shaMs, resolve::kCount);
 }
 
+// The scan found every value of a known build the same under another SHA256: that build's table, as for the build.
+void MatchedValues(const std::string& file, const resolve::KnownBuild* same) {
+    g_unverified = false;
+    for (auto& c : g_candidates) c.clear();
+    for (size_t k = 0; k < same->count; ++k) {
+        g_has[(int)same->values[k].id] = true;
+        g_value[(int)same->values[k].id] = same->values[k].value;
+    }
+    g_engine = true;
+    ComputeModules();
+    const std::string base = std::string(same->sha256).substr(0, 8);
+    diag::Set("Game", file + ", supported build's code (SHA256 " + g_sha.substr(0, 8) + "..., the values of " + base +
+                          "...)");
+    Log("Hooks: %s is not in the mod's table by its SHA256, but the scan finds every value of the supported build %s... "
+        "the same; %zu values from that build's table, engine hooks available",
+        file.c_str(), base.c_str(), same->count);
+}
+
+// match: a build not in the table takes a known build's table when the scan finds all of its values the same.
 void ScanValues(const std::string& file, const resolve::KnownBuild* known, const std::vector<Id>& fail,
-                bool clearState) {
+                bool clearState, bool match) {
     g_unverified = true;
     const std::string build = file + ", unverified build (SHA256 " + g_sha.substr(0, 8) + "...)";
     const char* why = known ? "(a test of the mod's scan: [debug] resolve_table=0, resolve_fail or resolve_test)"
                             : "(probably after a game update)";
     Log("Resolve: %s; the values come from the scan of the game in memory",
         known ? "the mod's table of this build is not used ([debug] resolve_table=0, resolve_fail or resolve_test)"
-              : "unverified build: not in the mod's table");
+              : "not in the mod's table by its SHA256");
     auto r = std::make_unique<resolve::Result>();
     if (!Scan(file, fail, r.get())) {
         g_offWhy = "the scan of the game did not run";
@@ -292,6 +311,13 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
         file.c_str(), resolve::kCount, r->ms, byStatus[(int)Status::Ok], byStatus[(int)Status::Runtime],
         byStatus[(int)Status::Missing], byStatus[(int)Status::Ambiguous], byStatus[(int)Status::Mismatch],
         byStatus[(int)Status::Blocked]);
+    if (match) {
+        if (const resolve::KnownBuild* same = resolve::MatchKnownBuild(file, *r)) {
+            MatchedValues(file, same);
+            return;
+        }
+        Log("Resolve: the scan does not find the values of any build in the mod's table: an unverified build");
+    }
 
     if (clearState) {
         StateClear();
@@ -333,6 +359,18 @@ void ScanValues(const std::string& file, const resolve::KnownBuild* known, const
     }
     StateSet(L"revision", revision);
     diag::Set("Game", build + ": the mod runs on its scan" + (off.empty() ? "" : "; off: " + off));
+    // Every value found and every module on: a note, not a warning.
+    const bool complete = byStatus[(int)Status::Missing] + byStatus[(int)Status::Ambiguous] +
+                              byStatus[(int)Status::Mismatch] + byStatus[(int)Status::Blocked] ==
+                          0;
+    if (complete && off.empty()) {
+        diag::Report(diag::Level::Info, "exe-unverified",
+                     "This %s build is not one the mod was checked on %s. The mod's scan found every value it needs "
+                     "and every module runs. If the image looks wrong, set quad views to off and send the newest "
+                     "x64\\qvfr\\logs\\qvfr_*.log to the mod's author.",
+                     file.c_str(), why);
+        return;
+    }
     diag::Report(diag::Level::Warning, "exe-unverified",
                  "This %s build is not one the mod was checked on %s. The mod found what it needs in the game and "
                  "runs on its own scan%s%s. If the image looks wrong, set quad views to off and send the newest "
@@ -374,10 +412,11 @@ void IdentifyExe() {
     }
     std::vector<Id> fail;
     ParseFail(failList, fail);
-    if (known && Cfg().resolveTable && !Cfg().resolveTest && failList.empty())
+    const bool table = Cfg().resolveTable && !Cfg().resolveTest && failList.empty();
+    if (known && table)
         TableValues(file, known, shaMs);
     else
-        ScanValues(file, known, fail, clearState);
+        ScanValues(file, known, fail, clearState, !known && table);
 }
 
 }  // namespace
