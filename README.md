@@ -201,7 +201,7 @@ Sim-QVFR 2.0.0 or newer.
 
 **Install.**
 
-1. Download `ams2-sim-qvfr-<version>.zip` from [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest). Do
+1. Download `ams2-sim-qvfr-<version>.zip` from [Releases](https://github.com/hypeapps/ams2-qvfr/releases). Do
    not extract it into the game folder.
 2. Drag and drop the zip on the Sim-QVFR launcher's window and approve the mod.
 3. Sim-QVFR is OpenXR only, so you need to set up the `x64\openvr_api.dll`:
