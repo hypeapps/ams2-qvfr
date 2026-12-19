@@ -1074,6 +1074,9 @@ const KnownValue kAms2Avx_aa43bd68[] = {
 const KnownBuild kKnown[] = {
     {"AMS2AVX.exe", "288ccfba8284d83205cae12ac3195cf2631835b0b08b14b0324ef0b5fc487169", 43051592, kAms2Avx_288ccfba,
      std::size(kAms2Avx_288ccfba)},
+    // The same 1.7.0.24 with other bytes outside the scanned code: the same values.
+    {"AMS2AVX.exe", "42e6d5263f8d0e039ae0d5a82d8b5d343bcfd2596ae7c215a373125842fb0ace", 43051592, kAms2Avx_288ccfba,
+     std::size(kAms2Avx_288ccfba)},
     {"AMS2AVX.exe", "aa43bd68c245a8db0874ff28278bd4dc1ba9de9deb446fb3c1ebd8e3380d8b07", 42980424, kAms2Avx_aa43bd68,
      std::size(kAms2Avx_aa43bd68)},
 };
