@@ -14,7 +14,8 @@ That gives you headroom for higher settings or a steadier frame rate.
 - **Eye tracking.** The focus follows your gaze on headsets with eye tracking. Without it, the focus stays in the
   centre of the view (no eye tracking headset needed!)
 - **NVIDIA DLSS and AMD FSR.** Replace the game's TAA with DLAA or DLSS Super Resolution on NVIDIA RTX graphics
-  cards, or with AMD FSR on others. NVIDIA DLSS5 can also rework the light and materials of the image.
+  cards, or with AMD FSR on others.
+- **NVIDIA DLSS5** neural rendering - rework the light and materials of the image.
 - **Frame generation.** an extra frame between two frames of the game, for PCs that cannot hold the
   headset's refresh rate.
 - **OpenXR or OpenVR.** Works with SteamVR, Pimax Play, Meta and Varjo Base, and on Linux with Proton.
@@ -160,11 +161,9 @@ The mod can show a picture of its own between every two frames of the game. The 
 frames per second, and the headset still gets 72. It is for PCs that cannot hold the headset's refresh rate.
 
 - **Experimental, and off by default.** A generated frame is a guess, so the image never looks as good as the full frame
-  rate of the game itself. If your PC holds the refresh rate, leave it off. Fences, cables and other thin things can break
-  up, and fast things in the mirrors and on the displays can double.
-- **Requirements.** Quad views and **TAA on and MSAA off** in the game. It works on both VR APIs (OpenXR, and OpenVR with
-  SteamVR), with the game's own TAA, with DLSS and with FSR. With MSAA the game gives no motion, so nothing is generated.
-  It does not run together with the frame generation of VectorXR. On OpenVR it takes about 1.2 GB of video memory at
+  rate of the game itself. If your PC holds the refresh rate, leave it off.
+- **Requirements.** Quad views and **TAA on** in the game. It works on both VR APIs (OpenXR, and OpenVR with
+  SteamVR), with the game's own TAA, with DLSS and with FSR. It does not run together with the frame generation of VectorXR. On OpenVR it takes about 1.2GB of VRAM at
   6036 x 5056 pixels per eye, and SteamVR's motion smoothing is not needed.
 - **Turn it on.** On the **Settings** page of the settings app, or on the **Frame generation** tab in the headset (right
   Ctrl + F2), then restart the game. In a game started with it you can switch between the modes, and to off, while you
@@ -176,7 +175,6 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
   windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
 
 ## In the headset overlays
-
 
 This panel and the performance overlay below open only on track, in the garage or driving. In the game's menus their
 hotkeys do nothing.
