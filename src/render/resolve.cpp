@@ -1093,4 +1093,22 @@ const KnownBuild* KnownBuilds(size_t* count) {
     return kKnown;
 }
 
+const KnownBuild* MatchKnownBuild(const std::string& file, const Result& r) {
+    for (const KnownBuild& b : kKnown) {
+        if (!file.empty() && _stricmp(file.c_str(), b.file) != 0) continue;
+        bool listed[kCount] = {};
+        bool same = true;
+        for (size_t k = 0; k < b.count && same; ++k) {
+            const Item& it = r.items[(int)b.values[k].id];
+            const uint64_t v = b.values[k].value;
+            listed[(int)b.values[k].id] = true;
+            same = (it.status == Status::Ok && it.value == v) ||
+                   (it.status == Status::Runtime &&
+                    std::find(it.candidates.begin(), it.candidates.end(), v) != it.candidates.end());
+        }
+        if (same && std::all_of(std::begin(listed), std::end(listed), [](bool l) { return l; })) return &b;
+    }
+    return nullptr;
+}
+
 }  // namespace qvfr::resolve

@@ -96,5 +96,10 @@ struct KnownBuild {
 };
 const KnownBuild* FindKnownBuild(const std::string& sha256);
 const KnownBuild* KnownBuilds(size_t* count);
+// The known build of this exe file name whose table has every item and whose every value the scan finds the same (an
+// Ok item with the table's value, a Runtime item with it among the candidates): the same code under another SHA256, as
+// after a game update that changed only other bytes. An empty file takes builds of any name. nullptr when there is
+// none.
+const KnownBuild* MatchKnownBuild(const std::string& file, const Result& r);
 
 }  // namespace qvfr::resolve
