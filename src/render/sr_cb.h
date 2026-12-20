@@ -1,5 +1,5 @@
-// DLSS SR in quad views: the constants of the passes after the TAA resolve set to the view size (docs/dlaa-plan.md
-// S2.1, probe run 3).
+// DLSS SR in quad views and in stereo: the constants of the passes after the TAA resolve set to the view size
+// (docs/dlaa-plan.md S2.1, probe run 3).
 //
 // The engine records the passes after the TAA resolve on worker threads while the scene set's render size R is in its
 // objects, so their per-view constants hold R (cb12[116..119] the size, cb12[98..99] its reciprocal, cb11[88..89] in
@@ -24,11 +24,13 @@ namespace qvfr::srcb {
 // Quad views, first frame with a context: keeps the addresses Install hooks, so a late Install (SR turned on while the
 // game runs) hooks the same ones as one right away. Hooks nothing.
 void Prepare(ID3D11DeviceContext* imm);
-// Quad views, when DLSS SR comes on (after Prepare): the shader, ID3D11DeviceContext1 and the instanced draw hooks
-// (hookDraws false: mvr_pass hooked them already and its detours call OnDraw and the probe).
-void Install(ID3D11DeviceContext* imm, bool hookDraws = true);
-// Render thread, before a draw of the immediate context (Draw and DrawIndexed from sun_fx's hooks, the instanced ones from
-// this module's or mvr_pass's): in the phase after the TAA resolve of an SR group, the bound windows fixed. Guards itself.
+// When DLSS SR comes on (quad views after Prepare; stereo at sr.cpp's first frame with a context): the shader,
+// ID3D11DeviceContext1 and the instanced draw hooks (hookDraws false: mvr_pass hooked them already and its detours call
+// OnDraw and the probe). hookDraw: a Draw hook of its own too (stereo: sun_fx, which owns Draw in quad views, is off).
+void Install(ID3D11DeviceContext* imm, bool hookDraws = true, bool hookDraw = false);
+// Render thread, before a draw of the immediate context (Draw and DrawIndexed from sun_fx's hooks in quad views, in
+// stereo DrawIndexed from dlaa.cpp's and Draw from this module's, the instanced ones from this module's or mvr_pass's): in
+// the phase after the TAA resolve of an SR group, the bound windows fixed. Guards itself.
 void OnDraw(ID3D11DeviceContext* c);
 // From the Map hook, before the real call: blocks copied from `r` no longer hold its data.
 void OnBufferWrite(ID3D11DeviceContext* c, ID3D11Resource* r);
