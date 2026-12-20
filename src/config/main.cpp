@@ -711,6 +711,10 @@ void BindModel(Rml::Context* ctx) {
                });
     // --- Rendering: Multi-View Rendering ([mvr], docs/mvr.md).
     toggle("mvr", [] { return g.s.mvr; }, [](bool on) {
+        if (!g.s.quad) {  // MVR runs only with quad views: the switch goes back
+            Dirty();
+            return;
+        }
         static std::string last = "mvr";  // a tester's mode=instancing comes back with the switch
         const std::string now = g.ini.GetOr("mvr", "mode", "mvr");
         if (now != "off") last = now;
