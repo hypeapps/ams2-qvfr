@@ -32,7 +32,7 @@
       "accent": "#e2231a",
       "icon": "icon.png",
       "image": "separateViews",
-      "features": { "helmet": true, "fovCrop": true },
+      "features": { "helmet": true, "fovCrop": true, "sharpening": true },
       "openvr": { "dll": "x64\\openvr_api.dll", "provide": "openvr_api.dll" }
     }
   ]
