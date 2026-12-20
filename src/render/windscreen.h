@@ -7,11 +7,12 @@
 //
 // The glass's depth ([dlaa] windscreen_depth = radius): TAA or DLSS anti-aliased the cockpit's outline against what is
 // behind the glass, but the glass's depth test sorts those mixed pixels to the cockpit, so they keep the bright
-// background where the glass darkens the rest: a light, stepped seam along the roll cage and the mirror. The scene's depth is copied
-// at sharpen for DLSS SR, otherwise at the first glass draw. That draw takes the farthest within the radius (shaders/windscreen.hlsl
-// CSDilate, a compute pass: no draw state of the game's changes; D32 only); the vehicle glass draws (rainControlMap_tex)
-// test against that copy, the other layers against the game's. The radius counts render pixels: with DLSS SR the depth
-// after TAA is the render size's, upscaled by nearest.
+// background where the glass darkens the rest: a light, stepped seam along the roll cage and the mirror. With DLSS SR the
+// scene's depth is copied at sharpen, also with radius 0 (by the first glass draw the upscaled depth can read entirely
+// zero, and the glass then misses where it should draw); otherwise at the first glass draw. That draw takes the farthest
+// within the radius (shaders/windscreen.hlsl CSDilate, a compute pass: no draw state of the game's changes; D32 only);
+// the vehicle glass draws (rainControlMap_tex) test against that copy, the other layers against the game's. The radius
+// counts render pixels: with DLSS SR the depth after TAA is the render size's, upscaled by nearest.
 //
 // The layers' pixel shaders: those with the VehicleWindscreen constants, which sit in a buffer most of the game's
 // shaders share, so only draws after the sharpen into its target, with a depth buffer, count.

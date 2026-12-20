@@ -182,8 +182,9 @@ int RunWindscreenDepth() {
     return failures ? 1 : 0;
 }
 
-// Called from --clones in and outside the SR post pass. Reproduce #100 by clearing
-// the scene depth after sharpen, then read the DSV actually bound for glass.
+// Called from --clones in and outside the SR post pass, with radius 1 and 0: the scene's depth cleared to zero after
+// the sharpen, then the depth bound for the glass draw read back. In SR the glass tests the copy made at the sharpen
+// (also with radius 0); with another depth texture at the glass, or outside SR, the depth as it is then.
 bool CheckGlassDepth(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srPost) {
     using namespace qvfr::windscreen;
     using Microsoft::WRL::ComPtr;
@@ -229,32 +230,41 @@ bool CheckGlassDepth(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srPost) {
         sample.copied = true;
     };
     bool ok = true;
-    SetDepth(1);
-    for (int i = 0; i < 2; ++i) {
-        BeginGroup();
-        ctx->OMSetRenderTargets(1, rt.GetAddressOf(), ds.Get());
-        ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 1, 0);
-        OnPixelShaderSet(sharp);
-        Sample sample{ctx, stage.Get(), false};
-        if (OnDraw(ctx, capture, &sample)) ok = false;
-        ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 0, 0);
-        if (i) {
-            ctx->ClearDepthStencilView(other.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
-            ctx->OMSetRenderTargets(1, rt.GetAddressOf(), other.Get());
+    for (int radius = 1; radius >= 0; --radius) {
+        SetDepth(radius);
+        for (int i = 0; i < 2; ++i) {
+            BeginGroup();
+            ctx->OMSetRenderTargets(1, rt.GetAddressOf(), ds.Get());
+            ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+            OnPixelShaderSet(sharp);
+            Sample sample{ctx, stage.Get(), false};
+            if (OnDraw(ctx, capture, &sample)) ok = false;
+            ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+            if (i) {
+                ctx->ClearDepthStencilView(other.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+                ctx->OMSetRenderTargets(1, rt.GetAddressOf(), other.Get());
+            }
+            OnPixelShaderSet(glass);
+            // Not handled: the detour draws with the game's depth bound.
+            const bool handled = OnDraw(ctx, capture, &sample);
+            if (!handled) capture(&sample);
+            if (handled != (radius > 0 || srPost) || !sample.copied) ok = false;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                const float expected = i ? 0.5f : srPost ? 1.f : 0.f;
+                const auto* row = reinterpret_cast<const float*>(static_cast<BYTE*>(m.pData) + kY0 * m.RowPitch);
+                if (row[kX0] != expected) ok = false;
+                ctx->Unmap(stage.Get(), 0);
+            } else ok = false;
+            EndGroup();
         }
-        OnPixelShaderSet(glass);
-        if (!OnDraw(ctx, capture, &sample) || !sample.copied) ok = false;
-        D3D11_MAPPED_SUBRESOURCE m{};
-        if (SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m))) {
-            const float expected = i ? 0.5f : srPost ? 1.f : 0.f;
-            const auto* row = reinterpret_cast<const float*>(static_cast<BYTE*>(m.pData) + kY0 * m.RowPitch);
-            if (row[kX0] != expected) ok = false;
-            ctx->Unmap(stage.Get(), 0);
-        } else ok = false;
-        EndGroup();
     }
     OnPixelShaderSet(nullptr);
     SetDepth(-1);
+    // The stand-in shaders off the module's lists (its sharpen slots are few).
+    constexpr char none[] = "-";
+    OnPixelShaderMade(sharp, none, sizeof(none));
+    OnPixelShaderMade(glass, none, sizeof(none));
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
     Shutdown();
     return ok;

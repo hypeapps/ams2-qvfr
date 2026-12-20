@@ -406,7 +406,7 @@ struct Config {
     int dlaaDisplayEdge = 1;
     // [dlaa] windscreen_depth (live, not in the default ini; quad mode, also with the game's TAA): the windscreen glass
     // tests a copy of the scene's depth made farther within this radius in render pixels (windscreen.h); 0 = the game's
-    // depth; 0..3.
+    // depth (with DLSS SR its copy made at the sharpen); 0..3.
     int windscreenDepth = 1;
     // [nr] (prototype NR-P1, dlaa-plan D7; not in the default ini): 0 off, 1 focus = after DLAA the focus views go
     // through the NR bridge (nr.h; step 1: passthrough without a model); 2 final = the finished focus images at the

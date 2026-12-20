@@ -43,7 +43,7 @@ bool g_afterSharpen = false;          // the group's sharpen drew
 ID3D11Resource* g_sharpTarget = nullptr;  // its render target (compared only, no reference)
 
 std::atomic<uint64_t> g_layerSkipped{0}, g_depthBuilds{0},
-    g_depthFails{0}, g_depthDraws{0}, g_depthOther{0};
+    g_depthFails{0}, g_depthDraws{0}, g_depthOther{0}, g_earlyUsed{0}, g_earlyMissed{0};
 bool g_scaleLogged[2] = {};  // the first glass's depth of each view kind with DLSS SR
 int g_logs = 0;
 
@@ -62,6 +62,7 @@ DepthScratch g_dep[kScratch];
 // Hold the source until the first glass draw so a recycled resource address cannot match.
 ID3D11Texture2D* g_earlyDepth = nullptr;
 DepthScratch* g_earlyScratch = nullptr;
+bool g_earlyMade = false;  // this group: the depth copied at sharpen (DLSS SR), also with radius 0
 int g_depNext = 0;
 ID3D11ComputeShader* g_dilCs = nullptr;
 ID3D11Buffer* g_dcb = nullptr;
@@ -258,11 +259,15 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
         c->CopyResource(s->src, tex);
         g_earlyScratch = s;
         g_earlyDepth = tex;
+        g_earlyMade = true;
         tex = nullptr;  // transfer the reference
     } else if (!why) {
         // Only reuse this group's copy for the same texture and view. A different first
         // draw may overwrite the scratch, so consume the snapshot even on a mismatch.
-        if (tex != g_earlyDepth || s != g_earlyScratch) c->CopyResource(s->src, tex);
+        const bool early = g_earlyDepth && tex == g_earlyDepth && s == g_earlyScratch;
+        if (!early) c->CopyResource(s->src, tex);
+        if (early) g_earlyUsed.fetch_add(1, std::memory_order_relaxed);
+        else if (g_earlyDepth) g_earlyMissed.fetch_add(1, std::memory_order_relaxed);
         Rel(g_earlyDepth);
         g_earlyScratch = nullptr;
         if (td.ArraySize > 1) c->CopyResource(s->mid, tex);  // the other slices as they are
@@ -306,7 +311,7 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
         if (g_depthBuilds.fetch_add(1, std::memory_order_relaxed) == 0)
             Log("Windscreen: first glass's depth made (%ux%u at %u,%u, radius %d px)", cb.size[0], cb.size[1], l, t,
                 cb.radius);
-    } else {
+    } else if (vp) {  // counted at the glass draw only: at sharpen the glass tries again
         g_depthFails.fetch_add(1, std::memory_order_relaxed);
         NoteDepth(why, td);
     }
@@ -334,6 +339,7 @@ int g_curIndex = -1;  // the bound layer shader's slot
 void ResetGroup() {
     Rel(g_earlyDepth);
     g_earlyScratch = nullptr;
+    g_earlyMade = false;
     g_afterSharpen = false;
     g_sharpTarget = nullptr;
     g_curLayer = false;
@@ -404,10 +410,9 @@ bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
                 if (rtv) rtv->GetResource(&res);
                 g_sharpTarget = res;
                 g_afterSharpen = res != nullptr;
-                // #100: the upscaled D32 can read entirely zero by the first glass draw.
-                // Move the existing copy to sharpen while the scene depth is still valid.
-                if (g_afterSharpen && depth && clones::SrPostNow() && dlaa::GetUpscalerSwitch() == 0 &&
-                    DepthRadius() > 0)
+                // With DLSS SR the upscaled D32 can read entirely zero by the first glass draw: copy it here, while
+                // it still holds the scene's depth. Also with radius 0, where the glass then tests this copy as it is.
+                if (g_afterSharpen && depth && clones::SrPostNow() && dlaa::GetUpscalerSwitch() == 0)
                     MakeGlassDepth(c, depth, nullptr, 0);
                 Rel(depth);
                 Rel(res);
@@ -430,7 +435,7 @@ bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
         } else if (layer) {
             const int radius = DepthRadius();
             if (radius > 0 && !g_curGlass) g_depthOther.fetch_add(1, std::memory_order_relaxed);
-            if (radius > 0 && g_curGlass) {
+            if (g_curGlass && (radius > 0 || g_earlyMade)) {
                 // The glass's depth: the scene's made farther, once per group (and again for another depth view).
                 if (!g_dilTried || g_dilFor != dsv) {
                     D3D11_VIEWPORT vp{};
@@ -485,6 +490,9 @@ void LogStats() {
         DepthRadius(), (unsigned long long)g_depthBuilds.load(), (unsigned long long)g_depthFails.load(),
         (unsigned long long)g_depthDraws.load(), (unsigned long long)g_depthOther.load(), g_layerCount.load(),
         g_glassCount.load(), g_layersOn.load() ? "on" : "OFF (switch)", (unsigned long long)g_layerSkipped.load());
+    Log("Windscreen: with DLSS SR the glass's depth from the copy at sharpen %llu, from the current depth (another "
+        "texture or view) %llu",
+        (unsigned long long)g_earlyUsed.load(), (unsigned long long)g_earlyMissed.load());
 }
 
 void Shutdown() {
