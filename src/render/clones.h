@@ -75,6 +75,9 @@ void MarkTaa(ID3D11DeviceContext* imm);       // learning: the TAA draw comes no
 // focus scene clone that is a three-slice array (WantSceneSlices), a focus clone that is slice 1 of an engine array.
 int CarryList(ID3D11Texture2D** clone, ID3D11Resource** dest, int max, UINT* srcSlice = nullptr,
               UINT* dstSlice = nullptr);
+// The format of a render target view the game has on the texture `tex` belongs to (the engine's texture, one of its
+// clones or twins), through any set's clone of that view; DXGI_FORMAT_UNKNOWN when none is known.
+DXGI_FORMAT TargetViewFormat(ID3D11Resource* tex);
 // A scene set is in now (the group's scene phase with clones).
 bool SceneIn();
 // The SR probe (sr_probe.h), render thread: an eye group with DLSS SR's scene sets runs now (its kind, the phase, its

@@ -34,12 +34,14 @@ add_custom_command(
 set(QVFR_SR_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/sr.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h ${QVFR_SHADER_OUT}/sr_depth_ps.h
-         ${QVFR_SHADER_OUT}/sr_fix_cs.h
+         ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/sr_smooth_ps.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSFull /Vn kSrVS
           /Fh ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SR_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSColor /Vn kSrColorPS
           /Fh ${QVFR_SHADER_OUT}/sr_color_ps.h ${QVFR_SR_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSSmooth /Vn kSrSmoothPS
+          /Fh ${QVFR_SHADER_OUT}/sr_smooth_ps.h ${QVFR_SR_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSDepth /Vn kSrDepthPS
           /Fh ${QVFR_SHADER_OUT}/sr_depth_ps.h ${QVFR_SR_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFixSizes /Vn kSrFixCS
@@ -154,7 +156,8 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/sun_fx_vs.h ${QVFR_SHADER_OUT}/sun_fx_ps.h ${QVFR_SHADER_OUT}/dlaa_mask_cs.h
             ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
             ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h
-            ${QVFR_SHADER_OUT}/sr_depth_ps.h ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/nr_pack_cs.h
+            ${QVFR_SHADER_OUT}/sr_depth_ps.h ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/sr_smooth_ps.h
+            ${QVFR_SHADER_OUT}/nr_pack_cs.h
             ${QVFR_SHADER_OUT}/nr_unpack_cs.h ${QVFR_SHADER_OUT}/nr_motion_cs.h ${QVFR_SHADER_OUT}/nr_depth_cs.h
             ${QVFR_SHADER_OUT}/nr_unpack4_cs.h ${QVFR_SHADER_OUT}/nr_pack_region_cs.h
             ${QVFR_SHADER_OUT}/nr_unpack_region_cs.h ${QVFR_SHADER_OUT}/nr_upedit_cs.h
