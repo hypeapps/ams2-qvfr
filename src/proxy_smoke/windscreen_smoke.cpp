@@ -5,6 +5,9 @@
 // - the debug layer stays quiet.
 #include <windows.h>
 #include <d3d11.h>
+#include <wrl/client.h>
+
+#include "windscreen.h"
 
 #include <cmath>
 #include <cstdint>
@@ -177,4 +180,82 @@ int RunWindscreenDepth() {
     Rel(dev);
     printf("Windscreen glass depth smoke: %s\n", failures ? "FAILED" : "OK");
     return failures ? 1 : 0;
+}
+
+// Called from --clones in and outside the SR post pass. Reproduce #100 by clearing
+// the scene depth after sharpen, then read the DSV actually bound for glass.
+bool CheckGlassDepth(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srPost) {
+    using namespace qvfr::windscreen;
+    using Microsoft::WRL::ComPtr;
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = kW;
+    td.Height = kH;
+    td.MipLevels = td.ArraySize = td.SampleDesc.Count = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> color, depth, stage;
+    ComPtr<ID3D11RenderTargetView> rt;
+    ComPtr<ID3D11DepthStencilView> ds, other;
+    ComPtr<ID3D11Texture2D> second;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &color)) ||
+        FAILED(dev->CreateRenderTargetView(color.Get(), nullptr, &rt))) return false;
+    td.Format = DXGI_FORMAT_D32_FLOAT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &depth)) ||
+        FAILED(dev->CreateDepthStencilView(depth.Get(), nullptr, &ds))) return false;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &second)) ||
+        FAILED(dev->CreateDepthStencilView(second.Get(), nullptr, &other))) return false;
+    td.BindFlags = 0;
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &stage))) return false;
+    D3D11_VIEWPORT vp{float(kX0), float(kY0), float(kVW), float(kVH), 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetRenderTargets(1, rt.GetAddressOf(), ds.Get());
+    auto* sharp = reinterpret_cast<ID3D11PixelShader*>(color.Get());
+    auto* glass = reinterpret_cast<ID3D11PixelShader*>(depth.Get());
+    constexpr char a[] = "sharp_strength", b[] = "VehicleWindscreen rainControlMap_tex";
+    OnPixelShaderMade(sharp, a, sizeof(a));
+    OnPixelShaderMade(glass, b, sizeof(b));
+    struct Sample { ID3D11DeviceContext* ctx; ID3D11Texture2D* stage; bool copied; };
+    auto capture = [](void* arg) {
+        auto& sample = *static_cast<Sample*>(arg);
+        ComPtr<ID3D11DepthStencilView> bound;
+        sample.ctx->OMGetRenderTargets(0, nullptr, &bound);
+        if (!bound) return;
+        ComPtr<ID3D11Resource> res;
+        bound->GetResource(&res);
+        sample.ctx->CopyResource(sample.stage, res.Get());
+        sample.copied = true;
+    };
+    bool ok = true;
+    SetDepth(1);
+    for (int i = 0; i < 2; ++i) {
+        BeginGroup();
+        ctx->OMSetRenderTargets(1, rt.GetAddressOf(), ds.Get());
+        ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        OnPixelShaderSet(sharp);
+        Sample sample{ctx, stage.Get(), false};
+        if (OnDraw(ctx, capture, &sample)) ok = false;
+        ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 0, 0);
+        if (i) {
+            ctx->ClearDepthStencilView(other.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+            ctx->OMSetRenderTargets(1, rt.GetAddressOf(), other.Get());
+        }
+        OnPixelShaderSet(glass);
+        if (!OnDraw(ctx, capture, &sample) || !sample.copied) ok = false;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+            const float expected = i ? 0.5f : srPost ? 1.f : 0.f;
+            const auto* row = reinterpret_cast<const float*>(static_cast<BYTE*>(m.pData) + kY0 * m.RowPitch);
+            if (row[kX0] != expected) ok = false;
+            ctx->Unmap(stage.Get(), 0);
+        } else ok = false;
+        EndGroup();
+    }
+    OnPixelShaderSet(nullptr);
+    SetDepth(-1);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    Shutdown();
+    return ok;
 }

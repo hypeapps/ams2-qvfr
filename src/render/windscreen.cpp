@@ -13,6 +13,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "dlaa.h"
 #include "windscreen_dilate_cs.h"  // kWindscreenDilateCS (fxc from shaders/windscreen.hlsl)
 
 namespace qvfr::windscreen {
@@ -58,6 +59,9 @@ struct DepthScratch {
     ID3D11DepthStencilView* dsv = nullptr;
 };
 DepthScratch g_dep[kScratch];
+// Hold the source until the first glass draw so a recycled resource address cannot match.
+ID3D11Texture2D* g_earlyDepth = nullptr;
+DepthScratch* g_earlyScratch = nullptr;
 int g_depNext = 0;
 ID3D11ComputeShader* g_dilCs = nullptr;
 ID3D11Buffer* g_dcb = nullptr;
@@ -168,8 +172,8 @@ void NoteDepth(const char* what, const D3D11_TEXTURE2D_DESC& d) {
         d.ArraySize, (int)d.Format, d.SampleDesc.Count);
 }
 
-// The group's first glass draw: the glass's depth, the scene's made farther within the radius. Null: none (the game's).
-ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView* gameDsv, const D3D11_VIEWPORT& vp,
+// A null viewport only saves the depth at sharpen. Dilate at glass using its actual viewport.
+ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView* gameDsv, const D3D11_VIEWPORT* vp,
                                        int radius) {
     ID3D11Resource* res = nullptr;
     gameDsv->GetResource(&res);
@@ -250,12 +254,21 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
         }
     }
     ID3D11DepthStencilView* out = nullptr;
-    if (!why) {
+    if (!why && !vp) {
         c->CopyResource(s->src, tex);
+        g_earlyScratch = s;
+        g_earlyDepth = tex;
+        tex = nullptr;  // transfer the reference
+    } else if (!why) {
+        // Only reuse this group's copy for the same texture and view. A different first
+        // draw may overwrite the scratch, so consume the snapshot even on a mismatch.
+        if (tex != g_earlyDepth || s != g_earlyScratch) c->CopyResource(s->src, tex);
+        Rel(g_earlyDepth);
+        g_earlyScratch = nullptr;
         if (td.ArraySize > 1) c->CopyResource(s->mid, tex);  // the other slices as they are
-        const UINT l = (UINT)std::max(0.0f, vp.TopLeftX), t = (UINT)std::max(0.0f, vp.TopLeftY);
-        const UINT r = std::min(td.Width, (UINT)(vp.TopLeftX + vp.Width));
-        const UINT b = std::min(td.Height, (UINT)(vp.TopLeftY + vp.Height));
+        const UINT l = (UINT)std::max(0.0f, vp->TopLeftX), t = (UINT)std::max(0.0f, vp->TopLeftY);
+        const UINT r = std::min(td.Width, (UINT)(vp->TopLeftX + vp->Width));
+        const UINT b = std::min(td.Height, (UINT)(vp->TopLeftY + vp->Height));
         struct {
             uint32_t origin[2], size[2], tex[2], slice;
             int32_t radius;
@@ -319,6 +332,8 @@ void NoteLayer(ID3D11PixelShader* ps, int index) {
 int g_curIndex = -1;  // the bound layer shader's slot
 
 void ResetGroup() {
+    Rel(g_earlyDepth);
+    g_earlyScratch = nullptr;
     g_afterSharpen = false;
     g_sharpTarget = nullptr;
     g_curLayer = false;
@@ -383,11 +398,18 @@ bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
         if (g_curSharp) {
             if (!g_afterSharpen) {
                 ID3D11RenderTargetView* rtv = nullptr;
-                c->OMGetRenderTargets(1, &rtv, nullptr);
+                ID3D11DepthStencilView* depth = nullptr;
+                c->OMGetRenderTargets(1, &rtv, &depth);
                 ID3D11Resource* res = nullptr;
                 if (rtv) rtv->GetResource(&res);
                 g_sharpTarget = res;
                 g_afterSharpen = res != nullptr;
+                // #100: the upscaled D32 can read entirely zero by the first glass draw.
+                // Move the existing copy to sharpen while the scene depth is still valid.
+                if (g_afterSharpen && depth && clones::SrPostNow() && dlaa::GetUpscalerSwitch() == 0 &&
+                    DepthRadius() > 0)
+                    MakeGlassDepth(c, depth, nullptr, 0);
+                Rel(depth);
                 Rel(res);
                 Rel(rtv);
             }
@@ -414,7 +436,7 @@ bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
                     D3D11_VIEWPORT vp{};
                     UINT nvp = 1;
                     c->RSGetViewports(&nvp, &vp);
-                    g_dilDsv = nvp ? MakeGlassDepth(c, dsv, vp, radius) : nullptr;
+                    g_dilDsv = nvp ? MakeGlassDepth(c, dsv, &vp, radius) : nullptr;
                     g_dilFor = dsv;
                     g_dilTried = true;
                 }
