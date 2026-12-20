@@ -3599,6 +3599,49 @@ int CarryList(ID3D11Texture2D** clone, ID3D11Resource** dest, int max, UINT* src
     return n;
 }
 
+DXGI_FORMAT TargetViewFormat(ID3D11Resource* tex) {
+    DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN;
+    if (!tex) return f;
+    Protect("TargetViewFormat", [&] {
+        std::lock_guard lock(g_cm);
+        auto ofTex = [](const Tex& t, ID3D11Resource* r) {
+            if (r == t.res) return true;
+            for (ID3D11Texture2D* c : t.clone)
+                if (c && (ID3D11Resource*)c == r) return true;
+            for (ID3D11Texture2D* c : t.twin)
+                if (c && (ID3D11Resource*)c == r) return true;
+            return false;
+        };
+        const Tex* owner = nullptr;
+        for (auto& [obj, t] : g_tex)
+            if (ofTex(t, tex)) {
+                owner = &t;
+                break;
+            }
+        if (!owner) return;
+        for (const SetState& s : g_set)
+            for (const auto& [view, tg] : s.targets) {
+                ID3D11RenderTargetView* rtv = nullptr;
+                if (FAILED(static_cast<IUnknown*>(view)->QueryInterface(__uuidof(ID3D11RenderTargetView),
+                                                                         (void**)&rtv)) ||
+                    !rtv)
+                    continue;
+                ID3D11Resource* r = nullptr;
+                rtv->GetResource(&r);
+                D3D11_RENDER_TARGET_VIEW_DESC d{};
+                rtv->GetDesc(&d);
+                rtv->Release();
+                const bool mine = r && ofTex(*owner, r);
+                if (r) r->Release();
+                if (mine) {
+                    f = d.Format;
+                    return;
+                }
+            }
+    });
+    return f;
+}
+
 bool SrPostNow() { return g_postVp.load(std::memory_order_relaxed); }
 
 bool SrGroupNow(SrGroup& out) {

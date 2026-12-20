@@ -40,6 +40,7 @@
 #include "dlaa_mask_cs.h"     // kDlaaMaskCS
 #include "sr_color_ps.h"       // kSrColorPS (fxc from shaders/sr.hlsl)
 #include "sr_depth_ps.h"       // kSrDepthPS
+#include "sr_smooth_ps.h"      // kSrSmoothPS
 #include "sr_vs.h"             // kSrVS
 #endif
 
@@ -1022,8 +1023,9 @@ void ReleasePending() {
 // ---------------------------------------------------------------- DLSS SR: carry clones into the originals
 
 // A texture the passes after the TAA resolve need (clones::CarryList) is stretched from its clone at the render size
-// into the original at the eye size (shaders/sr.hlsl): colors linear, one-channel data and depth from the nearest texel,
-// depth through SV_Depth (no stencil: the scene's depth has none). Views per pair, made once per clone generation.
+// into the original at the eye size (shaders/sr.hlsl): colors linear, 16-bit one-channel color targets through a cubic
+// B-spline, other one-channel data and depth from the nearest texel, depth through SV_Depth (no stencil: the scene's
+// depth has none). Views per pair, made once per clone generation.
 struct CarryViews {
     ID3D11Resource* src = nullptr;  // clone (only compared)
     ID3D11Resource* dst = nullptr;  // original (only compared)
@@ -1032,7 +1034,8 @@ struct CarryViews {
     ID3D11RenderTargetView* rtv = nullptr;
     ID3D11DepthStencilView* dsv = nullptr;
     bool linear = false;
-    bool skip = false;  // cannot be carried (logged once)
+    bool smooth = false;  // through the B-spline (with the linear sampler)
+    bool skip = false;    // cannot be carried (logged once)
     UINT w = 0, h = 0;
 };
 std::vector<CarryViews> g_carry;
@@ -1040,6 +1043,7 @@ uint32_t g_carryGen = 0;
 ID3D11VertexShader* g_carryVs = nullptr;
 ID3D11PixelShader* g_carryColorPs = nullptr;
 ID3D11PixelShader* g_carryDepthPs = nullptr;
+ID3D11PixelShader* g_carrySmoothPs = nullptr;
 ID3D11SamplerState* g_carryLinear = nullptr;
 ID3D11SamplerState* g_carryPoint = nullptr;
 ID3D11RasterizerState* g_carryRs = nullptr;
@@ -1063,6 +1067,7 @@ void DropCarry() {
     SafeRelease(g_carryVs);
     SafeRelease(g_carryColorPs);
     SafeRelease(g_carryDepthPs);
+    SafeRelease(g_carrySmoothPs);
     SafeRelease(g_carryLinear);
     SafeRelease(g_carryPoint);
     SafeRelease(g_carryRs);
@@ -1096,6 +1101,7 @@ bool EnsureCarry() {
     const bool ok = SUCCEEDED(g_dev->CreateVertexShader(kSrVS, sizeof(kSrVS), nullptr, &g_carryVs)) &&
                     SUCCEEDED(g_dev->CreatePixelShader(kSrColorPS, sizeof(kSrColorPS), nullptr, &g_carryColorPs)) &&
                     SUCCEEDED(g_dev->CreatePixelShader(kSrDepthPS, sizeof(kSrDepthPS), nullptr, &g_carryDepthPs)) &&
+                    SUCCEEDED(g_dev->CreatePixelShader(kSrSmoothPS, sizeof(kSrSmoothPS), nullptr, &g_carrySmoothPs)) &&
                     SUCCEEDED(g_dev->CreateSamplerState(&sd, &g_carryLinear)) &&
                     SUCCEEDED(g_dev->CreateSamplerState(&sp, &g_carryPoint)) &&
                     SUCCEEDED(g_dev->CreateRasterizerState(&rd, &g_carryRs)) &&
@@ -1184,6 +1190,17 @@ bool IsLinearColor(DXGI_FORMAT f) {
     }
 }
 
+// One-channel 16-bit color the game renders as float or unorm (the god ray mask, a quarter of the scene): the typed
+// format it renders through, for the B-spline carry; unknown for anything else. From the nearest texel the mask's texels
+// become blocks of 1 / render scale pixels around the sun, and a linear carry leaves corners at the texel edges in the
+// contour where the sun's glow saturates.
+DXGI_FORMAT SmoothOneChannel(ID3D11Texture2D* src, const D3D11_TEXTURE2D_DESC& sd) {
+    if (!(sd.BindFlags & D3D11_BIND_RENDER_TARGET)) return DXGI_FORMAT_UNKNOWN;
+    DXGI_FORMAT f = sd.Format;
+    if (f == DXGI_FORMAT_R16_TYPELESS) f = clones::TargetViewFormat(src);
+    return f == DXGI_FORMAT_R16_FLOAT || f == DXGI_FORMAT_R16_UNORM ? f : DXGI_FORMAT_UNKNOWN;
+}
+
 // `exactFmt` (unknown: none): the typed format the game reads `src` through, carried bit for bit in it from the nearest
 // texel (the TAA resolve's normal/stencil: a typeless texture the game views as UNORM, stencil bits in .w).
 CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT srcSlice, UINT dstSlice,
@@ -1202,6 +1219,7 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
     src->GetDesc(&sd);
     const char* why = nullptr;
     bool exact = false;
+    DXGI_FORMAT smooth = DXGI_FORMAT_UNKNOWN;
     if (FAILED(dstRes->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dst)) || !dst) {
         why = "not a 2D texture";
     } else {
@@ -1209,7 +1227,8 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
         const bool depth = (dd.BindFlags & D3D11_BIND_DEPTH_STENCIL) != 0;
         exact = !depth && exactFmt != DXGI_FORMAT_UNKNOWN && sd.Format == dd.Format && IsTypeless(sd.Format) &&
                 !IsIntFormat(exactFmt);
-        const DXGI_FORMAT rf = exact ? exactFmt : ReadFormat(sd.Format);
+        smooth = !depth && !exact && sd.Format == dd.Format ? SmoothOneChannel(src, sd) : DXGI_FORMAT_UNKNOWN;
+        const DXGI_FORMAT rf = exact ? exactFmt : smooth != DXGI_FORMAT_UNKNOWN ? smooth : ReadFormat(sd.Format);
         if (sd.SampleDesc.Count != 1 || dd.SampleDesc.Count != 1)
             why = "multisampled";
         // B20 K5b: a slice of a three-slice array (a focus scene clone of ours, focus's slice of an engine array)
@@ -1245,7 +1264,7 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
                 hr = g_dev->CreateDepthStencilView(dst, &d, &v.dsv);
             } else if (SUCCEEDED(hr)) {
                 D3D11_RENDER_TARGET_VIEW_DESC r{};
-                r.Format = exact ? exactFmt : ReadFormat(dd.Format);
+                r.Format = exact ? exactFmt : smooth != DXGI_FORMAT_UNKNOWN ? smooth : ReadFormat(dd.Format);
                 if (dd.ArraySize != 1) {
                     r.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
                     r.Texture2DArray = {0, dstSlice, 1};
@@ -1255,7 +1274,8 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
                 hr = g_dev->CreateRenderTargetView(dst, &r, &v.rtv);
             }
             if (FAILED(hr)) why = "its views could not be made";
-            v.linear = !depth && !exact && IsLinearColor(rf);
+            v.smooth = !depth && !exact && smooth != DXGI_FORMAT_UNKNOWN;
+            v.linear = v.smooth || (!depth && !exact && IsLinearColor(rf));
             v.w = dd.Width;
             v.h = dd.Height;
         }
@@ -1269,8 +1289,11 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
     Log("DLAA: DLSS SR: carry %ux%u fmt %d%s -> %ux%u fmt %d%s (%s%s): %s", sd.Width, sd.Height, (int)sd.Format,
         sd.ArraySize != 1 ? (" slice " + std::to_string(srcSlice)).c_str() : "", dd.Width, dd.Height, (int)dd.Format,
         dd.ArraySize != 1 ? (" slice " + std::to_string(dstSlice)).c_str() : "",
-        v.dsv ? "depth" : v.linear ? "linear" : "nearest",
-        exact ? (", the TAA resolve's view format " + std::to_string((int)exactFmt)).c_str() : "", why ? why : "ok");
+        v.dsv ? "depth" : v.smooth ? "B-spline" : v.linear ? "linear" : "nearest",
+        exact                             ? (", the TAA resolve's view format " + std::to_string((int)exactFmt)).c_str()
+        : smooth != DXGI_FORMAT_UNKNOWN ? (", one channel as the game's target format " + std::to_string((int)smooth)).c_str()
+                                          : "",
+        why ? why : "ok");
     if (!why && dd.MipLevels > 1) Log("DLAA: DLSS SR: only mip 0 of that texture is carried (%u mips)", dd.MipLevels);
     SafeRelease(dst);
     return &v;
@@ -1327,7 +1350,7 @@ void Carry(ID3D11DeviceContext* c) {
             } else {
                 c->OMSetRenderTargets(1, &v->rtv, nullptr);
                 c->OMSetDepthStencilState(g_carryNoDepth, 0);
-                c->PSSetShader(g_carryColorPs, nullptr, 0);
+                c->PSSetShader(v->smooth ? g_carrySmoothPs : g_carryColorPs, nullptr, 0);
                 c->PSSetSamplers(0, 1, v->linear ? &g_carryLinear : &g_carryPoint);
             }
             c->PSSetShaderResources(0, 1, &v->srv);

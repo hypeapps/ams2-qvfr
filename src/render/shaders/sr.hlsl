@@ -1,7 +1,8 @@
 // DLSS SR (sr.h, dlaa.cpp): at the TAA resolve the textures the passes after TAA need are carried from their clones at
 // the render size into the originals at the eye size. One full-screen triangle into the original: colors through the
-// sampler bound (linear for color formats, point for one-channel data such as linear depth), depth with SV_Depth from
-// the nearest texel (no blending of depths at edges).
+// sampler bound (linear for color formats, point for one-channel data such as linear depth), 16-bit one-channel color
+// targets such as the god ray mask through a cubic B-spline (PSSmooth), depth with SV_Depth from the nearest texel (no
+// blending of depths at edges).
 
 Texture2D<float4> src : register(t0);
 SamplerState samp : register(s0);
@@ -20,6 +21,29 @@ VsOut VSFull(uint id : SV_VertexID) {
 
 float4 PSColor(VsOut i) : SV_Target {
     return src.SampleLevel(samp, i.uv, 0);
+}
+
+// Cubic B-spline from four bilinear taps (`samp` linear): no creases at the source's texel edges, so a contour of the
+// god ray mask (the edge where the sun's glow saturates) stays round instead of following the texel grid.
+float4 PSSmooth(VsOut i) : SV_Target {
+    float w, h;
+    src.GetDimensions(w, h);
+    const float2 size = float2(w, h);
+    const float2 p = i.uv * size - 0.5;
+    const float2 b = floor(p);
+    const float2 f = p - b;
+    const float2 f2 = f * f, f3 = f2 * f;
+    const float2 w0 = (-f3 + 3 * f2 - 3 * f + 1) / 6;
+    const float2 w1 = (3 * f3 - 6 * f2 + 4) / 6;
+    const float2 w2 = (-3 * f3 + 3 * f2 + 3 * f + 1) / 6;
+    const float2 w3 = f3 / 6;
+    const float2 g0 = w0 + w1, g1 = w2 + w3;
+    const float2 uv0 = (b - 0.5 + w1 / g0) / size;  // texels b - 1 and b
+    const float2 uv1 = (b + 1.5 + w3 / g1) / size;  // texels b + 1 and b + 2
+    return g0.y * (g0.x * src.SampleLevel(samp, float2(uv0.x, uv0.y), 0) +
+                   g1.x * src.SampleLevel(samp, float2(uv1.x, uv0.y), 0)) +
+           g1.y * (g0.x * src.SampleLevel(samp, float2(uv0.x, uv1.y), 0) +
+                   g1.x * src.SampleLevel(samp, float2(uv1.x, uv1.y), 0));
 }
 
 float PSDepth(VsOut i) : SV_Depth {
