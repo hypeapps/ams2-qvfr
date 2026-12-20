@@ -29,6 +29,7 @@
 #include "quad.h"
 #include "samplers.h"
 #include "sr.h"
+#include "sr_cb.h"
 #include "sun_fx.h"
 
 #ifdef QVFR_HAVE_DLSS
@@ -2191,6 +2192,7 @@ void After(ID3D11DeviceContext* c) {
 void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT start, INT base) {
     hookprof::Scope prof(hookprof::KDraw);
     if (n <= 6 && farplane::Wanted() && c == gpu::Context()) farplane::OnDraw(c);
+    srcb::OnDraw(c);  // stereo DLSS SR: after the TAA resolve, the constants at the view size
     if (Replace(c, n)) return;
     {
         hookprof::Orig o;

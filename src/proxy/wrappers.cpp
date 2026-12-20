@@ -93,6 +93,7 @@ void LogCallStats(bool totals) {
     callers::LogStats(totals);
     probe::LogStats(totals);
     quad::LogStats(totals);
+    sr::LogStats(totals);
     dlaa::LogStats(totals);
     fgsource::LogStats(totals);
     samplers::LogStats(totals);

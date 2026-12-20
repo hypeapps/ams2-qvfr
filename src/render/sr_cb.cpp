@@ -24,8 +24,8 @@ namespace {
 constexpr UINT kFirstSlot = 10, kSlotCount = 4;  // the engine's constant buffer banks with the view's sizes
 constexpr UINT kMaxWindow = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
 constexpr int kMaxPairs = 48;  // FixPairs in sr.hlsl
-constexpr int kSlotMap = 14, kSlotDrawIndexedInstanced = 20, kSlotDrawInstanced = 21;  // ID3D11DeviceContext vtable
-void *g_mapFn = nullptr, *g_diiFn = nullptr, *g_diFn = nullptr;                          // Prepare
+constexpr int kSlotDraw = 13, kSlotMap = 14, kSlotDrawIndexedInstanced = 20, kSlotDrawInstanced = 21;  // vtable
+void *g_drawFn = nullptr, *g_mapFn = nullptr, *g_diiFn = nullptr, *g_diFn = nullptr;                      // Prepare
 // The engine writes its frame's constants once into a 64 MB dynamic buffer and the passes after TAA bind windows of
 // 512 to 4096 bytes lying close together (capture ams2_msaa_high2: 19 windows of an eye in 4 such blocks). One block is
 // fixed once and serves every window inside it. D3D11.1 windows start and end on this grid.
@@ -66,10 +66,12 @@ uint64_t g_blocks = 0, g_windows = 0, g_draws = 0, g_failed = 0, g_dropped = 0; 
 uint64_t g_blocksTot = 0, g_windowsTot = 0, g_drawsTot = 0, g_failedTot = 0, g_droppedTot = 0;
 uint64_t g_testBlocks = 0;
 
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 using DiiFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
 using DiFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
 using MapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP, UINT,
                                           D3D11_MAPPED_SUBRESOURCE*);
+DrawFn o_draw = nullptr;
 DiiFn o_dii = nullptr;
 DiFn o_di = nullptr;
 MapFn o_map = nullptr;
@@ -317,6 +319,11 @@ void Fix(ID3D11DeviceContext* c) {
     dev->Release();
 }
 
+void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT n, UINT start) {
+    OnDraw(c);
+    o_draw(c, n, start);
+}
+
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT inst, UINT start, INT base,
                                               UINT startInst) {
     OnDraw(c);
@@ -368,12 +375,13 @@ bool AvoidAmbiguous(uint32_t& rw, uint32_t& rh, uint32_t ow, uint32_t oh) {
 void Prepare(ID3D11DeviceContext* imm) {
     if (!imm || g_mapFn) return;
     void** vt = *(void***)imm;
+    g_drawFn = vt[kSlotDraw];
     g_mapFn = vt[kSlotMap];
     g_diiFn = vt[kSlotDrawIndexedInstanced];
     g_diFn = vt[kSlotDrawInstanced];
 }
 
-void Install(ID3D11DeviceContext* imm, bool hookDraws) {
+void Install(ID3D11DeviceContext* imm, bool hookDraws, bool hookDraw) {
     if (g_installed || !imm) return;
     Prepare(imm);
     g_installed = true;
@@ -387,13 +395,15 @@ void Install(ID3D11DeviceContext* imm, bool hookDraws) {
         const bool a =
             !hookDraws || hooks::CreateAt(g_diiFn, (void*)D_DrawIndexedInstanced, (void**)&o_dii, "DrawIndexedInstanced");
         const bool b = !hookDraws || hooks::CreateAt(g_diFn, (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
+        const bool d = !hookDraw || hooks::CreateAt(g_drawFn, (void*)D_Draw, (void**)&o_draw, "Draw");
         g_shareBlocks = hooks::CreateAt(g_mapFn, (void*)D_Map, (void**)&o_map, "Map");
         g_on = Cfg().srCbFix;
         Log("SR constants fix: %s; after the TAA resolve the windows of VS and PS constant buffer slots %u..%u get the view "
-            "size in place of the render size; %s; instanced draw hooks %s; hotkey 0x%X+0x%X",
+            "size in place of the render size; %s; instanced draw hooks %s; Draw hook %s; hotkey 0x%X+0x%X",
             g_on.load() ? "on" : "off ([debug] sr_cb_fix=0)", kFirstSlot, kFirstSlot + kSlotCount - 1,
             g_shareBlocks ? "fixed in shared blocks" : "no Map hook, every window fixed on its own",
-            !hookDraws ? "from mvr_pass" : a && b ? "installed" : "INCOMPLETE", Cfg().srProbeKeyMod, Cfg().srCbFixKey);
+            !hookDraws ? "from mvr_pass" : a && b ? "installed" : "INCOMPLETE",
+            !hookDraw ? "from sun_fx" : d ? "installed" : "FAILED", Cfg().srProbeKeyMod, Cfg().srCbFixKey);
     });
 }
 

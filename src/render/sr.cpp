@@ -15,6 +15,7 @@
 #include "hook_prof.h"
 #include "hooks.h"
 #include "shots.h"
+#include "sr_cb.h"
 
 namespace qvfr::sr {
 
@@ -32,6 +33,7 @@ std::vector<void*> g_begin, g_end;  // the VR graph's CBeginEye and CEndEye task
 thread_local bool t_inBuilder = false;
 uint32_t g_gameW = 0, g_gameH = 0;
 uint32_t g_sceneW = 0, g_sceneH = 0;  // the render size given to the clones
+uint32_t g_askedW = 0, g_askedH = 0;  // the render size at the scale asked for (before AvoidAmbiguous)
 uint64_t g_groups = 0, g_groupsTot = 0, g_other = 0;
 // Render thread: the VR eye group being executed (its index among the graph's CBeginEye tasks), -1 outside one.
 int g_eye = -1;
@@ -196,6 +198,9 @@ void EnsureD3DHooks() {
                                     "OMSetRenderTargets");
     Log("DLSS SR: D3D11 OMSetRenderTargets hook %s on immediate context %p", ok ? "installed" : "FAILED", (void*)imm);
     if (!ok) g_on = false;
+    // The passes after TAA were recorded with the render size in their constants: light glows and soft particles read
+    // the depth at the wrong place and showed through the cars. DrawIndexed reaches it from dlaa.cpp's hook.
+    srcb::Install(imm, true, true);
 }
 
 }  // namespace
@@ -253,7 +258,16 @@ namespace {
 // The scene phase at the render scale of the eye size, in the outer scene set.
 void ApplyScale() {
     const float s = Cfg().dlaaRenderScale;
-    const uint32_t rw = std::max(16u, (uint32_t)(g_gameW * s + 0.5f)), rh = std::max(16u, (uint32_t)(g_gameH * s + 0.5f));
+    const uint32_t aw = std::max(16u, (uint32_t)(g_gameW * s + 0.5f)), ah = std::max(16u, (uint32_t)(g_gameH * s + 0.5f));
+    if (aw == g_askedW && ah == g_askedH) return;
+    g_askedW = aw;
+    g_askedH = ah;
+    uint32_t rw = aw, rh = ah;
+    // The constants fix after TAA (sr_cb.h) tells render-size values from view-size ones by value alone.
+    if (srcb::AvoidAmbiguous(rw, rh, g_gameW, g_gameH))
+        Log("DLSS SR: scene at %u x %u in place of %u x %u: at the scale asked for, size constants of the passes after TAA "
+            "would be taken for the render size",
+            rw, rh, aw, ah);
     if (rw == g_sceneW && rh == g_sceneH) return;
     const bool live = g_sceneW != 0;
     g_sceneW = rw;
@@ -273,7 +287,7 @@ void NoteGameSize(uint32_t w, uint32_t h) {
         g_gameW = w;
         g_gameH = h;
         clones::SetSizes(w, h, w, h, w, h);  // the view size is the game's: no post set
-        g_sceneW = g_sceneH = 0;
+        g_sceneW = g_sceneH = g_askedW = g_askedH = 0;
         ApplyScale();
     });
 }
@@ -282,6 +296,7 @@ void OnFrameStart(bool wanted) {
     if (!g_installed) return;
     Guard("frame", [&] {
         EnsureD3DHooks();
+        srcb::OnFrameStart();       // its setting and hotkey; this frame's fixed blocks go
         if (g_gameW) ApplyScale();  // a DLSS mode picked while the game runs
         clones::OnFrameStart(gpu::Context(), wanted && g_on.load(std::memory_order_relaxed));
     });
@@ -314,7 +329,13 @@ void Shutdown() {
             (unsigned long long)g_other);
         g_groups = g_other = 0;
     });
+    srcb::Shutdown();
     clones::Shutdown();
+}
+
+void LogStats(bool totals) {
+    if (!g_installed) return;
+    srcb::LogStats(totals);
 }
 
 }  // namespace qvfr::sr

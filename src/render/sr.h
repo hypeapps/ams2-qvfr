@@ -26,5 +26,6 @@ void OnFrameStart(bool wanted);
 void ShotDlss(ID3D11DeviceContext* c, ID3D11Resource* in, ID3D11Resource* out);  // dlaa.cpp, right after DLSS SR
 void OnSubmit(int eye, void* d3dTexture);  // IVRCompositor::Submit, before the real call (render thread)
 void Shutdown();                         // VR_Shutdown
+void LogStats(bool totals);              // stats interval: the constants fix after TAA (sr_cb.h)
 
 }  // namespace qvfr::sr
