@@ -160,6 +160,7 @@ int RunFarPlane();  // far_plane_smoke.cpp
 int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
+bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -2393,7 +2394,9 @@ int RunClones() {
     expect(cl::SceneEnd(ctx) && !cl::SceneIn() && T.at<void*>(0x58) == texT && devSize(0)[0] == 64 &&
                RS.at<uint16_t>(0x24) == 64,
            "SR outer after TAA: originals and the game size");
+    expect(CheckGlassDepth(dev, ctx, true), "SR glass uses sharpen depth only on the matching resource");
     cl::EndGroup(ctx);
+    expect(CheckGlassDepth(dev, ctx, false), "outside SR glass uses current depth");
     // Focus: the scene set with the TAA target in focus's post clone, then the post set at the TAA draw.
     cl::BeginGroup(ctx, cl::Focus);
     ID3D11Texture2D* hstPost = Hst.at<ID3D11Texture2D*>(0x58);
