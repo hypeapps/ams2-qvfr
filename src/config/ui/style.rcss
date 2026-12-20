@@ -214,6 +214,9 @@ h1 {
     padding: 12dp 0;
     border-top: 1dp #ffffff14;
 }
+/* Not in effect now (the callback refuses a change too). */
+.row.off { opacity: 0.4; }
+.row.off input.checkbox { cursor: default; }
 /* Two sets of the same values (with and without eye tracking) side by side. */
 .panels { display: flex; flex-direction: row; margin: 4dp -8dp 12dp -8dp; }
 .panel {
