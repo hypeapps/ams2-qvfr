@@ -989,7 +989,7 @@ struct FwdStats {
     uint64_t liveTracks = 0, liveTrackFails = 0;  // live track maps read in the focus window for view 1
     uint64_t copyIns = 0, clearFills = 0, msTargets = 0, colorSkips = 0;  // B12 (Pass)
     uint64_t sliceTargets[2] = {}, sliceClears = 0;  // B12 step 5 (Pass), per eye
-    uint64_t focusDepthClears = 0;  // MSAA depth initialized without an in-pass clear (#89)
+    uint64_t focusDepthClears = 0;  // MSAA depth initialized without an in-pass clear
     // Targets of another size drawn with two views (Pass::other): passes per eye, draws, targets into focus's clones.
     uint64_t otherPasses[2] = {}, otherDraws = 0, otherTargets = 0;
     double ms[2] = {};
@@ -1918,7 +1918,7 @@ const char* FillOtherSlice1(ID3D11DeviceContext* c, Copy& cp, bool skip) {
 }
 
 // AMS2's MSAA forward pass starts at far depth (D32, LESS_EQUAL). A clear before the task reaches only
-// slice 0. Without an in-pass clear, last frame's focus depth can reject even the sky (#89).
+// slice 0. Without an in-pass clear, last frame's focus depth can reject even the sky.
 bool ClearFocusDepth(ID3D11DeviceContext* c, const Copy& cp, UINT slice) {
     D3D11_DEPTH_STENCIL_VIEW_DESC d{};
     d.Format = DXGI_FORMAT_D32_FLOAT;

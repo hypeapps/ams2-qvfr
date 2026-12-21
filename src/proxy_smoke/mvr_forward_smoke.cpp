@@ -642,7 +642,7 @@ void BindTint(ID3D11DeviceContext* c) {
 // How the multisampled pass starts: 0 over what the earlier tasks left, 1 binds its targets and clears all of them first
 // (as a game's forward pass may), 2 clears only its depth and first draws an opaque full-screen background without depth
 // writes (AMS2's forward pass with MSAA: the sky dome; mvr_ms_color_skip), 3 like 2 but outer's depth was cleared
-// before the task, when only slice 0 was visible (#89).
+// before the task, when only slice 0 was visible.
 int g_msMode = 0;
 // B20 K5a: added to the multisampled pass's viewport width (the clones' viewport fix in the game scales 2117 to
 // 1996.0001: the module must still take it for outer's size).
