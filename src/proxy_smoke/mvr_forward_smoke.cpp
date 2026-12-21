@@ -641,7 +641,8 @@ void BindTint(ID3D11DeviceContext* c) {
 
 // How the multisampled pass starts: 0 over what the earlier tasks left, 1 binds its targets and clears all of them first
 // (as a game's forward pass may), 2 clears only its depth and first draws an opaque full-screen background without depth
-// writes (AMS2's forward pass with MSAA: the sky dome; mvr_ms_color_skip).
+// writes (AMS2's forward pass with MSAA: the sky dome; mvr_ms_color_skip), 3 like 2 but outer's depth was cleared
+// before the task, when only slice 0 was visible (#89).
 int g_msMode = 0;
 // B20 K5a: added to the multisampled pass's viewport width (the clones' viewport fix in the game scales 2117 to
 // 1996.0001: the module must still take it for outer's size).
@@ -657,7 +658,7 @@ void DrawForwardMs(const Set& s, const MsSet& m) {
     ID3D11RenderTargetView* rtv = m.rtv.Get();
     c->OMSetRenderTargets(1, &rtv, m.dsv.Get());
     if (g_msMode == 1) c->ClearRenderTargetView(rtv, kMsClearColor);
-    if (g_msMode != 0) c->ClearDepthStencilView(m.dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+    if (g_msMode == 1 || g_msMode == 2) c->ClearDepthStencilView(m.dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
     D3D11_VIEWPORT vp{0, 0, (float)s.w + g_msVpExtra, (float)s.h, 0, 1};
     if (g_msVpRaw && o_vp)
         o_vp(c, 1, &vp);
@@ -665,7 +666,7 @@ void DrawForwardMs(const Set& s, const MsSet& m) {
         c->RSSetViewports(1, &vp);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->IASetInputLayout(nullptr);
-    if (g_msMode == 2) {  // the background over every sample (its old color must not matter)
+    if (g_msMode >= 2) {  // the background over every sample (its old color must not matter)
         c->OMSetDepthStencilState(g_msBgDs.Get(), 0);
         c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         c->RSSetState(g_s.rs.Get());
@@ -884,7 +885,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
     }
     // B12 step 5 (mvr_ms_slices): outer's targets as three-slice arrays whose slices 1 and 2 are focus L's and focus
     // R's clones (the stand-in for clones::FocusSlice). Outer L's live pass, then outer R's in the same frame (same
-    // window), for the two passes that clear (1 all, 2 the depth and a background): slice 0 as without the module after
+    // window), for modes 1-3 (including a depth clear before the task): slice 0 as without the module after
     // each, slice 1 (focus L) as focus's own pass after outer R's pass too, slice 2 (focus R) the same; nothing copied
     // in or out; each pass clears only slice 0 and its own slice.
     static ID3D11Resource* s_arr3[2] = {};
@@ -895,7 +896,20 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         bool ran[2] = {};
         std::vector<uint64_t> outerC, outerD, s1C, s1D, s2C, s2D;
     };
-    constexpr int kSliceRuns = 2;
+    constexpr int kSliceRuns = 3;
+    struct SliceCase {
+        const char* label;
+        int reference;
+        unsigned gameClears, fallbackClears;
+        bool Check(const qvfr::mvrpass::TestLiveState& pass) const {
+            return pass.sliceClears == gameClears && pass.focusDepthClears == fallbackClears;
+        }
+    };
+    constexpr SliceCase cases[kSliceRuns] = {
+        {"cleared first", 1, 2, 0},
+        {"depth cleared and a background first", 2, 1, 0},
+        {"outer depth cleared before the task", 2, 0, 1},
+    };
     SliceRun srun[kSliceRuns];
     // The corner of a slice read by ReadMs (samples side by side): kFW x kFH pixels.
     auto corner = [](const std::vector<uint64_t>& v) {
@@ -906,7 +920,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         return out;
     };
     {
-        // Slices 1 and 2 start stale (another color, the far depth).
+        // Slices 1 and 2 start stale. In run 3 even the sky fails the depth test unless focus gets a fresh depth.
         D3D11_RENDER_TARGET_VIEW_DESC rv{};
         rv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         rv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
@@ -924,7 +938,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
             g_msMode = k + 1;
             g_msGame = arr3Game;
             if (allR) ctx->ClearRenderTargetView(allR.Get(), kFocusColor);
-            if (allD) ctx->ClearDepthStencilView(allD.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
+            if (allD) ctx->ClearDepthStencilView(allD.Get(), D3D11_CLEAR_DEPTH, g_msMode == 3 ? 0.0f : 0.5f, 0);
             restore(g_msGame);
             const qvfr::mvrpass::NativeFn isArr = [](ID3D11Resource* x) {
                 return x && (x == s_arr3[0] || x == s_arr3[1]);
@@ -943,6 +957,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
             qvfr::mvrpass::TestEarlyMark(1);
             for (int eye = 0; eye < 2; ++eye) {
                 if (eye == 1) restore(g_msGame);  // outer R starts from what its earlier tasks left in slice 0
+                if (g_msMode == 3) ctx->ClearDepthStencilView(g_msGame.dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
                 FakeTask t{g_vtPhase3Ms};
                 m.ran[eye] = !qvfr::mvrpass::BeforeTask((uint8_t*)&t, eye);
                 if (m.ran[eye]) RunTask(t);
@@ -1002,7 +1017,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         dev->CreateDepthStencilView(cornerArr.depth.Get(), &dv, &allD);
         auto startOc = [&](MsSet& m) {  // outer's targets as its earlier tasks left them
             ctx->ClearRenderTargetView(m.rtv.Get(), kOuterColor);
-            ctx->ClearDepthStencilView(m.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+            ctx->ClearDepthStencilView(m.dsv.Get(), D3D11_CLEAR_DEPTH, g_msMode == 3 ? 1.0f : kDepthLeft, 0);
         };
         for (int k = 0; k < kSliceRuns; ++k) {
             CornerRun& m = crun[k];
@@ -1121,7 +1136,7 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
     }
     for (int k = 0; k < kSliceRuns; ++k) {
         const SliceRun& m = srun[k];
-        const int ref = k + 1;  // the reference pass of the same kind
+        const int ref = cases[k].reference;
         int outer = 0, covered = 0;
         int cBig[2] = {}, dOff[2] = {};
         float cMax[2] = {};
@@ -1142,28 +1157,29 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
                     dOff[i] += std::fabs(AsFloat((*sd[i])[j]) - AsFloat(refFD[ref][j])) > 1e-5f;
                 }
         }
-        const unsigned clears = k == 0 ? 2 : 1;  // run 1 clears the color and the depth, run 2 the depth
         const bool counts = m.ran[0] && m.ran[1] && m.l.passes == 1 && m.l.ok == 1 && m.r.passes == 2 && m.r.ok == 2 &&
                             m.l.sliceTargets == 2 && m.r.sliceTargets == 2 && m.l.copyIns == 0 && m.r.copyIns == 0 &&
-                            m.l.sliceClears == clears && m.r.sliceClears == clears && m.l.native == 2 &&
+                            cases[k].Check(m.l) && cases[k].Check(m.r) && m.l.native == 2 &&
                             m.r.native == 2 && m.l.copiedBack == 0 && m.r.copiedBack == 0;
         bool runOk = sizes && counts && outer == 0 && covered > samples / 3;
         for (int i = 0; i < 2; ++i) runOk = runOk && cBig[i] * 100 <= samples && dOff[i] * 100 <= samples;
         ok = ok && runOk;
         snprintf(line, sizeof(line),
                  "  MSAA %ux three slices (B12 step 5) %s: passes L %u ok %u, then R %u ok %u%s%s; read in their slice "
-                 "L %u / R %u, copied in %u / %u, clears of their own slices %u / %u; slice 0 vs without MVR %d samples "
+                 "L %u / R %u, copied in %u / %u, clears of their own slices %u / %u, fallback depth clears %u / %u; "
+                 "slice 0 vs without MVR %d samples "
                  "differ; vs focus's own pass (%d samples, %d covered): slice 1 (focus L, after outer R's pass) color "
                  "%d by > 0.02 (max %.4f), depth %d off; slice 2 (focus R) color %d (max %.4f), depth %d (%s)\n",
-                 kMs, k == 0 ? "cleared first" : "depth cleared and a background first", m.l.passes, m.l.ok,
+                 kMs, cases[k].label, m.l.passes, m.l.ok,
                  m.r.passes - m.l.passes, m.r.ok - m.l.ok, m.r.why.empty() ? "" : ": ", m.r.why.c_str(),
-                 m.l.sliceTargets, m.r.sliceTargets, m.l.copyIns, m.r.copyIns, m.l.sliceClears, m.r.sliceClears, outer,
+                 m.l.sliceTargets, m.r.sliceTargets, m.l.copyIns, m.r.copyIns, m.l.sliceClears, m.r.sliceClears,
+                 m.l.focusDepthClears, m.r.focusDepthClears, outer,
                  samples, covered, cBig[0], cMax[0], dOff[0], cBig[1], cMax[1], dOff[1], runOk ? "OK" : "WRONG");
         text += line;
     }
     for (int k = 0; oc && k < kSliceRuns; ++k) {
         const CornerRun& m = crun[k];
-        const int ref = k + 1;
+        const int ref = cases[k].reference;
         const int osamples = (int)(oc->w * oc->h * kMs);
         int oC = 0, oD = 0, covered = 0;
         float oMax = 0, oDMax = 0;
@@ -1193,10 +1209,9 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
                     dOff[i] += std::fabs(AsFloat((*sd[i])[j]) - AsFloat(refFD[ref][j])) > 1e-5f;
                 }
         }
-        const unsigned clears = k == 0 ? 2 : 1;
         const bool counts = m.ran[0] && m.ran[1] && m.l.passes == 1 && m.l.ok == 1 && m.r.passes == 2 && m.r.ok == 2 &&
                             m.l.sliceTargets == 2 && m.r.sliceTargets == 2 && m.l.copyIns == 0 && m.r.copyIns == 0 &&
-                            m.l.sliceClears == clears && m.r.sliceClears == clears && m.l.native == 2 &&
+                            cases[k].Check(m.l) && cases[k].Check(m.r) && m.l.native == 2 &&
                             m.r.native == 2 && m.l.copiedBack == 0 && m.r.copiedBack == 0;
         bool runOk = sizes && counts && oC * 100 <= osamples && oD * 100 <= osamples && covered > samples / 3;
         for (int i = 0; i < 2; ++i) runOk = runOk && cBig[i] * 100 <= samples && dOff[i] * 100 <= samples;
@@ -1204,13 +1219,15 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
         snprintf(line, sizeof(line),
                  "  B20 K5: MSAA %ux in the corner layout (outer %ux%u as slice 0 of three-slice arrays %ux%u) %s: "
                  "passes L %u ok %u, then R %u ok %u%s%s; read in their slice L %u / R %u, copied in %u / %u, back %u / "
-                 "%u, clears of their own slices %u / %u; slice 0's corner vs outer's own pass: color %d samples by > "
+                 "%u, clears of their own slices %u / %u, fallback depth clears %u / %u; "
+                 "slice 0's corner vs outer's own pass: color %d samples by > "
                  "2/255 (max %.4f), depth %d off (max %.2g); vs focus's own pass (%d covered): slice 1 color %d by > "
                  "0.02 (max %.4f), depth %d off; slice 2 color %d (max %.4f), depth %d (%s)\n",
-                 kMs, oc->w, oc->h, kFW, kFH, k == 0 ? "cleared first" : "depth cleared and a background first",
+                 kMs, oc->w, oc->h, kFW, kFH, cases[k].label,
                  m.l.passes, m.l.ok, m.r.passes - m.l.passes, m.r.ok - m.l.ok, m.r.why.empty() ? "" : ": ",
                  m.r.why.c_str(), m.l.sliceTargets, m.r.sliceTargets, m.l.copyIns, m.r.copyIns, m.l.copiedBack,
-                 m.r.copiedBack, m.l.sliceClears, m.r.sliceClears, oC, oMax, oD, oDMax, covered, cBig[0], cMax[0],
+                 m.r.copiedBack, m.l.sliceClears, m.r.sliceClears, m.l.focusDepthClears, m.r.focusDepthClears,
+                 oC, oMax, oD, oDMax, covered, cBig[0], cMax[0],
                  dOff[0], cBig[1], cMax[1], dOff[1], runOk ? "OK" : "WRONG");
         text += line;
     }

@@ -649,7 +649,7 @@ struct Pass {
     // B12 step 5: the slice view 1 draws into (renderTargetIndexOffset[1]): 2 in outer R's live forward pass on
     // three-slice arrays, else 1. sliceTargets: targets whose focus clone is that slice (no copy in or out).
     NvU32 viewSlice = 1;
-    unsigned sliceTargets = 0, sliceClears = 0;
+    unsigned sliceTargets = 0, sliceClears = 0, focusDepthClears = 0;
     // The forward pass also binds targets of other sizes (in the game a 1/2 size f9 with its own depth, run of
     // 2026-11-07 12:44): MVR pauses while they are bound (the game's views, one view) and goes on at the next bind with
     // an outer-size target.
@@ -989,6 +989,7 @@ struct FwdStats {
     uint64_t liveTracks = 0, liveTrackFails = 0;  // live track maps read in the focus window for view 1
     uint64_t copyIns = 0, clearFills = 0, msTargets = 0, colorSkips = 0;  // B12 (Pass)
     uint64_t sliceTargets[2] = {}, sliceClears = 0;  // B12 step 5 (Pass), per eye
+    uint64_t focusDepthClears = 0;  // MSAA depth initialized without an in-pass clear (#89)
     // Targets of another size drawn with two views (Pass::other): passes per eye, draws, targets into focus's clones.
     uint64_t otherPasses[2] = {}, otherDraws = 0, otherTargets = 0;
     double ms[2] = {};
@@ -1002,6 +1003,7 @@ struct TestLive {
     unsigned native = 0, copiedBack = 0;  // B17: the last live pass's targets that were the game's arrays, copied back
     unsigned copyIns = 0, clearFills = 0, msTargets = 0, colorSkips = 0;  // B12: the last live pass's
     unsigned sliceTargets = 0, sliceClears = 0;                           // B12 step 5: the last live pass's
+    unsigned focusDepthClears = 0;
     unsigned otherDraws = 0, otherTargets = 0;  // the last live pass's (Pass::other)
     unsigned composites = 0;
     std::string why;
@@ -1915,9 +1917,24 @@ const char* FillOtherSlice1(ID3D11DeviceContext* c, Copy& cp, bool skip) {
     return nullptr;
 }
 
-// Copy k's content: slice 0 = the game's texture, the corner of slice 1 = focus's clone (once per copy and pass).
-// `cleared`: the game clears all of it now (B12: then neither slice needs its content first).
-void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
+// AMS2's MSAA forward pass starts at far depth (D32, LESS_EQUAL). A clear before the task reaches only
+// slice 0. Without an in-pass clear, last frame's focus depth can reject even the sky (#89).
+bool ClearFocusDepth(ID3D11DeviceContext* c, const Copy& cp, UINT slice) {
+    D3D11_DEPTH_STENCIL_VIEW_DESC d{};
+    d.Format = DXGI_FORMAT_D32_FLOAT;
+    d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
+    d.Texture2DMSArray = {slice, 1};
+    auto* v = static_cast<ID3D11DepthStencilView*>(CloneViewOf(cp.arr.Get(), 1, &d, sizeof(d)));
+    if (!v) return false;
+    Internal in;
+    c->ClearDepthStencilView(v, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    return true;
+}
+
+// Copy k's content: slice 0 = the game's texture, the corner of view 1's slice = focus's clone (once per copy and pass).
+// A full clear needs no copy-in. A bind without a draw must not reset focus depth at the end of the pass.
+enum class FillReason { Clear, PartialClear, Draw, End };
+void FillCopyAt(ID3D11DeviceContext* c, int k, FillReason reason) {
     Pass& p = g_p;
     Copy& cp = g_copies[k];
     cp.pending = false;
@@ -1925,7 +1942,7 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
     cp.filled = true;
     const bool ms = cp.desc.SampleDesc.Count > 1;
     if (ms) ++p.msTargets;
-    const bool skip = cleared && cp.desc.MipLevels == 1;
+    const bool skip = reason == FillReason::Clear && cp.desc.MipLevels == 1;
     clones::RawScope raw;  // outer's group: the bind fix would copy the original in place of focus's clone
     const NvU32 views = p.views;
     if (views != 1) SetViews(c, 1);  // the depth copy-in draws
@@ -1967,6 +1984,12 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
             if (skip) {
                 ++p.clearFills;
                 if (cp.depth) p.depthCleared = true;
+            } else if (reason == FillReason::Draw && p.live && cp.native && ms && cp.depth &&
+                       cp.desc.Format == DXGI_FORMAT_R32_TYPELESS) {
+                if (ClearFocusDepth(c, cp, fs))
+                    ++p.focusDepthClears;
+                else
+                    PassFailed(p, "could not clear the focus MSAA depth slice before drawing");
             }
         }
     } else if (SliceFor(cp) != 1) {
@@ -2007,7 +2030,7 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
 // A clear of the copy behind `v` (B12: one of all of it gives no copy-in).
 void FillCopy(ID3D11DeviceContext* c, ID3D11View* v, bool cleared) {
     const int k = CopyOfView(v);
-    if (k >= 0) FillCopyAt(c, k, cleared);
+    if (k >= 0) FillCopyAt(c, k, cleared ? FillReason::Clear : FillReason::PartialClear);
 }
 
 // A bind: the copy gets its content before the next draw (B12: the game often binds and then clears).
@@ -2017,9 +2040,9 @@ void MarkPending(ID3D11View* v) {
 }
 
 // Before a draw of the forward pass and at the end of its MVR part.
-void FlushPending(ID3D11DeviceContext* c) {
+void FlushPending(ID3D11DeviceContext* c, FillReason reason) {
     for (int k = 0; k < (int)g_copies.size(); ++k)
-        if (g_copies[k].pending) FillCopyAt(c, k, false);
+        if (g_copies[k].pending) FillCopyAt(c, k, reason);
 }
 
 // The live track map for view 1 (B9d run 5): outer's map (bound by the game, outer size) read in the eye's focus window
@@ -2977,7 +3000,7 @@ int g_testFaults = 0;  // the smoke's: faults raised in a live forward pass's en
 void EndMvr(ID3D11DeviceContext* c, bool rebind) {
     Pass& p = g_p;
     t_step = "the flush of pending copies";
-    if (p.forward) FlushPending(c);  // bound but not drawn: slice 0 goes back, the corner out (B12)
+    if (p.forward) FlushPending(c, FillReason::End);  // bound but not drawn: slice 0 goes back, the corner out (B12)
     t_step = "the game's state back";
     if (p.live && g_testFaults > 0) {
         --g_testFaults;
@@ -4021,6 +4044,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
         st->colorSkips += p.colorSkips;
         st->sliceTargets[e] += p.sliceTargets;
         st->sliceClears += p.sliceClears;
+        st->focusDepthClears += p.focusDepthClears;
         if (!p.failed) ++st->ok[e];
     }
     ++g_testLive.passes;
@@ -4032,6 +4056,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     g_testLive.colorSkips = p.colorSkips;
     g_testLive.sliceTargets = p.sliceTargets;
     g_testLive.sliceClears = p.sliceClears;
+    g_testLive.focusDepthClears = p.focusDepthClears;
     g_testLive.otherDraws = p.otherDraws;
     g_testLive.composites = p.composites;
     g_testLive.otherTargets = p.failed ? 0 : p.otherTargets;
@@ -6245,7 +6270,7 @@ bool SwitchOther(ID3D11DeviceContext* c) {
         p.vpOuter = !p.vsPatched;
         if (p.vsPatched) SetPassViewport(c, true);
     }
-    FlushPending(c);
+    FlushPending(c, FillReason::Draw);
     if (!g_fwdOtherLogged && p.corner) {
         g_fwdOtherLogged = true;
         Log("MVR forward: outer %s's live pass draws into targets of another size (%u x %u; focus's clones %u x %u) in "
@@ -6603,7 +6628,7 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
     if (g_p.forward) {
         hookprof::SubScope prof(hookprof::SForwardDraw);
         Protect("Draw", [&] {
-            FlushPending(c);
+            FlushPending(c, FillReason::Draw);
             ForwardDraw(c);
         });
         return false;
@@ -6898,7 +6923,8 @@ void LogStats(bool totals) {
             "maps from outer %llu (failed %llu); targets: copied in from focus's clones %llu, cleared first (no copy-in) "
             "%llu, multisampled (per-sample copies) %llu, multisampled colors without copy-in after a depth clear "
             "(mvr_ms_color_skip %s) %llu, read by focus in their slice (B12 step 5, mvr_ms_slices %s) L %llu / R %llu "
-            "with %llu clears of only their own slices; targets of another size with two views (mvr_forward_other %s): "
+            "with %llu clears of only their own slices; fallback MSAA focus depth clears %llu; "
+            "targets of another size with two views (mvr_forward_other %s): "
             "passes L %llu / R %llu, draws %llu, into focus's clones %llu%s%s",
             totals ? " (session)" : "", (unsigned long long)s.frames, g_forwardOn ? "on" : "off", g_fwdDepth,
             (unsigned long long)f.passes[0], (unsigned long long)f.passes[1], (unsigned long long)f.ok[0],
@@ -6916,7 +6942,8 @@ void LogStats(bool totals) {
             (unsigned long long)f.liveTrackFails, (unsigned long long)f.copyIns, (unsigned long long)f.clearFills,
             (unsigned long long)f.msTargets, g_msColorSkip ? "on" : "off", (unsigned long long)f.colorSkips,
             g_msSlices ? "on" : "off", (unsigned long long)f.sliceTargets[0], (unsigned long long)f.sliceTargets[1],
-            (unsigned long long)f.sliceClears, g_fwdOther ? "on" : "off", (unsigned long long)f.otherPasses[0],
+            (unsigned long long)f.sliceClears, (unsigned long long)f.focusDepthClears,
+            g_fwdOther ? "on" : "off", (unsigned long long)f.otherPasses[0],
             (unsigned long long)f.otherPasses[1], (unsigned long long)f.otherDraws,
             (unsigned long long)f.otherTargets, fr.empty() ? "" : "; not from outer: ", fr.c_str());
     }
@@ -7224,6 +7251,7 @@ TestLiveState TestLiveGet() {
     t.colorSkips = s.colorSkips;
     t.sliceTargets = s.sliceTargets;
     t.sliceClears = s.sliceClears;
+    t.focusDepthClears = s.focusDepthClears;
     t.otherDraws = s.otherDraws;
     t.composites = s.composites;
     t.otherTargets = s.otherTargets;
