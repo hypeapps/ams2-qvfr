@@ -1,7 +1,7 @@
 {
   "id": "ams2-qvfr",
   "name": "AMS2 QVFR by HypeApps",
-  "description": "Quad views foveated rendering for Automobilista 2, drawn by the game's own engine. Without the standalone AMS2 QVFR release, copy this mod's openvr_api.dll into the game's x64 folder (see the README). With that release installed, read Both releases installed in the README first.",
+  "description": "Quad views foveated rendering for Automobilista 2, drawn by the game's own engine. It needs this mod's openvr_api.dll in the game's x64 folder, or the standalone AMS2 QVFR release 0.8.0-beta1 or newer. See the README.",
   "author": "HypeApps",
   "dll": "sim-qvfr-ams2-qvfr.dll",
   "source": "https://github.com/hypeapps/ams2-qvfr",
@@ -33,7 +33,11 @@
       "icon": "icon.png",
       "image": "separateViews",
       "features": { "helmet": true, "fovCrop": true, "sharpening": true },
-      "openvr": { "dll": "x64\\openvr_api.dll", "provide": "openvr_api.dll" }
+      "openvr": {
+        "dll": "x64\\openvr_api.dll",
+        "provide": "openvr_api.dll",
+        "accept": [{ "contains": "ams2_qvfr_proxy_mode" }]
+      }
     }
   ]
 }
