@@ -209,7 +209,8 @@ Sim-QVFR 2.0.0 or newer.
 4. Start the game with **Launch** in the Sim-QVFR launcher.
 
 **Settings.** The mod's settings are on Sim-QVFR's **Picture** tab. On the first start, the mod takes its upscaler,
-DLSS and MVR settings from the standalone release's `qvfr.ini`.
+DLSS and MVR settings from the standalone release's `qvfr.ini`. Sim-QVFR's colour correction (the **Colour** card) and
+its focus sharpening (the **Sharpening** slider) work with this mod too. That sharpening adds to FSR's own sharpening.
 
 **Update.** **Settings > Mods > Check for Updates**. 
 
