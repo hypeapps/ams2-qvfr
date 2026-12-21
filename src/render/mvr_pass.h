@@ -405,6 +405,7 @@ struct TestLiveState {
     // B12, the last live pass: targets copied in from focus's clones, cleared first (no copy-in), multisampled.
     unsigned copyIns = 0, clearFills = 0, msTargets = 0, colorSkips = 0;  // colorSkips: mvr_ms_color_skip
     unsigned sliceTargets = 0, sliceClears = 0;  // B12 step 5, the last live pass: targets read in their slice, clears
+    unsigned focusDepthClears = 0;  // fallback clears of the focus MSAA depth slice
     // The last live pass: draws into targets of another size with two views, those targets put into focus's clones.
     unsigned otherDraws = 0, otherTargets = 0;
     unsigned composites = 0;  // the last live pass: draws that lay a target of the pass over another (CompositeDraw)
