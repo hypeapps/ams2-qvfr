@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "mod_api.h"
 
@@ -165,6 +166,17 @@ inline bool texture_widen(const SqvfrHost* host, const SqvfrTextureWidenRule* ru
         return false;
     return host->texture_widen(rule) != 0;
 }
+// The D3D12 multi-view service's table (SqvfrHost::d3d12_multiview, appended 2026-12-20), or null from a core that
+// doesn't offer it (its host table too short, or the entry null): the mod then keeps its own path.
+inline const SqvfrD3D12MultiView* d3d12_multiview(const SqvfrHost* host) {
+    if (!host || host->size < offsetof(SqvfrHost, d3d12_multiview) + sizeof(host->d3d12_multiview) ||
+        !host->d3d12_multiview)
+        return nullptr;
+    const SqvfrD3D12MultiView* t = host->d3d12_multiview();
+    return t && t->size >= offsetof(SqvfrD3D12MultiView, frame) + sizeof(t->frame) && t->early && t->session && t->frame
+               ? t
+               : nullptr;
+}
 // Whether a texture (any interface of it) was widened by the rule, its sizes in `out` (SqvfrHost::texture_widened).
 // False: not widened, or a core without the entry.
 inline bool texture_widened(const SqvfrHost* host, void* texture, SqvfrTextureWidened& out) {
@@ -203,6 +215,114 @@ inline bool qvfr_off_test(const SqvfrHost* host, int32_t when) {
     if (!host || host->size < offsetof(SqvfrHost, qvfr_off_test) + sizeof(host->qvfr_off_test) || !host->qvfr_off_test)
         return false;
     return host->qvfr_off_test(when) != 0;
+}
+
+// The focus mask's mesh (SqvfrHost::focus_mask_mesh, appended 2026-12-12): whether this core offers it, and the
+// triangles for a focus view of width x height (x, y per vertex, the focus view's clip space) into `out`, with the share
+// of its texels they cover. `area`: qvfr_set_focus_mask's with qvfr_set_focus_visible's four values in its `visible`.
+// Ask when an input changes and keep the mesh. 0 (`out` empty, the share 0): nothing to mask, or a core without the
+// entry (go on unmasked).
+inline bool focus_mask_mesh_offered(const SqvfrHost* host) {
+    return host && host->size >= offsetof(SqvfrHost, focus_mask_mesh) + sizeof(host->focus_mask_mesh) &&
+           host->focus_mask_mesh;
+}
+inline uint32_t focus_mask_mesh(const SqvfrHost* host, const SqvfrFocusArea& area, int32_t marginTexels, uint32_t width,
+                                uint32_t height, std::vector<float>& out, double* shareSaved = nullptr) {
+    out.clear();
+    if (shareSaved)
+        *shareSaved = 0;
+    if (!focus_mask_mesh_offered(host))
+        return 0;
+    const int32_t n = host->focus_mask_mesh(host, &area, marginTexels, width, height, nullptr, 0, nullptr);
+    if (n <= 0)
+        return 0;
+    out.resize(static_cast<std::size_t>(n) * 2);
+    if (host->focus_mask_mesh(host, &area, marginTexels, width, height, out.data(), static_cast<uint32_t>(out.size()),
+                              shareSaved) != n) {
+        out.clear();
+        if (shareSaved)
+            *shareSaved = 0;
+        return 0;
+    }
+    return static_cast<uint32_t>(n);
+}
+
+// The vector helper (SqvfrHost::vectors_make, appended 2026-12-12; the convention at SqvfrVectorsView): whether this
+// core offers it, and one view's vectors made from its depth and cameras into `out`. False (`out` untouched): not made,
+// the log says why, or a core without the entry (draw your own vectors, or report none).
+inline bool vectors_offered(const SqvfrHost* host) {
+    return host && host->size >= offsetof(SqvfrHost, vectors_make) + sizeof(host->vectors_make) && host->vectors_make;
+}
+inline bool vectors_make(const SqvfrHost* host, void* context, const SqvfrVectorsView& in, SqvfrVectorsOut& out) {
+    if (!vectors_offered(host)) return false;
+    SqvfrVectorsOut made = sized<SqvfrVectorsOut>();
+    if (host->vectors_make(host, context, &in, &made) == 0) return false;
+    out = made;
+    return true;
+}
+// What vectors_make made, as frame generation's inputs for that view (SqvfrMod::framegen_view): motion, depth, sizes,
+// depth terms, fresh, headRemoved, jitter, api 0. The rest of `fv` (reactive, glass) stays as it is. `fresh` false
+// for a result kept from an earlier frame (the core then repeats the real frame).
+inline void framegen_view_from(const SqvfrVectorsOut& v, SqvfrFramegenView& fv, bool fresh = true) {
+    fv.motion = v.motion;
+    fv.depth = v.depth;
+    fv.width = v.width;
+    fv.height = v.height;
+    fv.viewWidth = v.viewWidth;
+    fv.viewHeight = v.viewHeight;
+    fv.depthTerms[0] = v.depthTerms[0];
+    fv.depthTerms[1] = v.depthTerms[1];
+    fv.fresh = v.fresh && fresh ? 1 : 0;
+    fv.headRemoved = v.headRemoved;
+    fv.jitter[0] = v.jitter[0];
+    fv.jitter[1] = v.jitter[1];
+    fv.api = 0;
+}
+
+// The upscaler service (SqvfrHost::upscale_*, appended 2026-12-16; the convention above SqvfrUpscaleStart): whether
+// this core offers it, and one wrapper per entry. Each answers false ("not offered": draw without an upscaler, leave
+// the out struct as it was) on a core without the entries.
+inline bool upscale_offered(const SqvfrHost* host) {
+    return host && host->size >= offsetof(SqvfrHost, upscale_stop) + sizeof(host->upscale_stop) &&
+           host->upscale_start && host->upscale_state && host->upscale_jitter && host->upscale_evaluate &&
+           host->upscale_stop;
+}
+inline bool upscale_start(const SqvfrHost* host, void* d3d11Device, const SqvfrUpscaleStart& start) {
+    return upscale_offered(host) && host->upscale_start(host, d3d11Device, &start) != 0;
+}
+// `state.view` in; the rest out. (Only `view` is copied in: an input field appended to SqvfrUpscaleState later needs
+// this wrapper updated to copy it too.)
+inline bool upscale_state(const SqvfrHost* host, SqvfrUpscaleState& state) {
+    if (!upscale_offered(host)) return false;
+    SqvfrUpscaleState s = sized<SqvfrUpscaleState>();
+    s.view = state.view;
+    if (host->upscale_state(host, &s) == 0) return false;
+    state = s;
+    return true;
+}
+// `jitter.view` and the sizes in; the rest out. True: draw the view with jitter.jitter. False: draw it without jitter
+// and still call upscale_evaluate: an evaluation done this frame is what turns the jitter on from the next.
+inline bool upscale_jitter(const SqvfrHost* host, SqvfrUpscaleJitter& jitter) {
+    if (!upscale_offered(host)) return false;
+    SqvfrUpscaleJitter j = jitter;
+    j.size = sizeof(SqvfrUpscaleJitter);
+    const bool on = host->upscale_jitter(host, &j) != 0;
+    jitter = j;
+    return on;
+}
+inline bool upscale_evaluate(const SqvfrHost* host, void* context, const SqvfrUpscaleView& view) {
+    return upscale_offered(host) && host->upscale_evaluate(host, context, &view) != 0;
+}
+inline void upscale_stop(const SqvfrHost* host, void* context) {
+    if (upscale_offered(host)) host->upscale_stop(host, context);
+}
+// The size a side `output` texels long is drawn at for an upscale at `renderScale` (upscale_state): rounded, at least
+// 1, at most `output`; the core's own rounding.
+inline uint32_t upscale_render_size(uint32_t output, double renderScale) {
+    if (!(renderScale > 0) || renderScale >= 1) return output;
+    const double r = static_cast<double>(output) * renderScale + 0.5;
+    const uint32_t n = static_cast<uint32_t>(r);
+    return n < 1 ? 1u : n;
 }
 
 // Convergence (mod_api.h fixation_*): the core reads how far away the player looks from your game's scene depth; answer

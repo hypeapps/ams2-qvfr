@@ -50,7 +50,7 @@
           "key": { "description": "Unique; the ini key. Required except for a section, a static text and an image.", "type": "string", "pattern": "^[a-z0-9_]{1,32}$" },
           "label": { "description": "Required for a section.", "type": "string", "maxLength": 60 },
           "help": { "description": "The line under it (a section's description).", "type": "string", "maxLength": 300 },
-          "tooltip": { "description": "Shown while the pointer is over its control.", "type": "string", "maxLength": 200 },
+          "tooltip": { "description": "Shown by an info icon after its label, and while the pointer is over its control.", "type": "string", "maxLength": 200 },
           "show_if": { "$ref": "#/$defs/condition" },
           "enable_if": { "$ref": "#/$defs/condition" },
           "default": { "description": "A toggle: true or false. A choice: one option's value. A slider or number: a number in its range (its min when left out).", "type": ["boolean", "string", "number"] },

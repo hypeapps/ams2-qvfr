@@ -186,6 +186,26 @@
               "provide": {
                 "type": "string",
                 "pattern": "^(opencomposite|[^\\\\/:*?\"<>|]{1,60}\\.[dD][lL][lL])$"
+              },
+              "accept": {
+                "type": "array",
+                "maxItems": 4,
+                "description": "Optional (2026-12-19): files your mod accepts at dll in place of what provide names (your game's standalone release's proxy, say), each by a text the file has (ASCII, found as ASCII or UTF-16). The launch check counts such a file as ready, and neither the Fix nor your mod's removal replaces it. Checked before OpenComposite's name, so a proxy that loads OpenComposite can be accepted. Pick a text only those files have (an export name of your proxy).",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "contains"
+                  ],
+                  "properties": {
+                    "contains": {
+                      "type": "string",
+                      "minLength": 8,
+                      "maxLength": 64,
+                      "pattern": "^[ -~]+$"
+                    }
+                  },
+                  "additionalProperties": false
+                }
               }
             },
             "additionalProperties": false
@@ -269,6 +289,10 @@
               },
               "layerMultiView": {
                 "type": "boolean"
+              },
+              "upscaler": {
+                "type": "boolean",
+                "description": "Optional (2026-12-16): the mod runs its views through Sim-QVFR's upscaler service (SqvfrHost::upscale_*): the launcher shows the DLSS / FSR card with the controls the service honours. Absent or false: as before."
               }
             },
             "additionalProperties": false

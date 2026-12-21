@@ -1,7 +1,7 @@
 # The Sim-QVFR mod: sim-qvfr-ams2-qvfr.dll with its mod.json in build/mods/<Config>/ams2-qvfr/ (the folder Sim-QVFR's
 # developer mode points at: its developer_folder is build/mods/<Config>). The zip a player adds:
 #   cmake --build --preset release --target sqvfr_mod_zip_ams2_qvfr  ->  build/sqvfr-mod-ams2-qvfr-<version>.zip
-include(${PROJECT_SOURCE_DIR}/third_party/sqvfr-sdk-2.0.4/cmake/SqvfrMod.cmake)
+include(${PROJECT_SOURCE_DIR}/third_party/sqvfr-sdk-2.0.6/cmake/SqvfrMod.cmake)
 
 # mod.json in the source has no version: the mod's version is the project's.
 set(QVFR_MOD_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/mod.json)
