@@ -533,7 +533,7 @@
                         <span class="banner-title">AMD's FSR files are missing in x64\qvfr.</span>
                         FSR needs amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll there. Unpack the mod's zip again.
                     </div>
-                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off">
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off &amp;&amp; !game_aa_wrong">
                         <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
                         DLSS and FSR replace the game's TAA: choose TAA in the game's graphics options.
                     </div>
@@ -545,6 +545,14 @@
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="dlss"/><div class="knob"/></div>
                         </div>
+                    </div>
+                    <div class="banner gaze-warn withbtn" data-if="dlss &amp;&amp; game_aa_wrong">
+                        <span class="btext"><span class="banner-title">{{ game_aa_title }}</span>DLSS and FSR replace the game's TAA, so they need TAA on and MSAA off in its VR graphics settings. <span class="bwarn" data-if="game">Close the game first.</span></span>
+                        <button class="primary" data-class-off="game" data-event-click="game_aa_fix()">Switch to TAA</button>
+                    </div>
+                    <div class="banner gaze-warn withbtn" data-if="game_aa_msg != ''" data-class-info="game_aa_msg_ok">
+                        <span class="btext">{{ game_aa_msg }}</span>
+                        <button class="ghost" data-event-click="game_aa_dismiss()">OK</button>
                     </div>
                     <div class="row" data-if="dlss">
                         <div class="label">
@@ -833,6 +841,10 @@
                     <div class="row" data-if="upd_build">
                         <div class="label"><div class="name">Look for updates</div><div class="desc">Each time this window opens, ask GitHub for the mod's newest release. Nothing downloads until you choose Install.</div></div>
                         <div class="control"><div class="switch"><input type="checkbox" data-checked="upd_check"/><div class="knob"/></div></div>
+                    </div>
+                    <div class="row" data-if="upd_build">
+                        <div class="label"><div class="name">Include pre-releases</div><div class="desc">Offer alpha and beta versions too. They get the newest changes first and are tested less.</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="upd_prereleases"/><div class="knob"/></div></div>
                     </div>
                     <div class="row" data-if="upd_backup">
                         <div class="label">

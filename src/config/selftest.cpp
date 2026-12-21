@@ -9,6 +9,7 @@
 #include <string>
 
 #include "files.h"
+#include "game_settings.h"
 #include "ini_file.h"
 #include "log_reader.h"
 #include "settings.h"
@@ -83,6 +84,9 @@ const char* kReleasesJson = R"([
   {"tag_name": "v0.7.0-alpha2", "draft": false, "prerelease": true,
    "assets": [{"name": "ams2-qvfr-0.7.0-alpha2.zip", "size": 20, "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
                "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.7.0-alpha2/ams2-qvfr-0.7.0-alpha2.zip"}]},
+  {"tag_name": "v0.6.2", "draft": false, "prerelease": true,
+   "assets": [{"name": "ams2-qvfr-0.6.2.zip", "size": 30, "digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+               "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.2/ams2-qvfr-0.6.2.zip"}]},
   {"tag_name": "v0.6.1", "draft": false, "html_url": "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
    "assets": [{"name": "ams2-qvfr-0.6.1.zip", "size": 43224841, "digest": "sha256:f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904",
                "browser_download_url": "https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.1/ams2-qvfr-0.6.1.zip"}]},
@@ -100,15 +104,21 @@ void TestUpdates(const fs::path& dir, const fs::path& mod) {
            "versions: order with labels");
 
     Release r;
-    Expect(NewestRelease(kReleasesJson, "0.6.0", r) && r.version == "0.6.1" && r.size == 43224841 &&
+    Expect(NewestRelease(kReleasesJson, "0.6.0", false, r) && r.version == "0.6.1" && r.size == 43224841 &&
                r.sha256 == "f5ad918d5737fad85d31f3e9d7f02431bf7845bd6cf20b91d4a812a333131904" &&
                r.page == "https://github.com/hypeapps/ams2-qvfr/releases/tag/v0.6.1",
-           "releases: a release gets the newest release with its zip (no draft, digest, other repository or name)");
-    Expect(NewestRelease(kReleasesJson, "0.6.0-alpha3", r) && r.version == "0.7.0-alpha2" && r.page.empty(),
-           "releases: a pre-release gets newer pre-releases too");
-    Expect(!NewestRelease(kReleasesJson, "0.7.0-alpha2", r) && !NewestRelease(kReleasesJson, "0.6.1", r),
+           "releases: the newest release with its zip (no draft, digest, other repository, name or pre-release)");
+    Expect(NewestRelease(kReleasesJson, "0.6.0-alpha3", false, r) && r.version == "0.6.1",
+           "releases: a pre-release gets only releases without the pre-release switch");
+    Expect(!NewestRelease(kReleasesJson, "0.6.1", false, r),
+           "releases: a version GitHub marks as a pre-release (no label in its tag) is one too");
+    Expect(NewestRelease(kReleasesJson, "0.6.0-alpha3", true, r) && r.version == "0.7.0-alpha2" && r.page.empty() &&
+               NewestRelease(kReleasesJson, "0.6.1", true, r) && r.version == "0.7.0-alpha2",
+           "releases: pre-releases with the switch, from a release or a pre-release");
+    Expect(!NewestRelease(kReleasesJson, "0.7.0-alpha2", true, r) && !NewestRelease(kReleasesJson, "0.7.0-alpha2", false, r),
            "releases: nothing newer");
-    Expect(!NewestRelease("{\"message\": \"API rate limit exceeded\"}", "0.6.0", r) && !NewestRelease("[{", "0.6.0", r),
+    Expect(!NewestRelease("{\"message\": \"API rate limit exceeded\"}", "0.6.0", true, r) &&
+               !NewestRelease("[{", "0.6.0", true, r),
            "releases: not a list");
     Expect(TrustedDownload("https://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/ams2-qvfr-0.6.0.zip") &&
                !TrustedDownload("http://github.com/hypeapps/ams2-qvfr/releases/download/v0.6.0/a.zip") &&
@@ -176,6 +186,49 @@ void TestUpdates(const fs::path& dir, const fs::path& mod) {
     Write(mod / L"qvfr_config.exe", "gui 3");
     res = InstallZip(mod, badZip, "0.7.0");
     Expect(!res.ok && Read(mod / L"qvfr_config.exe") == "gui 3", ("update: a zip with a file outside x64 refused (" + res.error + ")").c_str());
+}
+
+// The game's graphicsconfigopenvrdx11.xml as the game writes it (CRLF), cut to the lines around its anti-aliasing.
+const char* kGameXml =
+    "<?xml version=\"1.0\"?>\r\n<Reflection>\r\n    <class name=\"GraphicConfigData\" base=\"BPersistent\">\r\n"
+    "        <prop name=\"AntiAlias\" type=\"Fct\" />\r\n        <prop name=\"TemporalAntiAliasEnabled\" type=\"Fct\" />\r\n"
+    "    </class>\r\n    <data class=\"GraphicConfigData\" id=\"0x426DA380\">\r\n"
+    "        <prop name=\"FrameLatency\" framelatency=\"1\" />\r\n        <prop name=\"AntiAlias\" antialias=\"3\" />\r\n"
+    "        <prop name=\"TemporalAntiAliasEnabled\" temporalantialiasenabled=\"0\" />\r\n"
+    "        <prop name=\"SMAAFXAA\" smaafxaa=\"0\" />\r\n    </data>\r\n</Reflection>\r\n";
+
+void TestGameSettings(const fs::path& dir) {
+    GameAa a = ParseGameAa(kGameXml);
+    Expect(a.found && a.msaa == 3 && a.taa == 0 && !a.Taa(), "game settings: MSAA High and TAA off from the file");
+    a = ParseGameAa("antialias=0, temporalantialiasenabled=1 in graphicsconfigopenvrdx11.xml (the game's TAA itself: the Game TAA line)");
+    Expect(a.found && a.Taa(), "game settings: TAA from the log's Game settings line");
+    Expect(!ParseGameAa("graphicsconfigopenvrdx11.xml not found or without anti-aliasing settings").found &&
+               !ParseGameAa("antialias=, temporalantialiasenabled=").found,
+           "game settings: none in a line without them");
+
+    const fs::path file = dir / L"Documents" / L"graphicsconfigopenvrdx11.xml", backup = dir / L"x64" / L"qvfr" / L"backup";
+    Write(file, kGameXml);
+    std::string error = SetGameTaa(file, backup);
+    std::string want = kGameXml;
+    want.replace(want.find("antialias=\"3\"") + 11, 1, "0");
+    want.replace(want.find("temporalantialiasenabled=\"0\"") + 26, 1, "1");
+    Expect(error.empty() && Read(file) == want && ReadGameAa(file).Taa(),
+           ("Switch to TAA: only the two values change (" + error + ")").c_str());
+    Expect(Read(backup / L"graphicsconfigopenvrdx11.xml") == kGameXml, "Switch to TAA: the file as it was in x64\\qvfr\\backup");
+    Write(backup / L"graphicsconfigopenvrdx11.xml", "kept");
+    Expect(SetGameTaa(file, backup).empty() && Read(backup / L"graphicsconfigopenvrdx11.xml") == "kept",
+           "Switch to TAA: nothing to do on TAA (no new backup)");
+
+    Write(file, kGameXml);
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+    error = SetGameTaa(file, backup);
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+    Expect(!error.empty() && Read(file) == kGameXml, ("Switch to TAA: a read-only file stays (" + error + ")").c_str());
+    Write(file, "<Reflection></Reflection>");
+    error = SetGameTaa(file, backup);
+    Expect(!error.empty() && Read(file) == "<Reflection></Reflection>", ("Switch to TAA: a file without the values stays (" + error + ")").c_str());
+    error = SetGameTaa(dir / L"missing.xml", backup);
+    Expect(!error.empty() && !ReadGameAa(dir / L"missing.xml").found, ("Switch to TAA: no file (" + error + ")").c_str());
 }
 
 }  // namespace
@@ -511,6 +564,7 @@ int RunSelfTest(const fs::path& dir) {
         Expect(kept == 1, "Repair kept the OpenComposite DLL in backup");
     }
     TestUpdates(dir, mod);
+    TestGameSettings(dir);
     printf("%s (%d failures)\n", g_fail ? "qvfr_config self-test FAILED" : "qvfr_config self-test OK", g_fail);
     return g_fail ? 1 : 0;
 }

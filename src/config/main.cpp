@@ -10,6 +10,7 @@
 //   qvfr_config.exe --home <folder>   another mod folder (tests)
 //   qvfr_config.exe --tab <0..6>      open on that page (screenshots)
 //   qvfr_config.exe --ui <folder>     load the .rml and .rcss files from that folder (styling without a rebuild)
+//   qvfr_config.exe --game-settings <file>  another graphicsconfigopenvrdx11.xml than the game's in Documents (tests)
 //   qvfr_config.exe --selftest <dir>  tests of the ini, settings, log, file and update code in <dir> without a window
 //   qvfr_config.exe --updated <old>   started by an update from version <old> (the window says so)
 //   qvfr_config.exe --went-back <v>   started by going back from version <v>
@@ -40,6 +41,7 @@
 
 #include "RmlUi_Backend.h"
 #include "files.h"
+#include "game_settings.h"
 #include "ini_file.h"
 #include "log_reader.h"
 #include "presets.h"
@@ -170,6 +172,7 @@ struct UpdateJob {
     std::atomic<bool> done{false};
     std::atomic<unsigned long long> got{0};  // bytes downloaded (Install)
     bool found = false;                      // Check: a newer release
+    bool preReleases = false;                // Check: pre-releases were included
     std::string error;
     Release release;
     InstallResult result;
@@ -210,6 +213,12 @@ struct App {
     bool previewDfr = true, lastFollow = true;
     std::vector<DlssViewRow> dlssViews;
     std::vector<DlssModeRow> dlssModes;
+    // The game's VR graphics settings (game_settings.h), read again when the file changes; the outcome of Switch to TAA.
+    fs::path gameFile;
+    GameAa gameAa;
+    unsigned long long gameFileTime = 0;
+    std::string gameAaMsg;
+    bool gameAaOk = false;
     int page = 0;
     Rml::DataModelHandle model;
     // Updates. upd: idle, checking, failed, newest, available, skipped, installing, install_failed.
@@ -310,12 +319,23 @@ void CheckNow() {
     Dirty();
 }
 
+// The game's anti-aliasing, read again only when its settings file changed (or appeared, or went away).
+void LoadGameAa(bool always = false) {
+    const unsigned long long t = FileTime(g.gameFile);
+    if (!always && t == g.gameFileTime) return;
+    g.gameFileTime = t;
+    g.gameAa = t ? ReadGameAa(g.gameFile) : GameAa{};
+    Dirty();
+}
+
 // ---------------------------------------------------------------- updates (update.h)
 
 bool HaveRelease() { return !g.release.version.empty(); }
 
 // [update] check: the window looks for updates when it opens unless this is 0.
 bool CheckOn() { return g.ini.GetOr("update", "check", "1") != "0"; }
+// [update] prereleases: the check offers pre-releases too only when this is 1.
+bool PreReleasesOn() { return g.ini.GetOr("update", "prereleases", "0") == "1"; }
 
 void RefreshBackup() { g.haveBackup = UpdatesAvailableInThisBuild() && FindBackup(g.home, g.backup); }
 
@@ -336,10 +356,11 @@ void StartCheck() {
     if (!UpdatesAvailableInThisBuild() || g.job) return;
     g.upd = "checking";
     g.updError.clear();
-    StartJob(UpdateJob::Kind::Check, [](UpdateJob& job) {
+    StartJob(UpdateJob::Kind::Check, [pre = PreReleasesOn()](UpdateJob& job) {
+        job.preReleases = pre;
         std::string body;
         if (!FetchReleases(body, job.error)) return;
-        job.found = NewestRelease(body, CurrentVersion(), job.release);
+        job.found = NewestRelease(body, CurrentVersion(), pre, job.release);
         if (!job.found && (body.empty() || body[0] != '[')) job.error = "GitHub's answer is not a list of releases";
     });
 }
@@ -398,6 +419,8 @@ void PollJob() {
             g.release = job->release;
             g.upd = g.ini.GetOr("update", "skip", "") == g.release.version ? "skipped" : "available";
         }
+        // The pre-release switch changed during the check: its outcome is for the other choice.
+        if (job->preReleases != PreReleasesOn()) StartCheck();
         break;
     case UpdateJob::Kind::Install:
         if (job->result.ok) {
@@ -472,6 +495,7 @@ void Poll() {
         Dirty();
     }
     if (!g.dirty && FileTime(g.iniPath) != g.iniTime) Reload();  // edited outside the GUI
+    LoadGameAa();
     unsigned long long lt = 0;
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(g.logDir, ec))
@@ -855,8 +879,34 @@ void BindModel(Rml::Context* ctx) {
     c.BindFunc("mvr_refused", [detected](Rml::Variant& v) {
         v = detected("Multi-View Rendering").rfind("off: not supported", 0) == 0;
     });
+    // Not when the game's settings changed since that game start (the log's Game settings line has the ones it started with).
     c.BindFunc("game_taa_off", [detected](Rml::Variant& v) {
-        v = detected("Game TAA").rfind("off", 0) == 0;
+        const GameAa then = ParseGameAa(detected("Game settings"));
+        const bool changed = then.found && g.gameAa.found && (then.msaa != g.gameAa.msaa || then.taa != g.gameAa.taa);
+        v = detected("Game TAA").rfind("off", 0) == 0 && !changed;
+    });
+    // The game's VR graphics settings now: MSAA on or TAA off, which DLSS and FSR cannot work with.
+    c.BindFunc("game_aa_wrong", [](Rml::Variant& v) { v = g.gameAa.found && !g.gameAa.Taa(); });
+    c.BindFunc("game_aa_title", [](Rml::Variant& v) {
+        static const char* const kMsaa[] = {"", " Low", " Medium", " High"};
+        const int m = g.gameAa.msaa;
+        v = Rml::String(m > 0 ? std::string("The game is set to MSAA") + (m <= 3 ? kMsaa[m] : "") + "."
+                              : "TAA is off in the game.");
+    });
+    c.BindFunc("game_aa_msg", [](Rml::Variant& v) { v = Rml::String(g.gameAaMsg); });
+    c.BindFunc("game_aa_msg_ok", [](Rml::Variant& v) { v = g.gameAaOk; });
+    c.BindEventCallback("game_aa_fix", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (g.game || !g.gameAa.found || g.gameAa.Taa()) return;
+        const std::string error = SetGameTaa(g.gameFile, g.home / L"backup");
+        g.gameAaOk = error.empty();
+        g.gameAaMsg = g.gameAaOk ? "The game is set to TAA with MSAA off, from its next start. Its old settings file is in "
+                                   "x64\\qvfr\\backup."
+                                 : "Could not change the game's settings: " + error + ".";
+        LoadGameAa(true);
+    });
+    c.BindEventCallback("game_aa_dismiss", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        g.gameAaMsg.clear();
+        Dirty();
     });
     // The proxy's DLSS5 line: the driver's NGX core was too old for the model.
     c.BindFunc("nr_driver_old", [detected](Rml::Variant& v) {
@@ -908,12 +958,13 @@ void BindModel(Rml::Context* ctx) {
     c.BindEventCallback("confirm_reset", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (!g.askReset) return;
         const std::string path = g.ini.GetOr("runtime", "path", "openxr");
-        const bool check = CheckOn();
+        const bool check = CheckOn(), pre = PreReleasesOn();
         const std::string skip = g.ini.GetOr("update", "skip", "");
         g.ini.LoadText(DefaultIniText());
         g.ini.Set("runtime", "path", path);
-        // The update check turned off and a skipped version are no settings of the mod.
+        // The update check's choices and a skipped version are no settings of the mod.
         if (!check) g.ini.Set("update", "check", "0");
+        if (pre) g.ini.Set("update", "prereleases", "1");
         if (!skip.empty()) g.ini.Set("update", "skip", skip);
         Changed();
     });
@@ -927,6 +978,14 @@ void BindModel(Rml::Context* ctx) {
         if (on == CheckOn()) return;
         Set("update", "check", on ? "1" : "0");
         if (on && g.upd == "idle") StartCheck();
+    });
+    // The release found may be a pre-release that is no longer wanted, or a pre-release may now be newer: checked again,
+    // unless the person has neither the check on nor checked yet.
+    c.BindFunc("upd_prereleases", [](Rml::Variant& v) { v = PreReleasesOn(); }, [](const Rml::Variant& v) {
+        const bool on = v.Get<bool>();
+        if (on == PreReleasesOn()) return;
+        Set("update", "prereleases", on ? "1" : "0");
+        if (CheckOn() || g.upd != "idle") StartCheck();
     });
     c.BindFunc("upd_version", [](Rml::Variant& v) { v = Rml::String(g.release.version); });
     c.BindFunc("upd_error", [](Rml::Variant& v) { v = Rml::String(g.updError); });
@@ -955,7 +1014,8 @@ void BindModel(Rml::Context* ctx) {
         v = Rml::String(!UpdatesAvailableInThisBuild() ? "This build does not look for updates (a diagnostic or development build)."
                         : u == "checking"              ? "Asking GitHub for the newest release..."
                         : u == "failed"                ? "Could not check: " + g.updError + "."
-                        : u == "newest"                ? "You have the newest release."
+                        : u == "newest"                ? (PreReleasesOn() ? "You have the newest version."
+                                                                          : "You have the newest release (pre-releases not included).")
                         : HaveRelease()                ? "Version " + g.release.version + " is available" +
                                                   (u == "skipped" ? " (you skipped it)." : ".")
                                                        : "Not checked yet.");
@@ -1200,6 +1260,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--home") && i + 1 < argc) g.home = argv[++i];
         else if (!wcscmp(argv[i], L"--tab") && i + 1 < argc) g.page = std::clamp(_wtoi(argv[++i]), 0, kPages - 1);
         else if (!wcscmp(argv[i], L"--ui") && i + 1 < argc) files.uiDir = argv[++i];
+        else if (!wcscmp(argv[i], L"--game-settings") && i + 1 < argc) g.gameFile = argv[++i];
         else if (!wcscmp(argv[i], L"--updated") && i + 1 < argc) {
             const std::string old = VersionArg(argv[++i]);
             g.updMessage = std::string("Version ") + CurrentVersion() + " is installed (you had " + old +
@@ -1230,6 +1291,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     Reload();
     g.previewDfr = g.lastFollow = g.s.followGaze;
+    if (g.gameFile.empty()) g.gameFile = GameGraphicsFile();
+    LoadGameAa(true);
     LoadLog();
     CheckNow();
 
