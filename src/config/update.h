@@ -39,9 +39,9 @@ struct Release {
 };
 
 // The newest release in GitHub's releases JSON that `current` may update to: not a draft, with its zip and the zip's
-// SHA-256. A release (no label) is offered only releases; a pre-release also newer pre-releases. False when none is
-// newer than `current` (or the JSON is not a releases list).
-bool NewestRelease(const std::string& json, const std::string& current, Release& out);
+// SHA-256. Pre-releases (a label in the tag, or marked so on GitHub) only with `preReleases`, whatever `current` is.
+// False when none is newer than `current` (or the JSON is not a releases list).
+bool NewestRelease(const std::string& json, const std::string& current, bool preReleases, Release& out);
 
 // GETs the releases list (WinHTTP). False with `error` set on failure.
 bool FetchReleases(std::string& body, std::string& error);

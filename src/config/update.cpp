@@ -382,17 +382,16 @@ int CompareVersions(const std::string& a, const std::string& b) {
 bool TrustedDownload(const std::string& url) { return SafeUrl(url, kDownloadPrefix); }
 bool TrustedPage(const std::string& url) { return SafeUrl(url, kPagePrefix); }
 
-bool NewestRelease(const std::string& text, const std::string& current, Release& out) {
+bool NewestRelease(const std::string& text, const std::string& current, bool preReleases, Release& out) {
     json::Value root;
     if (!json::Parse(text, root) || root.type != json::Value::Type::Array) return false;
-    const bool pre = PreRelease(current);
     bool found = false;
     for (const json::Value& r : root.items) {
         if (r.type != json::Value::Type::Object || r.Flag("draft")) continue;
         std::string version = r.Str("tag_name");
         if (!ValidVersion(version) || version[0] != 'v') continue;
         version.erase(0, 1);
-        if ((PreRelease(version) && !pre) || CompareVersions(version, current) <= 0) continue;
+        if ((!preReleases && (PreRelease(version) || r.Flag("prerelease"))) || CompareVersions(version, current) <= 0) continue;
         if (found && CompareVersions(version, out.version) <= 0) continue;
         const json::Value* assets = r.Find("assets");
         if (!assets || assets->type != json::Value::Type::Array) continue;

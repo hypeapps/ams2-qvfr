@@ -43,27 +43,30 @@
         <div class="ver">Version {{ version }}<span class="vnew" data-if="upd == 'available'" data-event-click="page = 3"> · {{ upd_version }} available</span></div>
     </div>
 
+    <div id="content">
+        <!-- An install and its failure, above the scrolling page: seen on every page, wherever Install was clicked. -->
+        <div class="strip" data-if="upd == 'installing'">
+            <div class="strip-row"><span class="strip-text strip-title">Installing version {{ upd_version }}</span><span class="strip-note">{{ upd_progress }}</span></div>
+            <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
+        </div>
+        <div class="strip failed strip-row" data-if="upd == 'install_failed'">
+            <span class="strip-text"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
+            <button class="ghost" data-event-click="upd_dismiss()">Close</button>
+            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
+        </div>
+
     <div id="main">
         <div class="banner" data-if="restart != ''">
             <span class="banner-title">Restart the game to apply:</span> {{ restart }}
         </div>
         <div class="banner" data-if="save_error != ''">{{ save_error }}</div>
 
-        <!-- Updates: a release found, the install and its outcome (Files has the rest and the switch). -->
+        <!-- Updates: a release found, and the version installed (Files has the rest and the switches). -->
         <div class="banner info withbtn" data-if="upd == 'available'">
             <span class="btext"><span class="banner-title">Version {{ upd_version }} is available.</span><span class="bwarn" data-if="upd_block != ''">{{ upd_block }}</span></span>
             <button class="ghost" data-if="upd_notes" data-event-click="upd_open_notes()">What's new</button>
             <button class="ghost" data-event-click="upd_skip()">Skip</button>
             <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Install</button>
-        </div>
-        <div class="banner info" data-if="upd == 'installing'">
-            <span class="banner-title">Installing version {{ upd_version }}.</span>{{ upd_progress }}
-            <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
-        </div>
-        <div class="banner withbtn" data-if="upd == 'install_failed'">
-            <span class="btext"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
-            <button class="ghost" data-event-click="upd_dismiss()">Close</button>
-            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
         </div>
         <div class="banner info withbtn" data-if="upd_message != ''">
             <span class="btext">{{ upd_message }}</span>
@@ -533,7 +536,7 @@
                         <span class="banner-title">AMD's FSR files are missing in x64\qvfr.</span>
                         FSR needs amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll there. Unpack the mod's zip again.
                     </div>
-                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off">
+                    <div class="banner gaze-warn" data-if="dlss &amp;&amp; game_taa_off &amp;&amp; !game_aa_wrong">
                         <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
                         DLSS and FSR replace the game's TAA: choose TAA in the game's graphics options.
                     </div>
@@ -545,6 +548,14 @@
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="dlss"/><div class="knob"/></div>
                         </div>
+                    </div>
+                    <div class="banner gaze-warn withbtn" data-if="dlss &amp;&amp; game_aa_wrong">
+                        <span class="btext"><span class="banner-title">{{ game_aa_title }}</span>DLSS and FSR replace the game's TAA, so they need TAA on and MSAA off in its VR graphics settings. <span class="bwarn" data-if="game">Close the game first.</span></span>
+                        <button class="primary" data-class-off="game" data-event-click="game_aa_fix()">Switch to TAA</button>
+                    </div>
+                    <div class="banner gaze-warn withbtn" data-if="game_aa_msg != ''" data-class-info="game_aa_msg_ok">
+                        <span class="btext">{{ game_aa_msg }}</span>
+                        <button class="ghost" data-event-click="game_aa_dismiss()">OK</button>
                     </div>
                     <div class="row" data-if="dlss">
                         <div class="label">
@@ -834,6 +845,10 @@
                         <div class="label"><div class="name">Look for updates</div><div class="desc">Each time this window opens, ask GitHub for the mod's newest release. Nothing downloads until you choose Install.</div></div>
                         <div class="control"><div class="switch"><input type="checkbox" data-checked="upd_check"/><div class="knob"/></div></div>
                     </div>
+                    <div class="row" data-if="upd_build">
+                        <div class="label"><div class="name">Include pre-releases</div><div class="desc">Offer alpha and beta versions too. They get the newest changes first and are tested less.</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="upd_prereleases"/><div class="knob"/></div></div>
+                    </div>
                     <div class="row" data-if="upd_backup">
                         <div class="label">
                             <div class="name" data-if="!upd_backup_newer">Go back to version {{ upd_backup_version }}</div>
@@ -868,6 +883,7 @@
                 </div>
             </div>
         </div>
+    </div>
     </div>
 </body>
 </rml>
