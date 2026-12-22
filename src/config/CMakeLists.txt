@@ -10,7 +10,7 @@ add_executable(qvfr_config WIN32
   ${RML_BACKENDS}/RmlUi_Backend_Win32_DX11.cpp
   qvfr_config.rc)
 target_include_directories(qvfr_config PRIVATE ../proxy ../render ${RML_BACKENDS})
-target_link_libraries(qvfr_config PRIVATE RmlUi::Core d3d11 dxgi d3dcompiler dwmapi bcrypt shell32 winhttp)
+target_link_libraries(qvfr_config PRIVATE RmlUi::Core d3d11 dxgi d3dcompiler dwmapi bcrypt shell32 winhttp windowscodecs ole32)
 target_compile_definitions(qvfr_config PRIVATE QVFR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
   QVFR_VERSION_MINOR=${PROJECT_VERSION_MINOR} QVFR_VERSION_PATCH=${PROJECT_VERSION_PATCH}
   "QVFR_VERSION=\"${QVFR_VERSION_FULL}\"")
@@ -26,7 +26,7 @@ set_source_files_properties(${RML_BACKENDS}/RmlUi_Platform_Win32.cpp ${RML_BACKE
   ${RML_BACKENDS}/RmlUi_Backend_Win32_DX11.cpp PROPERTIES COMPILE_OPTIONS /wd4005)
 file(GLOB QVFR_CONFIG_FONTS "${PROJECT_SOURCE_DIR}/third_party/fonts/*/*.ttf")
 set_source_files_properties(qvfr_config.rc PROPERTIES OBJECT_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/ui/main.rml;${CMAKE_CURRENT_SOURCE_DIR}/ui/style.rcss;${CMAKE_CURRENT_SOURCE_DIR}/qvfr_config.ico;${QVFR_CONFIG_FONTS}")
+  "${CMAKE_CURRENT_SOURCE_DIR}/ui/main.rml;${CMAKE_CURRENT_SOURCE_DIR}/ui/style.rcss;${CMAKE_CURRENT_SOURCE_DIR}/ui/overlay_full.png;${CMAKE_CURRENT_SOURCE_DIR}/ui/overlay_minimal.png;${CMAKE_CURRENT_SOURCE_DIR}/qvfr_config.ico;${QVFR_CONFIG_FONTS}")
 add_custom_command(TARGET qvfr_config POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:qvfr_config>/proxy/qvfr
   COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:qvfr_config> $<TARGET_FILE_DIR:qvfr_config>/proxy/qvfr/qvfr_config.exe)

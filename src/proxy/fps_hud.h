@@ -51,9 +51,11 @@ void Publish(std::vector<uint32_t> rgba, uint32_t width, uint32_t height);
 void ClearPicture();
 std::shared_ptr<const Picture> Latest();
 
-// The width in metres of a kWidth picture (kDistanceM from the eyes, as wide as fpsVR's); narrower pictures in
-// proportion.
-inline float QuadWidthM(const Settings& s, uint32_t width = kWidth) { return 0.20f * s.scale * width / kWidth; }
+// The width in metres of a kWidth picture (as wide as fpsVR's at kDistanceM, and at every distance as wide in the view);
+// narrower pictures in proportion.
+inline float QuadWidthM(const Settings& s, uint32_t width = kWidth) {
+    return 0.20f * s.scale * (s.distanceM / kDistanceM) * width / kWidth;
+}
 
 // Gaze fade (render thread, every frame): the gaze as degrees right and up from straight ahead (ok = false: none); the
 // opacity it gives the overlay, 1 or kFadedOpacity, eased over 0.2 s. Without [fps_hud] gaze_fade or a gaze: 1.

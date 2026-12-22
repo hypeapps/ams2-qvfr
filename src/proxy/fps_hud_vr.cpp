@@ -29,7 +29,7 @@ struct VrState {
     uint64_t serial = 0;
     uint32_t width = 0, height = 0;
     float opacity = 1;
-    float placed[2] = {-1, -1};  // width in metres and position last set
+    float placed[4] = {-1000, -1000, -1000, -1000};  // last set: width in metres, degrees right and up, distance
 };
 VrState& g = *new VrState;  // never destroyed: no D3D11 calls at the DLL's unload
 
@@ -91,16 +91,17 @@ bool EnsureOverlay(vr::IVROverlay* ov) {
     g.created = true;
     g.width = g.height = 0;
     g.opacity = 1;
-    for (float& p : g.placed) p = -1;
+    for (float& p : g.placed) p = -1000;
     Log("Performance overlay: IVROverlay %s (0x%llX), head locked", kOverlayKey, (unsigned long long)g.handle);
     return true;
 }
 
 // The same place as the OpenXR quad in VIEW space (PoseOf).
 void Place(vr::IVROverlay* ov, const Settings& s) {
-    const float want[2] = {QuadWidthM(s, g.width), (float)s.position};
-    if (std::equal(want, want + 2, g.placed)) return;
-    std::copy(want, want + 2, g.placed);
+    const Angles at = AnglesOf(s);
+    const float want[4] = {QuadWidthM(s, g.width), at.right, at.up, s.distanceM};
+    if (std::equal(want, want + 4, g.placed)) return;
+    std::copy(want, want + 4, g.placed);
     const Pose pose = PoseOf(s);
     vr::HmdMatrix34_t m{};
     for (int r = 0; r < 3; ++r) {

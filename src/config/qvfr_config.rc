@@ -13,6 +13,10 @@
 MAIN_RML RCDATA "ui/main.rml"
 STYLE_RCSS RCDATA "ui/style.rcss"
 
+// The performance overlay as the mod draws it, for the preview (qvfr_proxy_smoke --perf-overlay with QVFR_PERF_BMP).
+OVERLAY_FULL_PNG RCDATA "ui/overlay_full.png"
+OVERLAY_MINIMAL_PNG RCDATA "ui/overlay_minimal.png"
+
 // Fonts (third_party/fonts): Inter and Barlow Condensed (SIL Open Font License 1.1), Tabler Icons (MIT) cut to the used
 // glyphs (third_party/README.md lists them and the fontTools command). main.cpp LoadFonts lists them by these names.
 FONT_BODY_400 RCDATA "../../third_party/fonts/inter/Inter-Regular.ttf"

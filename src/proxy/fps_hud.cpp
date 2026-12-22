@@ -559,7 +559,7 @@ void UpdateGaze(bool ok, float degX, float degY, double nowMs) {
         // The tracker's error: the gaze counts within kOnDeg of the overlay and leaves it only beyond kOffDeg, with a
         // short hold, so its jitter at the edge does not flicker.
         constexpr double kOnDeg = 4, kOffDeg = 6, rad = 3.14159265358979323846 / 180;
-        const float margin = (float)(kDistanceM * std::tan((g_looking ? kOffDeg : kOnDeg) * rad));
+        const float margin = (float)(s.distanceM * std::tan((g_looking ? kOffDeg : kOnDeg) * rad));
         if (GazeOn(s, *picture, degX, degY, margin)) g_lookedAt = nowMs;
         g_looking = nowMs - g_lookedAt <= kHoldMs;
         target = g_looking ? 1.0f : kFadedOpacity;

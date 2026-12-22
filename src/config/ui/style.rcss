@@ -106,6 +106,12 @@ body {
     color: #ffffff;
 }
 .hplus { display: block; margin: 0 6dp; font-family: "Barlow Condensed"; font-weight: 600; font-size: 15dp; color: #6f7380; }
+/* "Press keys" (Shortcuts): the key still to press, the button and the refusal. */
+.hkey.wait { border-color: #e2231a; color: #a3a7b0; }
+.kcontrol { width: 390dp; }
+.kcontrol .hkey { white-space: nowrap; }
+.kcontrol .kbtn { width: 70dp; margin-left: 16dp; text-align: center; }
+.desc.bad { color: #f0a39d; }
 .tlabel { margin-top: 8dp; font-size: 13dp; line-height: 16dp; color: #a3a7b0; }
 @media (max-height: 770dp) { .tip { display: none; } }  /* a low window keeps the menu and the links */
 
@@ -230,9 +236,6 @@ h1 {
     padding: 12dp 0;
     border-top: 1dp #ffffff14;
 }
-/* Not in effect now (the callback refuses a change too). */
-.row.off { opacity: 0.4; }
-.row.off input.checkbox { cursor: default; }
 /* Two sets of the same values (with and without eye tracking) side by side. */
 .panels { display: flex; flex-direction: row; margin: 4dp -8dp 12dp -8dp; }
 .panel {
@@ -339,13 +342,11 @@ button.primary.off, button.primary.off:hover { background-color: #343336; border
     z-index: 2;
     left: 50%;
     top: 50%;
-    width: 16dp;
-    height: 16dp;
-    margin: -8dp 0 0 -8dp;
-    border: 2dp #ffffff;
-    border-radius: 8dp;
+    width: 21dp;
+    height: 21dp;
+    margin: -10dp 0 0 -10dp;
+    decorator: radial-gradient(circle closest-side, #ffffff 0%, #ffffff 19%, #ffffff00 28%, #ffffff00 71%, #ffffff 80%, #ffffff 90%, #ffffff00 99%);  /* a border this small is not round */
 }
-.gaze-dot { display: block; width: 4dp; height: 4dp; margin: 4dp auto 0 auto; border-radius: 2dp; background-color: #ffffff; }
 
 .legend { flex: 1; padding-left: 26dp; }
 .big .num { font-family: "Barlow Condensed"; font-weight: 600; font-size: 38dp; color: #ffffff; }
@@ -365,8 +366,7 @@ button.primary.off, button.primary.off:hover { background-color: #343336; border
 .sw.full { background-color: #161616; }
 .sw.blend { background-color: #3e100c; border-color: #ff5a4a; }
 .sw.sharp { background-color: #c8352a; border-color: #ffd6cf; }
-.sw.gz { width: 10dp; height: 10dp; border: 2dp #ffffff; border-radius: 7dp; background-color: #00000000; }
-.sw.gz .gaze-dot { margin-top: 3dp; }
+.sw.gz { width: 15dp; height: 15dp; border-width: 0; background-color: #00000000; decorator: radial-gradient(circle closest-side, #ffffff 0%, #ffffff 19%, #ffffff00 28%, #ffffff00 71%, #ffffff 80%, #ffffff 90%, #ffffff00 99%); }
 .key { margin-top: 16dp; padding-top: 10dp; border-top: 1dp #ffffff14; }
 .kr { display: flex; flex-direction: row; align-items: flex-start; margin-top: 8dp; }
 .kr .sw { margin: 3dp 10dp 0 0; }
@@ -567,7 +567,56 @@ input.range sliderarrowdec, input.range sliderarrowinc { width: 0; height: 0; }
 .tile.on { background-color: #e2231a; border-color: #e2231a; }
 .tdesc { font-size: 12dp; line-height: 16dp; color: #a3a7b0; margin-top: 3dp; }
 .tile.on .tdesc { color: #ffe3e0; }
-.ltiles { margin-top: -4dp; margin-bottom: 16dp; }
+.ltiles { margin-top: -4dp; margin-bottom: 8dp; }
+/* The chosen layout as the mod draws it. */
+.opreview { margin-bottom: 16dp; padding: 16dp; border: 1dp #ffffff24; border-radius: 6dp; background-color: #101011; }
+.opreview img { display: block; margin: 0 auto; width: 440dp; }
+.opreview img.small { width: 374dp; }  /* the same scale */
+/* The overlay's place: 80 x 66 degrees of the view, the mark straight ahead, with the overlay to drag at its true size. */
+.place { display: flex; flex-direction: row; align-items: stretch; margin-bottom: 20dp; }
+.view {
+    position: relative;
+    flex-shrink: 0;
+    width: 546dp;
+    height: 450dp;
+    margin-right: 27dp;
+    overflow: hidden;
+    border: 1dp #ffffff24;
+    border-radius: 6dp;
+    background-color: #101011;
+}
+.view .clabel { color: #a3a7b0; }
+/* How far from straight ahead: a ring every 15 degrees, a little lighter inwards. */
+.ring { position: absolute; left: 50%; top: 50%; border: 1dp #ffffff1f; background-color: #ffffff08; pointer-events: none; }
+.ring.r15 { width: 203dp; height: 203dp; margin: -102dp 0 0 -102dp; border-radius: 102.5dp; }
+.ring.r30 { width: 409dp; height: 409dp; margin: -205dp 0 0 -205dp; border-radius: 205.5dp; }
+.axis { position: absolute; background-color: #ffffff1a; pointer-events: none; }
+.axis.v { left: 50%; top: 0; width: 1dp; height: 100%; }
+.axis.h { left: 0; top: 50%; width: 100%; height: 1dp; }
+.deg { position: absolute; left: 50%; top: 50%; margin-top: 3dp; font-size: 11dp; color: #a3a7b0; pointer-events: none; }
+.deg.d15 { margin-left: 106dp; }
+.deg.d30 { margin-left: 209dp; }
+.gaze.ahead { z-index: 0; decorator: radial-gradient(circle closest-side, #8f8f90 0%, #8f8f90 19%, #1f1f20 28%, #1f1f20 71%, #8f8f90 80%, #8f8f90 90%, #8f8f9000 99%); }
+.ov { position: absolute; drag: drag; cursor: move; tab-index: auto; }
+.ov img { display: block; width: 100%; height: 100%; pointer-events: none; }
+.ovf { position: absolute; left: -4dp; top: -4dp; right: -4dp; bottom: -4dp; border: 1dp #ffffff80; border-radius: 4dp; pointer-events: none; }
+.ov:hover .ovf, .ov:focus .ovf, .ov:active .ovf { border: 2dp #e2231a; }
+.ovh { position: absolute; right: -9dp; bottom: -9dp; width: 12dp; height: 12dp; border-radius: 2dp; background-color: #f2f3f5; drag: drag; cursor: resize; }
+.ovh:hover, .ovh:active { background-color: #e2231a; }
+/* Straight ahead, shown while the dragged overlay is lined up with it. */
+.mid { position: absolute; display: none; background-color: #e2231a; pointer-events: none; }
+.mid.v { left: 50%; top: 0; width: 1dp; height: 100%; }
+.mid.h { left: 0; top: 50%; width: 100%; height: 1dp; }
+.ov:active ~ .mid.on { display: block; }
+.pctl { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+.pc { margin-bottom: 18dp; }
+.pch { display: flex; flex-direction: row; justify-content: space-between; align-items: baseline; margin-bottom: 4dp; }
+.pcn { font-size: 14dp; color: #c4c7ce; }
+.pcv { font-family: "Barlow Condensed"; font-weight: 600; font-size: 19dp; color: #ffffff; }
+.pctl .slider, .pctl input.range { width: 240dp; }
+.pctl .rail { width: 230dp; }
+.pctl button.ghost { align-self: flex-start; }
+.phint { margin: 2dp 0 14dp 0; font-size: 13dp; line-height: 18dp; color: #a3a7b0; }
 .tile.on .tname, .tile.on .tvalue .unit { color: #ffe3e0; }
 .tile.on .tbar { background-color: #a51710; }
 .tile.on .tfill { background-color: #ffffff; }

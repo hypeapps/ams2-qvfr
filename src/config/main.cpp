@@ -20,6 +20,8 @@
 
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Elements/ElementFormControl.h>
@@ -46,12 +48,14 @@
 #include "log_reader.h"
 #include "presets.h"
 #include "settings.h"
+#include "shortcut_keys.h"
 #include "update.h"
 
 namespace fs = std::filesystem;
 using namespace qvfr::config;
 namespace presets = qvfr::presets;
 namespace hud = qvfr::hud;
+namespace keys = qvfr::keys;
 
 int RunSelfTest(const fs::path& dir);  // selftest.cpp
 
@@ -81,6 +85,35 @@ std::string Fmt(const char* f, ...) {
     return b;
 }
 
+// A PNG as the 32-bit TGA that RmlUi's renderer loads, "" when it cannot be read.
+std::string PngToTga(std::string png) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapSource> bgra;
+    UINT w = 0, h = 0;
+    if (png.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory((BYTE*)png.data(), (DWORD)png.size())) ||
+        FAILED(wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) ||
+        FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, frame.Get(), &bgra)) ||
+        FAILED(bgra->GetSize(&w, &h)) || !w || !h || w > 4096 || h > 4096)
+        return {};
+    std::string tga(18 + (size_t)w * h * 4, '\0');
+    tga[2] = 2;  // uncompressed colours
+    tga[12] = (char)(w & 0xFF);
+    tga[13] = (char)(w >> 8);
+    tga[14] = (char)(h & 0xFF);
+    tga[15] = (char)(h >> 8);
+    tga[16] = 32;         // bits a pixel
+    tga[17] = 0x20 | 8;  // top row first, 8 bits of alpha
+    if (FAILED(bgra->CopyPixels(nullptr, w * 4, w * h * 4, (BYTE*)tga.data() + 18))) return {};
+    return tga;
+}
+
 // ---------------------------------------------------------------- files: UI from resources, everything else from disk
 
 class Files : public Rml::FileInterface {
@@ -91,7 +124,7 @@ public:
         auto f = std::make_unique<Open_>();
         const fs::path p = fs::u8path(path);
         const std::string ext = p.extension().string();
-        if (ext == ".rml" || ext == ".rcss") {
+        if (ext == ".rml" || ext == ".rcss" || ext == ".png") {
             if (!uiDir.empty()) {
                 f->data = ReadFile(uiDir / p.filename());
             } else {
@@ -101,6 +134,7 @@ public:
                 HGLOBAL h = r ? LoadResource(nullptr, r) : nullptr;
                 if (h) f->data.assign((const char*)LockResource(h), SizeofResource(nullptr, r));
             }
+            if (ext == ".png") f->data = PngToTga(std::move(f->data));
         } else {
             f->data = ReadFile(p);
         }
@@ -178,6 +212,17 @@ struct UpdateJob {
     InstallResult result;
 };
 
+// "Press keys": the next key combination becomes a shortcut.
+struct Recording {
+    bool on = false;
+    Shortcut which = Shortcut::Panel;
+    int page = 0;           // the page it started on; leaving it cancels
+    HHOOK hook = nullptr;   // the window thread's key messages; stays until the keys pressed are released
+    std::vector<int> held;  // modifiers held, the last pressed at the end
+    std::string problem;    // why the last combination was refused
+    Shortcut problemOf = Shortcut::Panel;
+};
+
 struct App {
     fs::path home, iniPath, logDir;
     IniFile ini;
@@ -220,6 +265,11 @@ struct App {
     std::string gameAaMsg;
     bool gameAaOk = false;
     int page = 0;
+    Recording rec;
+    Rml::Vector2f grabMouse;  // dragging the overlay: where the mouse and the overlay were at the press
+    float grabRight = 0, grabUp = 0, grabScale = 1, grabReach = 1;  // reach: from the overlay's centre to the mouse
+    Rml::Vector2f grabCentre;
+    bool grabCorner = false;
     Rml::DataModelHandle model;
     // Updates. upd: idle, checking, failed, newest, available, skipped, installing, install_failed.
     HWND hwnd = nullptr;
@@ -257,6 +307,106 @@ void Changed() {
 
 void Set(const char* sec, const char* key, const std::string& v) {
     if (g.ini.Set(sec, key, v)) Changed();
+}
+
+// ---------------------------------------------------------------- the overlay's place
+
+// The view on the page, degrees to each side of straight ahead.
+constexpr float kViewRight = hud::kMaxHorizontalDeg, kViewUp = hud::kMaxVerticalDeg;
+
+int OverlayRight() { return (int)std::lround(hud::AnglesOf(g.s.fpsHud).right); }
+int OverlayUp() { return (int)std::lround(hud::AnglesOf(g.s.fpsHud).up); }
+
+void PlaceOverlay(int right, int up) {
+    right = std::clamp(right, -(int)hud::kMaxHorizontalDeg, (int)hud::kMaxHorizontalDeg);
+    up = std::clamp(up, -(int)hud::kMaxVerticalDeg, (int)hud::kMaxVerticalDeg);
+    if (right == OverlayRight() && up == OverlayUp()) return;
+    WriteOverlayPlace(g.ini, right, up);
+    Changed();
+}
+
+// The angle in the view of px of the overlay's picture.
+float OverlayDegrees(float px) {
+    return 2 * std::atan(0.2f * g.s.fpsHud.scale * px / 880 / 2 / hud::kDistanceM) * 180 / 3.14159265f;
+}
+
+// ---------------------------------------------------------------- "Press keys"
+
+// Generic modifier codes of a key message -> the left or right key.
+int SidedKey(int vk, LPARAM lp) {
+    const bool extended = (lp & (1 << 24)) != 0;
+    if (vk == VK_CONTROL) return extended ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU) return extended ? VK_RMENU : VK_LMENU;
+    if (vk == VK_SHIFT) return MapVirtualKeyW((UINT)(lp >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT ? VK_RSHIFT : VK_LSHIFT;
+    return vk;
+}
+
+void Unhook() {
+    if (g.rec.hook) UnhookWindowsHookEx(g.rec.hook);
+    g.rec.hook = nullptr;
+    g.rec.held.clear();
+}
+
+void StopRecording() {
+    if (!g.rec.on) return;
+    g.rec.on = false;
+    if (g.rec.held.empty()) Unhook();
+    Dirty();
+}
+
+// The window's key messages while recording; none of them reaches the page.
+LRESULT CALLBACK RecordKey(int code, WPARAM wp, LPARAM lp) {
+    if (code < 0) return CallNextHookEx(nullptr, code, wp, lp);
+    if (code != HC_ACTION) return 1;
+    Recording& r = g.rec;
+    const int vk = SidedKey((int)wp, lp);
+    const bool up = (lp & (1LL << 31)) != 0, repeat = !up && (lp & (1LL << 30)) != 0;
+    if (keys::IsModifier(vk)) {
+        if (!repeat) std::erase(r.held, vk);
+        if (!up && !repeat) r.held.push_back(vk);
+        if (!r.on && r.held.empty()) Unhook();
+        Dirty();
+    } else if (r.on && !up && !repeat) {
+        const int mod = r.held.empty() ? 0 : r.held.back();
+        if (vk == VK_ESCAPE) {
+            r.problem.clear();
+            StopRecording();
+        } else {
+            r.problem = ShortcutProblem(g.s, r.which, mod, vk);
+            r.problemOf = r.which;
+            if (r.problem.empty()) {
+                WriteShortcut(g.ini, r.which, mod, vk);
+                Changed();
+                StopRecording();
+            }
+            Dirty();
+        }
+    }
+    PostMessageW(g.hwnd, WM_NULL, 0, 0);  // the message is dropped here: wakes the power-save loop to draw
+    return 1;
+}
+
+void StartRecording(Shortcut which) {
+    Unhook();
+    g.rec.which = which;
+    g.rec.page = g.page;
+    g.rec.problem.clear();
+    g.rec.hook = SetWindowsHookExW(WH_KEYBOARD, &RecordKey, nullptr, GetCurrentThreadId());
+    g.rec.on = g.rec.hook != nullptr;
+    Dirty();
+}
+
+// Leaving the page or the window cancels; key releases are not seen from another window.
+void PollRecording() {
+    if (g.rec.on && g.page != g.rec.page) StopRecording();
+    if (g.rec.hook && GetForegroundWindow() != g.hwnd) {
+        StopRecording();
+        Unhook();
+    }
+    if (!g.rec.problem.empty() && g.page != g.rec.page) {
+        g.rec.problem.clear();
+        Dirty();
+    }
 }
 
 void Reload() {
@@ -464,6 +614,7 @@ void StartReplacement() {
 
 void Poll() {
     PollJob();
+    PollRecording();
     const double now = Now();
     if (g.dirty && now - g.lastSave > 0.15) {
         if (g.ini.Save(g.iniPath)) {
@@ -698,10 +849,117 @@ void BindModel(Rml::Context* ctx) {
                    if (n != (int)std::lround(g.s.fpsHud.scale * 100)) Set("fps_hud", "scale", Num(n / 100.0f));
                });
     c.BindFunc("fps_position", [](Rml::Variant& v) { v = g.s.fpsHud.position; }, [](const Rml::Variant& v) {
-        const int p = std::clamp(v.Get<int>(), 0, (int)hud::kPositions - 1);
+        const int p = std::clamp(v.Get<int>(), 0, (int)hud::Custom - 1);
         if (p != g.s.fpsHud.position) Set("fps_hud", "position", hud::kPositionNames[p]);
     });
+    // The place of the overlay: the view drawn on the page is kViewRight x kViewUp degrees to each side of straight
+    // ahead. Dragging, the arrow keys and the sliders move the overlay's centre.
+    c.BindFunc("place_x", [](Rml::Variant& v) { v = OverlayRight(); }, [](const Rml::Variant& v) {
+        PlaceOverlay((int)std::lround(VarFloat(v)), OverlayUp());
+    });
+    c.BindFunc("place_y", [](Rml::Variant& v) { v = OverlayUp(); }, [](const Rml::Variant& v) {
+        PlaceOverlay(OverlayRight(), (int)std::lround(VarFloat(v)));
+    });
+    c.BindFunc("place_dist", [](Rml::Variant& v) { v = (int)std::lround(g.s.fpsHud.distanceM * 100); },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp((int)std::lround(VarFloat(v)), 30, 150);
+                   if (n != (int)std::lround(g.s.fpsHud.distanceM * 100)) Set("fps_hud", "distance_m", Num(n / 100.0f));
+               });
+    c.BindFunc("place_dist_text", [](Rml::Variant& v) { v = Fmt("%.2f m", g.s.fpsHud.distanceM); });
+    c.BindFunc("place_x_text", [](Rml::Variant& v) {
+        const int x = OverlayRight();
+        v = x ? Fmt("%d\xC2\xB0 %s", std::abs(x), x < 0 ? "left" : "right") : std::string("Centre");
+    });
+    c.BindFunc("place_y_text", [](Rml::Variant& v) {
+        const int y = OverlayUp();
+        v = y ? Fmt("%d\xC2\xB0 %s", std::abs(y), y < 0 ? "down" : "up") : std::string("Centre");
+    });
+    // The pictures are 880 x 390 (full) and 748 x 60 (minimal) px; 880 px are 0.2 m wide at kDistanceM.
+    c.BindFunc("place_w", [](Rml::Variant& v) {
+        v = Fmt("%.2f%%", OverlayDegrees(g.s.fpsHud.details ? 880.0f : 748.0f) / (2 * kViewRight) * 100);
+    });
+    c.BindFunc("place_h", [](Rml::Variant& v) {
+        v = Fmt("%.2f%%", OverlayDegrees(g.s.fpsHud.details ? 390.0f : 60.0f) / (2 * kViewUp) * 100);
+    });
+    c.BindFunc("place_left", [](Rml::Variant& v) {
+        const float w = OverlayDegrees(g.s.fpsHud.details ? 880.0f : 748.0f);
+        v = Fmt("%.2f%%", (hud::AnglesOf(g.s.fpsHud).right - w / 2 + kViewRight) / (2 * kViewRight) * 100);
+    });
+    c.BindFunc("place_top", [](Rml::Variant& v) {
+        const float h = OverlayDegrees(g.s.fpsHud.details ? 390.0f : 60.0f);
+        v = Fmt("%.2f%%", (kViewUp - hud::AnglesOf(g.s.fpsHud).up - h / 2) / (2 * kViewUp) * 100);
+    });
+    c.BindEventCallback("place_grab", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        g.grabMouse = e.GetUnprojectedMouseScreenPos();
+        const hud::Angles a = hud::AnglesOf(g.s.fpsHud);
+        g.grabRight = a.right;
+        g.grabUp = a.up;
+        if (Rml::Element* o = e.GetCurrentElement()) {
+            g.grabCentre = o->GetAbsoluteOffset(Rml::BoxArea::Border) + o->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+            g.grabReach = (std::max)((g.grabMouse - g.grabCentre).Magnitude(), 1.0f);
+            g.grabScale = g.s.fpsHud.scale;
+            g.grabCorner = e.GetTargetElement() && e.GetTargetElement()->IsClassSet("ovh");
+        }
+    });
+    c.BindEventCallback("place_drag", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        if (g.grabCorner) {  // the size follows the mouse's distance from the centre, which stays
+            const float reach = (e.GetUnprojectedMouseScreenPos() - g.grabCentre).Magnitude();
+            const int n = std::clamp((int)std::lround(g.grabScale * reach / g.grabReach * 20) * 5, 50, 200);
+            if (n != (int)std::lround(g.s.fpsHud.scale * 100)) Set("fps_hud", "scale", Num(n / 100.0f));
+            return;
+        }
+        Rml::Element* view = e.GetCurrentElement() ? e.GetCurrentElement()->GetParentNode() : nullptr;
+        if (!view || view->GetClientWidth() <= 0 || view->GetClientHeight() <= 0) return;
+        const Rml::Vector2f d = e.GetUnprojectedMouseScreenPos() - g.grabMouse;
+        // Straight ahead holds within 1.5 degrees.
+        auto snap = [](float deg) { return std::fabs(deg) < 1.5f ? 0 : (int)std::lround(deg); };
+        PlaceOverlay(snap(g.grabRight + d.x / view->GetClientWidth() * 2 * kViewRight),
+                     snap(g.grabUp - d.y / view->GetClientHeight() * 2 * kViewUp));
+    });
+    c.BindEventCallback("place_key", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        const int k = e.GetParameter<int>("key_identifier", 0);
+        const int x = k == Rml::Input::KI_LEFT ? -1 : k == Rml::Input::KI_RIGHT ? 1 : 0;
+        const int y = k == Rml::Input::KI_DOWN ? -1 : k == Rml::Input::KI_UP ? 1 : 0;
+        if (!x && !y) return;
+        PlaceOverlay(OverlayRight() + x, OverlayUp() + y);
+        e.StopPropagation();
+    });
+    c.BindEventCallback("place_wheel", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        const float d = e.GetParameter<float>("wheel_delta_y", 0);
+        const int now = (int)std::lround(g.s.fpsHud.scale * 100), n = std::clamp(now + (d < 0 ? 5 : d > 0 ? -5 : 0), 50, 200);
+        if (n != now) Set("fps_hud", "scale", Num(n / 100.0f));
+        e.StopPropagation();  // the page does not scroll
+    });
+    c.BindEventCallback("place_reset", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        const hud::Settings d;
+        g.ini.Set("fps_hud", "position", hud::kPositionNames[d.position]);
+        g.ini.Set("fps_hud", "distance_m", Num(d.distanceM));
+        g.ini.Set("fps_hud", "scale", Num(d.scale));
+        Changed();
+    });
     toggle("follow", [] { return g.s.followGaze; }, [](bool on) { Set("quad", "follow_gaze", on ? "1" : "0"); });
+    // The shortcuts the player can change, each as <name>_mod ("" for none), _key, _text, _rec (recording), _held (the
+    // modifier held while recording) and _problem.
+    auto shortcut = [&](const std::string& name, Shortcut which, auto mod, auto key) {
+        c.BindFunc(name + "_mod", [mod](Rml::Variant& v) { v = mod() ? keys::Name(mod()) : std::string(); });
+        c.BindFunc(name + "_key", [key](Rml::Variant& v) { v = key() ? keys::Name(key()) : std::string("None"); });
+        c.BindFunc(name + "_text", [mod, key](Rml::Variant& v) { v = keys::Text(mod(), key()); });
+        c.BindFunc(name + "_rec", [which](Rml::Variant& v) { v = g.rec.on && g.rec.which == which; });
+        c.BindFunc(name + "_held", [](Rml::Variant& v) { v = g.rec.held.empty() ? std::string() : keys::Name(g.rec.held.back()); });
+        c.BindFunc(name + "_problem", [which](Rml::Variant& v) { v = g.rec.problemOf == which ? g.rec.problem : std::string(); });
+    };
+    shortcut("panel", Shortcut::Panel, [] { return g.s.panelMod; }, [] { return g.s.panelKey; });
+    shortcut("overlay", Shortcut::Overlay, [] { return g.s.fpsHud.modifier; }, [] { return g.s.fpsHud.key; });
+    c.BindEventCallback("press_keys", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& args) {
+        if (args.empty()) return;
+        const Shortcut which = args[0].Get<Rml::String>() == "overlay" ? Shortcut::Overlay : Shortcut::Panel;
+        if (g.rec.on && g.rec.which == which) {
+            g.rec.problem.clear();
+            StopRecording();
+        } else {
+            StartRecording(which);
+        }
+    });
     // The hotkeys of the Debug card; the label has the key of the ini, or the one that turning it on sets.
     auto hotkey = [&](const char* name, int Settings::* field, const char* sec, const char* key, int vk) {
         c.BindFunc(name, [field](Rml::Variant& v) { v = g.s.*field != 0; },
@@ -733,7 +991,7 @@ void BindModel(Rml::Context* ctx) {
                    const Rml::String p = v.Get<Rml::String>();
                    if ((p == "openxr") != g.s.openxr) Set("runtime", "path", p);
                });
-    // --- Rendering: Multi-View Rendering ([mvr], docs/mvr.md).
+    // --- Mode: Multi-View Rendering ([mvr], docs/mvr.md).
     toggle("mvr", [] { return g.s.mvr; }, [](bool on) {
         if (!g.s.quad) {  // MVR runs only with quad views: the switch goes back
             Dirty();
@@ -1297,6 +1555,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LoadLog();
     CheckNow();
 
+    (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);  // PngToTga
     if (!Backend::Initialize(kTitle, 1160, 840, true)) {
         MessageBoxA(nullptr, "Direct3D 11 is not available.", kTitle, MB_ICONERROR);
         return 1;

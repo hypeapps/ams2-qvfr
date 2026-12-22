@@ -16,6 +16,7 @@ constexpr int kGazeHotkey = 0x70, kShotHotkey = 0x73, kBenchHotkey = 0x74;
 
 struct Settings {
     hud::Settings fpsHud;
+    int panelMod = 0xA3, panelKey = 0x71;  // [panel]: the settings in the headset, right Ctrl + F2
     bool openxrLayer = true;
     bool openxr = false;          // [runtime] path
     bool quad = true;             // [quad] mode=quad (anything else: off for the GUI)
@@ -30,7 +31,7 @@ struct Settings {
     float smoothen = 0.2f;
     bool followGaze = true;
     float gazeHoldS = 0.6f;
-    int gazeKey = kGazeHotkey, gazeMod = 0xA3;
+    int gazeKey = kGazeHotkey, gazeMod = 0xA3, benchMod = 0xA3, shotMod = 0xA3;
     bool warningBox = true;
     bool overlay = false;  // [debug] overlay: the gaze and the blend edges drawn in the game
     // [mvr] (docs/mvr.md): Multi-View Rendering of the focus views in outer's passes; the proxy picks the way
@@ -100,6 +101,18 @@ void WriteQuad(IniFile& ini, bool on);
 void WriteNr(IniFile& ini, bool on);
 // A hotkey of the Debug card on (`vk`) or off (0). A tester key of the ini on the same key is turned off with it.
 void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk);
+
+// The two shortcuts the player can change: the settings in the headset ([panel]) and the performance overlay
+// ([fps_hud]). Both are live.
+enum class Shortcut { Panel, Overlay };
+// Why the combination cannot be this shortcut (a key that does not fit, or another hotkey has it), "" when it can.
+std::string ShortcutProblem(const Settings& s, Shortcut which, int modifier, int key);
+// A tester key of the ini on the same key is turned off with it. The overlay's switch goes on.
+void WriteShortcut(IniFile& ini, Shortcut which, int modifier, int key);
+
+// The performance overlay's centre, whole degrees right and up from straight ahead: one of the named places when it is
+// there, else position=custom. Live.
+void WriteOverlayPlace(IniFile& ini, int right, int up);
 
 // A game started with these settings changes its DLSS modes while it runs: in quad views whenever DLSS is on, with quad
 // views off only when it started with upscaling.
