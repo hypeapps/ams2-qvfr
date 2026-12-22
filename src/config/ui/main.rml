@@ -43,27 +43,30 @@
         <div class="ver">Version {{ version }}<span class="vnew" data-if="upd == 'available'" data-event-click="page = 3"> · {{ upd_version }} available</span></div>
     </div>
 
+    <div id="content">
+        <!-- An install and its failure, above the scrolling page: seen on every page, wherever Install was clicked. -->
+        <div class="banner pinned info" data-if="upd == 'installing'">
+            <span class="banner-title">Installing version {{ upd_version }}.</span>{{ upd_progress }}
+            <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
+        </div>
+        <div class="banner pinned withbtn" data-if="upd == 'install_failed'">
+            <span class="btext"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
+            <button class="ghost" data-event-click="upd_dismiss()">Close</button>
+            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
+        </div>
+
     <div id="main">
         <div class="banner" data-if="restart != ''">
             <span class="banner-title">Restart the game to apply:</span> {{ restart }}
         </div>
         <div class="banner" data-if="save_error != ''">{{ save_error }}</div>
 
-        <!-- Updates: a release found, the install and its outcome (Files has the rest and the switch). -->
+        <!-- Updates: a release found, and the version installed (Files has the rest and the switches). -->
         <div class="banner info withbtn" data-if="upd == 'available'">
             <span class="btext"><span class="banner-title">Version {{ upd_version }} is available.</span><span class="bwarn" data-if="upd_block != ''">{{ upd_block }}</span></span>
             <button class="ghost" data-if="upd_notes" data-event-click="upd_open_notes()">What's new</button>
             <button class="ghost" data-event-click="upd_skip()">Skip</button>
             <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Install</button>
-        </div>
-        <div class="banner info" data-if="upd == 'installing'">
-            <span class="banner-title">Installing version {{ upd_version }}.</span>{{ upd_progress }}
-            <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
-        </div>
-        <div class="banner withbtn" data-if="upd == 'install_failed'">
-            <span class="btext"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
-            <button class="ghost" data-event-click="upd_dismiss()">Close</button>
-            <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
         </div>
         <div class="banner info withbtn" data-if="upd_message != ''">
             <span class="btext">{{ upd_message }}</span>
@@ -880,6 +883,7 @@
                 </div>
             </div>
         </div>
+    </div>
     </div>
 </body>
 </rml>

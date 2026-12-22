@@ -1016,6 +1016,7 @@ void BindModel(Rml::Context* ctx) {
                         : u == "failed"                ? "Could not check: " + g.updError + "."
                         : u == "newest"                ? (PreReleasesOn() ? "You have the newest version."
                                                                           : "You have the newest release (pre-releases not included).")
+                        : u == "installing"            ? "Installing version " + g.release.version + "..."
                         : HaveRelease()                ? "Version " + g.release.version + " is available" +
                                                   (u == "skipped" ? " (you skipped it)." : ".")
                                                        : "Not checked yet.");

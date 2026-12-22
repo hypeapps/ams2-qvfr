@@ -136,8 +136,16 @@ body {
 
 /* ---------------------------------------------------------------- page */
 
-#main {
+/* The page area: what stays in view (.pinned) above the scrolling page. */
+#content {
     flex: 1;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+#main {
+    flex: 1 1 0;
+    min-height: 0;
     overflow-y: auto;
     padding: 24dp 32dp 32dp 32dp;
 }
@@ -178,6 +186,7 @@ h1 {
 .banner.withbtn button { margin-left: 10dp; flex-shrink: 0; }
 /* News rather than a problem (updates): the card grey. */
 .banner.info { background-color: #19181a; border-color: #ffffff1f; color: #c4c7ce; }
+.banner.pinned { flex-shrink: 0; margin: 20dp 32dp 12dp 32dp; }
 .bwarn { color: #ff8a7e; }
 .progress { margin-top: 10dp; height: 4dp; border-radius: 2dp; background-color: #ffffff1a; }
 .progress-done { height: 4dp; border-radius: 2dp; background-color: #e2231a; }
