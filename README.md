@@ -180,7 +180,9 @@ This panel and the performance overlay below open only on track, in the garage o
 hotkeys do nothing.
 
 #### Mod settings overlay
-**Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. The arrow keys
+**Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. To use other
+keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Settings**
+page of the settings app and press them, for example left Ctrl + F2. The arrow keys
 choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
 
 #### Performance overlay
@@ -189,6 +191,10 @@ the headset's refresh rate in green, yellow or red. With frame generation it sho
 overlay opened, the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
+
+On the **Performance overlay** page of the settings app, choose where it sits: click **Bottom**, **Top**, **Left** or
+**Right**, or drag it on the picture of your view. Sliders set the same place, its size and its distance. The headset
+follows in about a second.
 
 ## Sim-QVFR mod (0.8.0 beta only)
 

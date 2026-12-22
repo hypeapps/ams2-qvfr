@@ -17,6 +17,7 @@
 
 namespace fs = std::filesystem;
 using namespace qvfr::config;
+namespace hud = qvfr::hud;
 
 namespace {
 
@@ -435,6 +436,45 @@ int RunSelfTest(const fs::path& dir) {
         const Settings n = Read(d);
         Expect(n.shotKey == 0x73 && n.benchKey == 0x74 && d.GetOr("debug", "cull_key", "") == "0",
                "screenshot F4, benchmark F5");
+    }
+    {
+        IniFile d = ini;
+        Expect(s.panelMod == 0xA3 && s.panelKey == 0x71 && s.fpsHud.modifier == 0xA3 && s.fpsHud.key == 0x72,
+               "default ini: right Ctrl + F2 and F3");
+        auto problem = [&](Shortcut w, int mod, int key) { return !ShortcutProblem(Read(d), w, mod, key).empty(); };
+        Expect(!problem(Shortcut::Panel, 0xA2, 0x71) && !problem(Shortcut::Panel, 0xA3, 0x71) &&
+                   !problem(Shortcut::Panel, 0, 0x77) && !problem(Shortcut::Overlay, 0xA2, 0x24),
+               "shortcuts: left Ctrl, the same one again, F8 alone, left Ctrl + Home");
+        Expect(problem(Shortcut::Panel, 0xA3, 0x72) && problem(Shortcut::Panel, 0, 0x72) &&
+                   problem(Shortcut::Panel, 0x11, 0x72) && !problem(Shortcut::Panel, 0xA2, 0x72),
+               "shortcuts: the overlay's one is taken, also without its modifier");
+        Expect(problem(Shortcut::Overlay, 0xA3, 0x71) && problem(Shortcut::Overlay, 0xA3, 0x70) &&
+                   problem(Shortcut::Overlay, 0xA3, 0x73) && problem(Shortcut::Overlay, 0xA3, 0x74),
+               "shortcuts: the panel, eye tracking, screenshot and benchmark hotkeys are taken");
+        Expect(problem(Shortcut::Panel, 0, 'A') && problem(Shortcut::Panel, 0xA2, 0x26) &&
+                   problem(Shortcut::Panel, 0xA2, 0xA3) && problem(Shortcut::Panel, 0xA4, 0x73),
+               "shortcuts: no letter alone, arrow key, modifier alone or Alt + F4");
+        d.Set("debug", "cull_key", "0x71");
+        d.Set("fps_hud", "hotkey", "0");
+        WriteShortcut(d, Shortcut::Panel, 0xA2, 0x71);
+        WriteShortcut(d, Shortcut::Overlay, 0xA2, 0x72);
+        const Settings n = Read(d);
+        Expect(n.panelMod == 0xA2 && n.panelKey == 0x71 && n.fpsHud.modifier == 0xA2 && n.fpsHud.key == 0x72 &&
+                   n.fpsHud.hotkey && d.GetOr("debug", "cull_key", "") == "0" && ChangedRestartKeys(ini, d).empty(),
+               "shortcuts: left Ctrl + F2 and F3 written, live");
+        WriteOverlayPlace(d, -12, 7);
+        Settings o = Read(d);
+        Expect(o.fpsHud.position == hud::Custom && hud::AnglesOf(o.fpsHud).right == -12 && hud::AnglesOf(o.fpsHud).up == 7 &&
+                   ChangedRestartKeys(ini, d).empty(),
+               "overlay: a custom place, live");
+        WriteOverlayPlace(d, 22, -6);
+        o = Read(d);
+        Expect(o.fpsHud.position == hud::Right && hud::AnglesOf(o.fpsHud).right == 22 && d.GetOr("fps_hud", "horizontal_deg", "") == "-12",
+               "overlay: the angles of a named place are that place");
+        IniFile old;
+        old.LoadText("[quad]\nmode=quad\n");
+        WriteShortcut(old, Shortcut::Panel, 0, 0x77);
+        Expect(Read(old).panelMod == 0 && Read(old).panelKey == 0x77, "shortcuts: an ini without [panel] gets it");
     }
     {
         IniFile d = ini;

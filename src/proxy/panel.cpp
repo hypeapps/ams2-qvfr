@@ -30,6 +30,7 @@
 #include "perf.h"
 #include "quad.h"
 #include "runtime.h"
+#include "shortcut_keys.h"
 #include "wrappers.h"
 #include "xr_layer.h"
 
@@ -641,6 +642,7 @@ std::string OtherText(const Item& it, int v) {
     if (it.live == L::Preset || it.live == L::OuterPreset || it.live == L::FocusPreset)
         return v <= 0 ? "Default" : std::string(1, (char)('A' + v - 1));
     if (IsScale(it)) return Fmt("%.0f%%", v);
+    if (it.live == L::HudPosition) return "Custom, set in the settings app";
     return std::to_string(v);
 }
 
@@ -1079,7 +1081,7 @@ void Side(V& v) {
         case Tab::Hud:
             v.sideHead = "Hotkey";
             if (c.fpsHud.hotkey && c.fpsHud.key) {
-                v.keys = {"Right Ctrl", "F3"};
+                v.keys = keys::Caps(c.fpsHud.modifier, c.fpsHud.key);
                 v.sideNote = "Shows or hides the overlay at any time";
             } else {
                 v.sideNote = "No hotkey: [fps_hud] hotkey=0";
@@ -1188,9 +1190,7 @@ V Picture() {
             }
         }
         if (it->hint) r.hint = it->hint;
-        if (const Config& c = Cfg();
-            it->gazeKey && c.gazeKeyMod == VK_RCONTROL && c.gazeKey >= VK_F1 && c.gazeKey <= VK_F24)
-            r.keys = {"Right Ctrl", "F" + std::to_string(c.gazeKey - VK_F1 + 1)};
+        if (it->gazeKey) r.keys = keys::Caps(Cfg().gazeKeyMod, Cfg().gazeKey);
         if (it->tiles && Unavailable(*it) && Cfg().dlaa) r.hint = "Changes only in a game started with upscaling";
         if ((it->need & NeedMvr) && Cfg().mvr && quad::GetInfo().on && Unavailable(*it))
             r.hint = "Does not run in this game: the graphics card or the game build does not support it";

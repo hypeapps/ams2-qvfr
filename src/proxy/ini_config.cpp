@@ -148,6 +148,9 @@ Config ReadConfig(const fs::path& ini) {
     c.fpsHud.key = IniInt(ini, L"fps_hud", L"key", c.fpsHud.key);
     c.fpsHud.scale = IniFloat(ini, L"fps_hud", L"scale", 1);
     c.fpsHud.position = hud::PositionOf(IniString(ini, L"fps_hud", L"position", L"bottom").c_str());
+    c.fpsHud.horizontalDeg = IniFloat(ini, L"fps_hud", L"horizontal_deg", c.fpsHud.horizontalDeg);
+    c.fpsHud.verticalDeg = IniFloat(ini, L"fps_hud", L"vertical_deg", c.fpsHud.verticalDeg);
+    c.fpsHud.distanceM = IniFloat(ini, L"fps_hud", L"distance_m", c.fpsHud.distanceM);
     c.fpsHud.gazeFade = IniInt(ini, L"fps_hud", L"gaze_fade", 0) != 0;
     c.fpsHud = hud::Sanitize(c.fpsHud);
     const std::string framegen = IniString(ini, L"framegen", L"mode", L"off");

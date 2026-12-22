@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "presets.h"
+#include "shortcut_keys.h"
 
 namespace qvfr::config {
 
@@ -84,8 +85,13 @@ Settings Read(const IniFile& ini) {
     s.fpsHud.key = ParseInt(ini.GetOr("fps_hud", "key", ""), s.fpsHud.key);
     s.fpsHud.scale = ParseFloat(ini.GetOr("fps_hud", "scale", ""), 1);
     s.fpsHud.position = hud::PositionOf(ini.GetOr("fps_hud", "position", "bottom").c_str());
+    s.fpsHud.horizontalDeg = ParseFloat(ini.GetOr("fps_hud", "horizontal_deg", ""), s.fpsHud.horizontalDeg);
+    s.fpsHud.verticalDeg = ParseFloat(ini.GetOr("fps_hud", "vertical_deg", ""), s.fpsHud.verticalDeg);
+    s.fpsHud.distanceM = ParseFloat(ini.GetOr("fps_hud", "distance_m", ""), s.fpsHud.distanceM);
     s.fpsHud.gazeFade = ParseInt(ini.GetOr("fps_hud", "gaze_fade", ""), 0) != 0;
     s.fpsHud = hud::Sanitize(s.fpsHud);
+    s.panelMod = ParseInt(ini.GetOr("panel", "modifier", ""), s.panelMod);
+    s.panelKey = ParseInt(ini.GetOr("panel", "key", ""), s.panelKey);
     s.modeText = ini.GetOr("quad", "mode", "off");
     s.quad = s.modeText == "quad";
     s.presetText = ini.GetOr("quad", "preset", "balanced");
@@ -156,6 +162,8 @@ Settings Read(const IniFile& ini) {
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);
+    s.benchMod = ParseInt(ini.GetOr("benchmark", "modifier", ""), s.benchMod);
+    s.shotMod = ParseInt(ini.GetOr("quad", "shot_modifier", ""), s.shotMod);
     return s;
 }
 
@@ -231,6 +239,47 @@ void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk) {
     char v[16] = "0";
     if (vk) snprintf(v, sizeof(v), "0x%02X", vk);
     ini.Set(sec, key, v);
+}
+
+std::string ShortcutProblem(const Settings& s, Shortcut which, int modifier, int key) {
+    std::string why = keys::Refusal(modifier, key);
+    if (!why.empty()) return why;
+    const bool panel = which == Shortcut::Panel;
+    // The hotkeys that are off count too: their switches turn them on with these keys.
+    const struct {
+        int mod, key;
+        const char* name;
+    } taken[] = {
+        {panel ? s.fpsHud.modifier : s.panelMod, panel ? s.fpsHud.key : s.panelKey,
+         panel ? "the performance overlay" : "the settings in the headset"},
+        {s.gazeMod, s.gazeKey ? s.gazeKey : kGazeHotkey, "the eye tracking hotkey"},
+        {s.shotMod, s.shotKey ? s.shotKey : kShotHotkey, "the screenshot hotkey"},
+        {s.benchMod, s.benchKey ? s.benchKey : kBenchHotkey, "the benchmark hotkey"},
+    };
+    for (const auto& t : taken)
+        if (keys::Overlap(modifier, key, t.mod, t.key))
+            return keys::Text(t.mod, t.key) + " is already " + t.name + ". Press another combination.";
+    return {};
+}
+
+void WriteShortcut(IniFile& ini, Shortcut which, int modifier, int key) {
+    const char* sec = which == Shortcut::Panel ? "panel" : "fps_hud";
+    char v[16];
+    snprintf(v, sizeof(v), "0x%02X", modifier);
+    ini.Set(sec, "modifier", v);
+    WriteHotkey(ini, sec, "key", key);
+    if (which == Shortcut::Overlay) ini.Set(sec, "hotkey", "1");
+}
+
+void WriteOverlayPlace(IniFile& ini, int right, int up) {
+    int position = hud::Custom;
+    for (int i = 0; i < hud::Custom; ++i)
+        if (hud::kPlaces[i].right == (float)right && hud::kPlaces[i].up == (float)up) position = i;
+    if (position == hud::Custom) {
+        ini.Set("fps_hud", "horizontal_deg", std::to_string(right));
+        ini.Set("fps_hud", "vertical_deg", std::to_string(up));
+    }
+    ini.Set("fps_hud", "position", hud::kPositionNames[position]);
 }
 
 void WritePreset(IniFile& ini, int preset) {

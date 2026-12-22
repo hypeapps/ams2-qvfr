@@ -3,7 +3,8 @@
 // columns, the graphs' green, yellow and red bars and the zone above the budget; the picture must change with the
 // values, and the overlay must face the eyes, leaning by its tilt. With QVFR_PERF_BMP=<prefix> the pictures are saved as
 // <prefix>_full.bmp, _minimal.bmp, _measuring.bmp, _slow.bmp, _slow_minimal.bmp, _framegen.bmp and
-// _framegen_minimal.bmp.
+// _framegen_minimal.bmp, with their alpha. The settings app's previews (src/config/ui/overlay_*.png) are the first two
+// as PNG.
 #include <windows.h>
 
 #include <chrono>
@@ -46,7 +47,7 @@ bool SaveBmp(const std::string& path, const std::vector<uint32_t>& rgba, uint32_
     fwrite(&fh, sizeof(fh), 1, f);
     fwrite(&ih, sizeof(ih), 1, f);
     for (uint32_t p : rgba) {
-        const uint32_t bgra = 0xff000000u | ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
+        const uint32_t bgra = (p & 0xff000000u) | ((p & 0xff) << 16) | (p & 0xff00) | ((p >> 16) & 0xff);
         fwrite(&bgra, 4, 1, f);
     }
     fclose(f);
@@ -190,7 +191,7 @@ int RunPerfOverlay() {
         }
     }
     // The four places: on their side of the view, each facing the eyes within 10 degrees.
-    for (int i = 0; i < qvfr::hud::kPositions; ++i) {
+    for (int i = 0; i < qvfr::hud::Custom; ++i) {
         qvfr::hud::Settings s = full;
         s.position = i;
         const qvfr::hud::Pose p = qvfr::hud::PoseOf(s);
@@ -206,6 +207,31 @@ int RunPerfOverlay() {
                                                  : right > 20;
         if (!side || lean > 10) {
             printf("Perf overlay: FAIL place %s\n", qvfr::hud::kPositionNames[i]);
+            ++fails;
+        }
+    }
+    // A custom place: its angles and distance, as wide in the view as at the default distance; a preset's angles give the
+    // preset's pose.
+    {
+        qvfr::hud::Settings s = full, bottom = full;
+        s.position = qvfr::hud::Custom;
+        const qvfr::hud::Pose same = qvfr::hud::PoseOf(s), preset = qvfr::hud::PoseOf(bottom);
+        bool ok = std::equal(same.pos, same.pos + 3, preset.pos) && std::equal(same.quat, same.quat + 4, preset.quat);
+        s.horizontalDeg = -15;
+        s.verticalDeg = 5;
+        s.distanceM = 0.98f;
+        const qvfr::hud::Pose p = qvfr::hud::PoseOf(s);
+        const double dist = std::sqrt(p.pos[0] * p.pos[0] + p.pos[1] * p.pos[1] + p.pos[2] * p.pos[2]);
+        const double right = std::atan2(p.pos[0], -p.pos[2]) * kDeg, up = std::asin(p.pos[1] / dist) * kDeg;
+        ok = ok && std::fabs(dist - 0.98) < 1e-3 && std::fabs(right + 15) < 0.1 && std::fabs(up - 5) < 0.1 &&
+             std::fabs(qvfr::hud::QuadWidthM(s) - 2 * qvfr::hud::QuadWidthM(bottom)) < 1e-4;
+        s.horizontalDeg = 200;
+        s.distanceM = 0;
+        s = qvfr::hud::Sanitize(s);
+        ok = ok && s.horizontalDeg == qvfr::hud::kMaxHorizontalDeg && s.distanceM == qvfr::hud::kMinDistanceM;
+        printf("Perf overlay: custom place: %.1f deg right, %.1f deg up, %.2f m away\n", right, up, dist);
+        if (!ok) {
+            printf("Perf overlay: FAIL custom place\n");
             ++fails;
         }
     }

@@ -27,11 +27,11 @@
         <div class="tip">
             <div class="thead">Tip: in the game</div>
             <div class="titem">
-                <div class="keys"><span class="hkey">Right Ctrl</span><span class="hplus">+</span><span class="hkey">F2</span></div>
+                <div class="keys"><span class="hkey" data-if="panel_mod != ''">{{ panel_mod }}</span><span class="hplus" data-if="panel_mod != ''">+</span><span class="hkey">{{ panel_key }}</span></div>
                 <div class="tlabel">Settings in the headset</div>
             </div>
             <div class="titem" data-if="fps_hotkey">
-                <div class="keys"><span class="hkey">Right Ctrl</span><span class="hplus">+</span><span class="hkey">F3</span></div>
+                <div class="keys"><span class="hkey" data-if="overlay_mod != ''">{{ overlay_mod }}</span><span class="hplus" data-if="overlay_mod != ''">+</span><span class="hkey">{{ overlay_key }}</span></div>
                 <div class="tlabel">Performance overlay</div>
             </div>
         </div>
@@ -95,8 +95,12 @@
                             <div class="tdesc">A small bar with FPS and the GPU and CPU frame times</div>
                         </div>
                     </div>
+                    <div class="opreview">
+                        <img src="overlay_full.png" data-if="fps_details"/>
+                        <img class="small" src="overlay_minimal.png" data-if="!fps_details"/>
+                    </div>
                     <div class="row">
-                        <div class="label"><div class="name">Position</div><div class="desc">Where the overlay sits in your view</div></div>
+                        <div class="label"><div class="name">Position</div><div class="desc">Pick a place, or drag the overlay in your view</div></div>
                         <div class="control">
                             <div class="seg">
                                 <button data-class-on="fps_position == 0" data-event-click="fps_position = 0">Bottom</button>
@@ -106,17 +110,44 @@
                             </div>
                         </div>
                     </div>
+                    <div class="place">
+                        <div class="view">
+                            <div class="ring r30"/><div class="ring r15"/>
+                            <div class="axis v"/><div class="axis h"/>
+                            <div class="deg d15">15°</div><div class="deg d30">30°</div>
+                            <div class="clabel">YOUR VIEW</div><div class="gaze ahead"></div>
+                            <div class="ov" data-style-left="place_left" data-style-top="place_top" data-style-width="place_w" data-style-height="place_h"
+                                 data-event-mousedown="place_grab()" data-event-drag="place_drag()" data-event-keydown="place_key()" data-event-mousescroll="place_wheel()">
+                                <img src="overlay_full.png" data-if="fps_details"/><img src="overlay_minimal.png" data-if="!fps_details"/>
+                                <div class="ovf"/>
+                                <div class="ovh"/>
+                            </div>
+                            <div class="mid v" data-class-on="place_x == 0"/><div class="mid h" data-class-on="place_y == 0"/>
+                        </div>
+                        <div class="pctl">
+                            <div class="pc">
+                                <div class="pch"><div class="pcn">Horizontal</div><div class="pcv">{{ place_x_text }}</div></div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((place_x + 40) / 80 * 100) + '%'"/></div><input type="range" min="-40" max="40" step="1" data-value="place_x"/></div>
+                            </div>
+                            <div class="pc">
+                                <div class="pch"><div class="pcn">Vertical</div><div class="pcv">{{ place_y_text }}</div></div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((place_y + 33) / 66 * 100) + '%'"/></div><input type="range" min="-33" max="33" step="1" data-value="place_y"/></div>
+                            </div>
+                            <div class="pc">
+                                <div class="pch"><div class="pcn">Size</div><div class="pcv">{{ fps_scale }}%</div></div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((fps_scale - 50) / 150 * 100) + '%'"/></div><input type="range" min="50" max="200" step="5" data-value="fps_scale"/></div>
+                            </div>
+                            <div class="pc">
+                                <div class="pch"><div class="pcn">Distance</div><div class="pcv">{{ place_dist_text }}</div></div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="((place_dist - 30) / 120 * 100) + '%'"/></div><input type="range" min="30" max="150" step="1" data-value="place_dist"/></div>
+                            </div>
+                            <div class="phint">Drag the overlay anywhere, or its corner to resize it. Arrow keys move it by 1°</div>
+                            <button class="ghost" data-event-click="place_reset()">Reset</button>
+                        </div>
+                    </div>
                     <div class="row">
                         <div class="label"><div class="name">Fade when not looking</div><div class="desc">With eye tracking, the overlay fades to 10% while you look elsewhere and comes back when you look at it. Without a gaze it stays fully visible.</div></div>
                         <div class="control"><div class="switch"><input type="checkbox" data-checked="fps_gaze_fade"/><div class="knob"/></div></div>
-                    </div>
-                    <div class="row">
-                        <div class="label"><div class="name">Right Ctrl + F3 shortcut</div><div class="desc">Shows or hides the overlay while you play</div></div>
-                        <div class="control"><div class="switch"><input type="checkbox" data-checked="fps_hotkey"/><div class="knob"/></div></div>
-                    </div>
-                    <div class="row">
-                        <div class="label"><div class="name">Size</div><div class="desc">Size of the overlay in the headset</div></div>
-                        <div class="control"><div class="slider"><div class="rail"><div class="fill" data-style-width="((fps_scale - 50) / 150 * 100) + '%'"/></div><input type="range" min="50" max="200" step="5" data-value="fps_scale"/></div><div class="value"><span class="num">{{ fps_scale }}</span><span class="unit">%</span></div></div>
                     </div>
                 </div>
             </div>
@@ -144,6 +175,19 @@
                             <div class="switch"><input type="checkbox" data-checked="quad"/><div class="knob"/></div>
                         </div>
                     </div>
+                    <div class="banner gaze-warn" data-if="quad &amp;&amp; mvr &amp;&amp; mvr_refused">
+                        <span class="banner-title">Multi-View Rendering (MVR) could not start ({{ log_when }}).</span>
+                        The graphics card does not support it. Quad views work without it, with more CPU time per frame.
+                    </div>
+                    <div class="row" data-if="quad">
+                        <div class="label">
+                            <div class="name">Multi-View Rendering (MVR) <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
+                            <div class="desc">The outer view of each eye draws the scene of its sharp area in the same pass, which saves CPU time every frame.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="mvr"/><div class="knob"/></div>
+                        </div>
+                    </div>
                     <div class="row">
                         <div class="label">
                             <div class="name">VR API <span class="tag" data-if="rs_path">Game restart needed</span></div>
@@ -155,6 +199,52 @@
                                 <button data-class-on="path == 'openvr'" data-event-click="path = 'openvr'">OpenVR</button>
                                 <button data-class-on="path == 'openxr'" data-event-click="path = 'openxr'">OpenXR</button>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Frame generation</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; !quad">
+                        <span class="banner-title">Frame generation needs quad views.</span>
+                        Turn them on above and restart the game.
+                    </div>
+                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; game_taa_off">
+                        <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
+                        Frame generation needs TAA: choose it in the game's graphics options. It does not run with MSAA.
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Frame Generation <span class="tag" data-if="rs_framegen">Game restart needed</span></div>
+                            <div class="desc">A picture of the mod's own between two frames of the game, so 36 become 72. For PCs that cannot hold the refresh rate</div>
+                        </div>
+                        <div class="control">
+                            <div class="seg">
+                                <button data-class-on="framegen == 'off'" data-event-click="framegen = 'off'">Off</button>
+                                <button data-class-on="framegen == 'auto'" data-event-click="framegen = 'auto'">Automatic</button>
+                                <button data-class-on="framegen == '2x'" data-event-click="framegen = '2x'">2x</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="framegen == 'auto'">
+                        <div class="label">
+                            <div class="name">Turn on below</div>
+                            <div class="desc">Share of the headset's refresh rate the game has to fall under</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="((framegen_below - 50) / 48 * 100) + '%'"/></div><input type="range" min="50" max="98" step="1" data-value="framegen_below"/></div>
+                            <div class="value"><span class="num">{{ framegen_below }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="framegen != 'off'">
+                        <div class="label">
+                            <div class="name">NVIDIA optical flow</div>
+                            <div class="desc">Finds the motion of fences and windscreen stickers, which the game gives none for. NVIDIA RTX only</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="framegen_flow"/><div class="knob"/></div>
                         </div>
                     </div>
                 </div>
@@ -237,66 +327,33 @@
             </div>
 
             <div class="card">
-                <div class="chead"><span class="ctitle">Rendering</span><span class="icon"></span></div>
+                <div class="chead"><span class="ctitle">Shortcuts in the game</span><span class="icon"></span></div>
                 <div class="cbody">
-                    <div class="banner gaze-warn" data-if="mvr &amp;&amp; mvr_refused">
-                        <span class="banner-title">Multi-View Rendering (MVR) could not start ({{ log_when }}).</span>
-                        The graphics card does not support it. Quad views work without it, with more CPU time per frame.
-                    </div>
-                    <div class="row" data-class-off="!quad">
+                    <div class="row">
                         <div class="label">
-                            <div class="name">Multi-View Rendering (MVR) <span class="tag" data-if="rs_mvr">Game restart needed</span></div>
-                            <div class="desc">The outer view of each eye draws the scene of its sharp area in the same pass, which saves CPU time every frame.</div>
-                            <div class="desc" data-if="!quad">Works only with quad views. Turn them on above.</div>
+                            <div class="name">Settings in the headset</div>
+                            <div class="desc" data-if="!panel_rec &amp;&amp; panel_problem == ''">Opens and closes the settings panel while you play</div>
+                            <div class="desc" data-if="panel_rec &amp;&amp; panel_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
+                            <div class="desc bad" data-if="panel_problem != ''">{{ panel_problem }}</div>
                         </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="mvr"/><div class="knob"/></div>
+                        <div class="control kcontrol">
+                            <div class="keys" data-if="!panel_rec"><span class="hkey" data-if="panel_mod != ''">{{ panel_mod }}</span><span class="hplus" data-if="panel_mod != ''">+</span><span class="hkey">{{ panel_key }}</span></div>
+                            <div class="keys" data-if="panel_rec"><span class="hkey" data-if="panel_held != ''">{{ panel_held }}</span><span class="hplus" data-if="panel_held != ''">+</span><span class="hkey wait">Press keys</span></div>
+                            <button class="ghost kbtn" data-event-click="press_keys('panel')"><span data-if="!panel_rec">Change</span><span data-if="panel_rec">Cancel</span></button>
                         </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="chead"><span class="ctitle">Frame generation</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; !quad">
-                        <span class="banner-title">Frame generation needs quad views.</span>
-                        Turn them on above and restart the game.
-                    </div>
-                    <div class="banner gaze-warn" data-if="framegen != 'off' &amp;&amp; game_taa_off">
-                        <span class="banner-title">The game ran without TAA on the track ({{ log_when }}).</span>
-                        Frame generation needs TAA: choose it in the game's graphics options. It does not run with MSAA.
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Generated frames <span class="tag" data-if="rs_framegen">Game restart needed</span></div>
-                            <div class="desc">A picture of the mod's own between two frames of the game, so 36 become 72. Experimental: for PCs that cannot hold the refresh rate. Fences and cables can break up</div>
+                            <div class="name">Performance overlay</div>
+                            <div class="desc" data-if="!overlay_rec &amp;&amp; overlay_problem == ''">Shows or hides the overlay while you play</div>
+                            <div class="desc" data-if="overlay_rec &amp;&amp; overlay_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
+                            <div class="desc bad" data-if="overlay_problem != ''">{{ overlay_problem }}</div>
                         </div>
-                        <div class="control">
-                            <div class="seg">
-                                <button data-class-on="framegen == 'off'" data-event-click="framegen = 'off'">Off</button>
-                                <button data-class-on="framegen == 'auto'" data-event-click="framegen = 'auto'">Automatic</button>
-                                <button data-class-on="framegen == '2x'" data-event-click="framegen = '2x'">2x</button>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="row" data-if="framegen == 'auto'">
-                        <div class="label">
-                            <div class="name">Turn on below</div>
-                            <div class="desc">Share of the headset's refresh rate the game has to fall under</div>
-                        </div>
-                        <div class="control">
-                            <div class="slider"><div class="rail"><div class="fill" data-style-width="((framegen_below - 50) / 48 * 100) + '%'"/></div><input type="range" min="50" max="98" step="1" data-value="framegen_below"/></div>
-                            <div class="value"><span class="num">{{ framegen_below }}</span><span class="unit">%</span></div>
-                        </div>
-                    </div>
-                    <div class="row" data-if="framegen != 'off'">
-                        <div class="label">
-                            <div class="name">NVIDIA optical flow</div>
-                            <div class="desc">Finds the motion of fences and windscreen stickers, which the game gives none for. NVIDIA RTX only</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="framegen_flow"/><div class="knob"/></div>
+                        <div class="control kcontrol">
+                            <div class="keys" data-if="!overlay_rec &amp;&amp; !fps_hotkey"><span class="hkey">Off</span></div>
+                            <div class="keys" data-if="!overlay_rec &amp;&amp; fps_hotkey"><span class="hkey" data-if="overlay_mod != ''">{{ overlay_mod }}</span><span class="hplus" data-if="overlay_mod != ''">+</span><span class="hkey">{{ overlay_key }}</span></div>
+                            <div class="keys" data-if="overlay_rec"><span class="hkey" data-if="overlay_held != ''">{{ overlay_held }}</span><span class="hplus" data-if="overlay_held != ''">+</span><span class="hkey wait">Press keys</span></div>
+                            <button class="ghost kbtn" data-event-click="press_keys('overlay')"><span data-if="!overlay_rec">Change</span><span data-if="overlay_rec">Cancel</span></button>
                         </div>
                     </div>
                 </div>
@@ -395,7 +452,7 @@
                                 <div class="fov-sharp" data-style-left="sharp_inset" data-style-top="sharp_inset"
                                      data-style-width="sharp_size" data-style-height="sharp_size" data-style-decorator="focus_lines"/>
                             </div>
-                            <div class="gaze"><div class="gaze-dot"/></div>
+                            <div class="gaze"></div>
                         </div>
                         <div class="legend">
                             <div class="big"><span class="num">{{ mpx }}</span><span class="unit">Mpx rendered per eye</span></div>
@@ -411,7 +468,7 @@
                                 <div class="kr"><span class="sw outer"/><div class="kt"><span class="kb">Outer</span>: the whole view at {{ outer_density }} density, enlarged to the render resolution for the headset. The grid spacing shows the pixel density: denser = sharper. The sizes on the image are what the game renders per eye.</div></div>
                                 <div class="kr"><span class="sw blend"/><div class="kt"><span class="kb">Blend</span>: the focus fading into the outer view, {{ smoothen }}% of the focus area on each side (Transition thickness).</div></div>
                                 <div class="kr"><span class="sw sharp"/><div class="kt" data-if="!sharp_none"><span class="kb">Sharp</span>: the fully sharp centre at {{ focus_pct }} density, {{ sharp_area }} of the view (the focus area is {{ focus_area }}).</div><div class="kt" data-if="sharp_none"><span class="kb">Sharp</span>: none. With Transition thickness at {{ smoothen }}% the whole focus area ({{ focus_area }} of the view) is a blend; lower it for a fully sharp centre.</div></div>
-                                <div class="kr"><span class="sw gz"><span class="gaze-dot"/></span><div class="kt" data-if="pv_dfr"><span class="kb">Your gaze</span>, here looking straight ahead; the focus follows it<span data-if="shifted">, shifted by Focus position</span>.</div><div class="kt" data-if="!pv_dfr"><span class="kb">Straight ahead</span>: the focus stays there<span data-if="shifted">, shifted by Focus position</span>.</div></div>
+                                <div class="kr"><span class="sw gz"></span><div class="kt" data-if="pv_dfr"><span class="kb">Your gaze</span>, here looking straight ahead; the focus follows it<span data-if="shifted">, shifted by Focus position</span>.</div><div class="kt" data-if="!pv_dfr"><span class="kb">Straight ahead</span>: the focus stays there<span data-if="shifted">, shifted by Focus position</span>.</div></div>
                             </div>
                         </div>
                     </div>
@@ -594,7 +651,7 @@
                     <div class="row" data-if="!fsr_on">
                         <div class="label">
                             <div class="name">NVIDIA DLSS5 <span class="tag" data-if="rs_nr">Game restart needed</span></div>
-                            <div class="desc">NVIDIA's model reworks the light and materials of the finished image. Turns DLSS on. NVIDIA RTX only. Tune it below, or in the headset with right Ctrl + F2</div>
+                            <div class="desc">NVIDIA's model reworks the light and materials of the finished image. Turns DLSS on. NVIDIA RTX only. Tune it below, or in the settings in the headset ({{ panel_text }})</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="nr"/><div class="knob"/></div>
