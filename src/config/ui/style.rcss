@@ -136,7 +136,7 @@ body {
 
 /* ---------------------------------------------------------------- page */
 
-/* The page area: what stays in view (.pinned) above the scrolling page. */
+/* The page area: what stays in view (.strip) above the scrolling page. */
 #content {
     flex: 1;
     height: 100%;
@@ -186,10 +186,17 @@ h1 {
 .banner.withbtn button { margin-left: 10dp; flex-shrink: 0; }
 /* News rather than a problem (updates): the card grey. */
 .banner.info { background-color: #19181a; border-color: #ffffff1f; color: #c4c7ce; }
-.banner.pinned { flex-shrink: 0; margin: 20dp 32dp 12dp 32dp; }
 .bwarn { color: #ff8a7e; }
-.progress { margin-top: 10dp; height: 4dp; border-radius: 2dp; background-color: #ffffff1a; }
-.progress-done { height: 4dp; border-radius: 2dp; background-color: #e2231a; }
+/* An install over the page area, part of the window like the sidebar: edge to edge, the progress as its bottom edge. */
+.strip { flex-shrink: 0; background-color: #00000099; color: #c4c7ce; }
+.strip-row { display: flex; flex-direction: row; align-items: center; padding: 14dp 32dp; }
+.strip-text { display: block; flex: 1; }
+.strip-title { font-weight: 600; color: #ffffff; }
+.strip-note { display: block; font-size: 13dp; color: #a3a7b0; }
+.strip.failed { padding: 8dp 32dp; background-color: #2a1110; border-bottom: 1dp #e2231a52; color: #f0c4be; }
+.strip.failed button { margin-left: 10dp; flex-shrink: 0; }
+.progress { height: 3dp; background-color: #ffffff1a; }
+.progress-done { height: 3dp; background-color: #e2231a; }
 
 /* Card like the tiles of the game's Options menu: a grey header strip with the title over a darker body, rounded
    corners, hairlines between the rows (the first one lies on the strip's edge). */

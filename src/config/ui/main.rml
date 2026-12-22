@@ -45,12 +45,12 @@
 
     <div id="content">
         <!-- An install and its failure, above the scrolling page: seen on every page, wherever Install was clicked. -->
-        <div class="banner pinned info" data-if="upd == 'installing'">
-            <span class="banner-title">Installing version {{ upd_version }}.</span>{{ upd_progress }}
+        <div class="strip" data-if="upd == 'installing'">
+            <div class="strip-row"><span class="strip-text strip-title">Installing version {{ upd_version }}</span><span class="strip-note">{{ upd_progress }}</span></div>
             <div class="progress"><div class="progress-done" data-style-width="upd_progress_pct"/></div>
         </div>
-        <div class="banner pinned withbtn" data-if="upd == 'install_failed'">
-            <span class="btext"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
+        <div class="strip failed strip-row" data-if="upd == 'install_failed'">
+            <span class="strip-text"><span class="banner-title">The update failed.</span>{{ upd_error }} <span data-if="upd_block != ''">{{ upd_block }}</span></span>
             <button class="ghost" data-event-click="upd_dismiss()">Close</button>
             <button class="primary" data-class-off="!upd_can_install" data-event-click="upd_install()">Try again</button>
         </div>
