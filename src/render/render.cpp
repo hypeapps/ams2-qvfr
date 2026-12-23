@@ -1,5 +1,6 @@
 #include "render.h"
 
+#include "context_hooks.h"
 #include "dlaa.h"
 #include "far_plane.h"
 #include "framegen_source.h"
@@ -44,6 +45,7 @@ void BeginFrame(bool generatorWants, const quad::FrameInputs& in) {
         g_pendingDevice = nullptr;
         quad::OnDevice();
     }
+    ctxhooks::Follow(gpu::Context());  // before the modules use their D3D11 hooks in this frame
     probe::OnFrameStart();
     // DLAA's hotkey first: quad's frame start puts the DLSS SR scene sets in only for a frame in which DLSS runs
     // (else the switch's frame has scene sets without DLSS, or DLSS without them: DLAA at the eye size).

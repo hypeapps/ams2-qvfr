@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "sky_dither.h"
+#include "smoke_device.h"
 #include "sun_fx.h"
 
 namespace {
@@ -146,9 +147,9 @@ void Bilinear(float u, float v, float out[3]) {
 int RunSunFx() {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
-    const bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                                        D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &dev,
-                                                        nullptr, &ctx));
+    const bool debugLayer =
+        !g_smokeProtect && SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_DEBUG,
+                                                       nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx));
     if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
                                                 D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
         printf("D3D11CreateDevice failed\n");
@@ -160,6 +161,7 @@ int RunSunFx() {
         printf("Sun effects hooks could not be installed\n");
         return 1;
     }
+    if (!SmokeProtect(ctx)) return 1;
 
     // Shaders (compiled here: the effect shaders are registered by pointer, not recognised by checksum).
     auto blob = [&](const char* entry, const char* target) {

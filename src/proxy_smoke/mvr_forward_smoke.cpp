@@ -238,11 +238,10 @@ void STDMETHODCALLTYPE D_Vp(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT
     o_vp(c, n, vps);
 }
 bool HookContext(ID3D11DeviceContext* c) {
-    void** vt = *(void***)c;
-    return qvfr::hooks::CreateAt(vt[33], (void*)D_OM, (void**)&o_om, "OMSetRenderTargets") &&
-           qvfr::hooks::CreateAt(vt[50], (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") &&
-           qvfr::hooks::CreateAt(vt[53], (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") &&
-           qvfr::hooks::CreateAt(vt[44], (void*)D_Vp, (void**)&o_vp, "RSSetViewports");
+    return qvfr::ctxhooks::Create(c, 33, (void*)D_OM, (void**)&o_om, "OMSetRenderTargets") &&
+           qvfr::ctxhooks::Create(c, 50, (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") &&
+           qvfr::ctxhooks::Create(c, 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") &&
+           qvfr::ctxhooks::Create(c, 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports");
 }
 
 ComPtr<ID3D11Texture2D> Tex(UINT w, UINT h, DXGI_FORMAT f, UINT bind, const void* data = nullptr, UINT pitch = 0) {
@@ -1413,6 +1412,7 @@ int RunMvrForward() {
     memcpy(g_vtPhase1, g_vtDummy, sizeof(g_vtPhase1));
     g_vtPhase1[0x48 / 8] = (void*)&GbufExecute;
     qvfr::mvrpass::TestSetup(ctx.Get(), g_vtPhase1, g_vtDummy, &CloneOf, &JitterOf);
+    if (!SmokeProtect(ctx.Get())) return 1;
     qvfr::mvrpass::OnFrameStart(true);
     qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
     qvfr::mvrpass::TestForward(g_vtPhase3);

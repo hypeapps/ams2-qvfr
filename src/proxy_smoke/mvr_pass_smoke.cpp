@@ -229,12 +229,11 @@ void STDMETHODCALLTYPE D_ClearDsv(ID3D11DeviceContext* c, ID3D11DepthStencilView
 }
 
 bool HookContext(ID3D11DeviceContext* c) {
-    void** vt = *(void***)c;
     // ID3D11DeviceContext vtable slots (d3d11.h order).
-    return qvfr::hooks::CreateAt(vt[33], (void*)D_OM, (void**)&o_om, "OMSetRenderTargets") &&
-           qvfr::hooks::CreateAt(vt[50], (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") &&
-           qvfr::hooks::CreateAt(vt[53], (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") &&
-           qvfr::hooks::CreateAt(vt[44], (void*)D_Vp, (void**)&o_vp, "RSSetViewports");
+    return qvfr::ctxhooks::Create(c, 33, (void*)D_OM, (void**)&o_om, "OMSetRenderTargets") &&
+           qvfr::ctxhooks::Create(c, 50, (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") &&
+           qvfr::ctxhooks::Create(c, 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") &&
+           qvfr::ctxhooks::Create(c, 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports");
 }
 
 void BindG(const Targets& t) {
@@ -679,6 +678,7 @@ int RunMvrPass() {
     // The G-buffer pass alone, without the live forward (mvr_gbuffer_with_forward would keep focus's own pass).
     qvfr::mvrpass::TestSetGbufferWithForward(false);
     qvfr::mvrpass::TestSetup(ctx.Get(), g_vtOuter, g_vtBuild, &CloneOf, &JitterOf);
+    if (!SmokeProtect(ctx.Get())) return 1;
     qvfr::mvrpass::TestNative(&IsArrayTarget, &WantArrayTarget);
     qvfr::mvrpass::TestDepthBias(0, 0.0f, false);  // the depth as MVR draws it; the depth fix has its own frames
     // Outer L's group: CBeginEye's targets and window, then the pass.
