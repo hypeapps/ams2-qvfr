@@ -15,6 +15,10 @@
 // the slots bound before them (the engine may not bind again what it thinks is bound). The table holds a reference on
 // each object it lists, so a released sampler's address never comes back with another description.
 // Without the quad eye groups (stereo) outer's bias holds for the whole frame, the passes after TAA included.
+//
+// Focus drawn inside outer's group by MVR (mvr_pass.h) takes focus's bias, not the group's: the draws MVR shares between
+// both views of an eye, and focus's own tasks run early there (BeginFocusPart). One draw binds one set of samplers, so
+// outer gets focus's bias in the shared draws too: softer than its own when its render scale is lower.
 #pragma once
 
 #include <d3d11.h>
@@ -43,6 +47,11 @@ void EndGroup();
 // The group's TAA resolve (dlaa.cpp, DLSS in its place): the game's samplers until the group ends (no-op without the
 // eye groups).
 void SceneEnd(ID3D11DeviceContext* ctx);
+// Render thread, inside outer's group before its TAA resolve (else a no-op): from here to EndFocusPart focus's bias holds.
+// `shared`: the MVR part of a pass, whose draws go to outer and focus; else focus's own tasks. Both rebind the slots as
+// BeginGroup does (not when both views have the same bias). The group's end also ends it.
+void BeginFocusPart(bool shared, ID3D11DeviceContext* ctx);
+void EndFocusPart(ID3D11DeviceContext* ctx);
 
 // Smoke test (qvfr_proxy_smoke --samplers): the hooks on `dev`'s CreateSamplerState and its immediate context's
 // PSSetSamplers, the distinct descriptions so far and how many of them have a negative MipLODBias.
@@ -52,5 +61,6 @@ size_t TestNegativeBias();
 uint64_t TestCreations();
 size_t TestSceneSamplers();    // game samplers the bias applies to
 uint64_t TestReplacedBinds();  // samplers replaced at bind so far (PSSetSamplers and the rebinds)
+uint64_t TestSharedParts();    // BeginFocusPart(shared) that took effect so far
 
 }  // namespace qvfr::samplers

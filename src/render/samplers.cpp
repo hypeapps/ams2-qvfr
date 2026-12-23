@@ -55,8 +55,11 @@ constexpr int kSteps = 33;  // 0 .. -4
 constexpr float kStep = 0.125f;
 constexpr size_t kMaxSets = 128;
 constexpr size_t kTableSize = 2048;  // power of two, above kMaxSets * a few steps in use
-constexpr int kBuckets = 5;          // eye groups 0..3, outside the groups
-const char* const kBucketNames[kBuckets] = {"outer L", "outer R", "focus L", "focus R", "outside the eye groups"};
+// Eye groups 0..3 (focus's with its own tasks run early in outer's), outside the groups, MVR's shared draws of each eye.
+constexpr int kBuckets = 7;
+constexpr int kOutside = 4, kShared = 5;
+const char* const kBucketNames[kBuckets] = {"outer L", "outer R", "focus L", "focus R", "outside the eye groups",
+                                            "shared by outer and focus L (MVR)", "shared by outer and focus R (MVR)"};
 
 struct SceneSampler {
     D3D11_SAMPLER_DESC d{};
@@ -80,10 +83,14 @@ bool g_dlss = false, g_ini = false;
 std::atomic<int> g_group{-1};
 std::atomic<bool> g_post{false};        // the group is past its TAA resolve
 std::atomic<bool> g_groupsSeen{false};  // quad eye groups run (else outer's step holds everywhere)
+enum FocusPart : int { kNoPart, kSharedPart, kOwnPart };
+std::atomic<int> g_focusPart{kNoPart};  // focus drawn in outer's group: focus's step holds
 std::atomic<uint64_t> g_replaced[kBuckets];
 std::atomic<uint64_t> g_rebound[kBuckets];
-uint64_t g_groupStarts[kBuckets] = {}, g_sceneEnds[kBuckets] = {};
+uint64_t g_groupStarts[kBuckets] = {}, g_sceneEnds[kBuckets] = {};  // starts of kShared..: shared parts of passes
+uint64_t g_earlyRuns[2] = {};  // focus's own tasks run in outer's group, per eye
 uint64_t g_replacedTotal = 0;  // TestReplacedBinds: kept over the setting changes
+uint64_t g_sharedTotal = 0;    // TestSharedParts
 ULONGLONG g_periodStart = 0;
 ID3D11DeviceContext* g_checkedCtx = nullptr;
 
@@ -211,12 +218,15 @@ int WantNow() {
     if (g_post.load(std::memory_order_relaxed)) return 0;
     const int g = g_group.load(std::memory_order_relaxed);
     if (g < 0) return g_groupsSeen.load(std::memory_order_relaxed) ? 0 : g_want[0].load(std::memory_order_relaxed);
-    return g_want[g >= 2 ? 1 : 0].load(std::memory_order_relaxed);
+    const bool focus = g >= 2 || g_focusPart.load(std::memory_order_relaxed) != kNoPart;
+    return g_want[focus ? 1 : 0].load(std::memory_order_relaxed);
 }
 
 int Bucket() {
     const int g = g_group.load(std::memory_order_relaxed);
-    return g >= 0 && g < 4 ? g : 4;
+    if (g < 0 || g >= 4) return kOutside;
+    const int part = g < 2 ? g_focusPart.load(std::memory_order_relaxed) : kNoPart;
+    return part == kSharedPart ? kShared + g : part == kOwnPart ? 2 + g : g;
 }
 
 // The object to bind for `s` (a game scene sampler or one of its copies) at `step`; others as they are.
@@ -321,9 +331,14 @@ void RebindLocked(ID3D11DeviceContext* c) {
 std::string BiasText() {
     const int o = g_want[0].load(), f = g_want[1].load();
     if (!o && !f) return "off";
-    char buf[96];
+    char buf[128];
     snprintf(buf, sizeof(buf), "outer %+.3f, focus %+.3f", -o * kStep, -f * kStep);
-    return buf;
+    std::string s = buf;
+    if (g_groupsSeen.load()) {
+        snprintf(buf, sizeof(buf), ", draws MVR shares between them %+.3f", -f * kStep);
+        s += buf;
+    }
+    return s;
 }
 
 // Under g_m: the samplers replaced at bind under the current bias; `end`: its period ends (a change, the session's
@@ -338,18 +353,26 @@ void LogPeriodLocked(const char* why, bool end) {
     }
     if (end) g_replacedTotal += all;
     std::string groups;
-    for (int b = 0; b < kBuckets; ++b) {
-        char buf[160];
+    for (int b : {0, 1, 2, 3, kShared, kShared + 1, kOutside}) {
+        char buf[200];
+        char early[48] = "";
+        if (b == 2 || b == 3)
+            snprintf(early, sizeof(early), "early runs in outer's group %llu, ", (unsigned long long)g_earlyRuns[b - 2]);
         if (b < 4)
-            snprintf(buf, sizeof(buf), "%s %llu (group starts %llu, TAA resolves %llu, slots rebound %llu), ",
-                     kBucketNames[b], (unsigned long long)replaced[b], (unsigned long long)g_groupStarts[b],
+            snprintf(buf, sizeof(buf), "%s %llu (group starts %llu, %sTAA resolves %llu, slots rebound %llu), ",
+                     kBucketNames[b], (unsigned long long)replaced[b], (unsigned long long)g_groupStarts[b], early,
                      (unsigned long long)g_sceneEnds[b], (unsigned long long)rebound[b]);
+        else if (b >= kShared)
+            snprintf(buf, sizeof(buf), "%s %llu (passes %llu, slots rebound %llu), ", kBucketNames[b],
+                     (unsigned long long)replaced[b], (unsigned long long)g_groupStarts[b],
+                     (unsigned long long)rebound[b]);
         else
             snprintf(buf, sizeof(buf), "%s %llu (rebound %llu)", kBucketNames[b], (unsigned long long)replaced[b],
                      (unsigned long long)rebound[b]);
         groups += buf;
         if (end) g_groupStarts[b] = g_sceneEnds[b] = 0;
     }
+    if (end) g_earlyRuns[0] = g_earlyRuns[1] = 0;
     Log("Samplers mip bias (%s): %s; %zu game scene samplers (%llu copies failed, %llu past the %zu kept); over %.1f s "
         "with this bias samplers replaced at bind %llu: %s",
         why, BiasText().c_str(), g_setCount.load(), (unsigned long long)g_copyFailed,
@@ -496,9 +519,12 @@ void SetViewBias(bool dlss, bool ini, float outer, float focus) {
         g_dlss = dlss;
         g_ini = ini;
         const char* why = !dlss ? "DLSS is not running" : sw == 0 ? "switch dlss_mip_bias=0" : !on ? "[dlaa] mip_bias=0" : "";
+        char shared[96] = "";
+        if (so != sf)
+            snprintf(shared, sizeof(shared), "; draws MVR shares between outer and focus take focus's %+.3f", -sf * kStep);
         if (on)
-            Log("Samplers: texture mip bias outer %+.3f, focus %+.3f over the game's (asked for %+.3f, %+.3f; %s)",
-                -so * kStep, -sf * kStep, outer, focus, sw == 1 ? "switch dlss_mip_bias=1" : "[dlaa] mip_bias=1");
+            Log("Samplers: texture mip bias outer %+.3f, focus %+.3f over the game's (asked for %+.3f, %+.3f; %s)%s",
+                -so * kStep, -sf * kStep, outer, focus, sw == 1 ? "switch dlss_mip_bias=1" : "[dlaa] mip_bias=1", shared);
         else
             Log("Samplers: texture mip bias off (%s)", why);
     });
@@ -512,6 +538,7 @@ void SetSwitch(int v) { g_switch = std::clamp(v, -1, 1); }
 void BeginGroup(int group, ID3D11DeviceContext* ctx) {
     g_group.store(group, std::memory_order_relaxed);
     g_post.store(false, std::memory_order_relaxed);
+    g_focusPart.store(kNoPart, std::memory_order_relaxed);
     if (!g_installed || !g_on.load(std::memory_order_relaxed) || !ctx) return;
     g_groupsSeen.store(true, std::memory_order_relaxed);
     Protect("BeginGroup", [&] {
@@ -532,6 +559,35 @@ void BeginGroup(int group, ID3D11DeviceContext* ctx) {
 void EndGroup() {
     g_group.store(-1, std::memory_order_relaxed);
     g_post.store(false, std::memory_order_relaxed);
+    g_focusPart.store(kNoPart, std::memory_order_relaxed);
+}
+
+void BeginFocusPart(bool shared, ID3D11DeviceContext* ctx) {
+    const int g = g_group.load(std::memory_order_relaxed);
+    if (!g_installed || !g_on.load(std::memory_order_relaxed) || !ctx || g < 0 || g > 1 ||
+        g_post.load(std::memory_order_relaxed))
+        return;
+    g_focusPart.store(shared ? kSharedPart : kOwnPart, std::memory_order_relaxed);
+    Protect("BeginFocusPart", [&] {
+        std::lock_guard lock(g_m);
+        if (shared) {
+            ++g_groupStarts[kShared + g];
+            ++g_sharedTotal;
+        } else {
+            ++g_earlyRuns[g];
+        }
+        if (g_want[0].load() != g_want[1].load() && g_setCount.load(std::memory_order_acquire)) RebindLocked(ctx);
+    });
+}
+
+void EndFocusPart(ID3D11DeviceContext* ctx) {
+    if (g_focusPart.exchange(kNoPart, std::memory_order_relaxed) == kNoPart || !g_on.load(std::memory_order_relaxed) ||
+        !ctx)
+        return;
+    Protect("EndFocusPart", [&] {
+        std::lock_guard lock(g_m);
+        if (g_want[0].load() != g_want[1].load() && g_setCount.load(std::memory_order_acquire)) RebindLocked(ctx);
+    });
 }
 
 void SceneEnd(ID3D11DeviceContext* ctx) {
@@ -563,6 +619,11 @@ uint64_t TestCreations() {
 }
 
 size_t TestSceneSamplers() { return g_setCount.load(); }
+
+uint64_t TestSharedParts() {
+    std::lock_guard lock(g_m);
+    return g_sharedTotal;
+}
 
 uint64_t TestReplacedBinds() {
     std::lock_guard lock(g_m);

@@ -33,6 +33,7 @@
 #include "mvr_patch.h"     // dxbc::kMvrVsMagic
 #include "mvr_ps_patch.h"  // dxbc::kMvrPsMagic
 #include "mvr_vs.h"
+#include "samplers.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "sun_fx.h"
@@ -1229,6 +1230,7 @@ void Fail(const char* where, unsigned long code) {
             ID3D11Buffer* none = nullptr;
             Imm()->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &none);
         });
+    if (t_pass) samplers::EndFocusPart(Imm());
     t_pass = false;
     t_internal = false;
     g_test.faulted = true;
@@ -2970,6 +2972,7 @@ void RestoreGame(ID3D11DeviceContext* c, bool rebind) {
     Pass& p = g_p;
     if (p.corner) SetPassViewport(c, false);  // B20 K2: the engine's viewport at outer's size again
     t_pass = false;
+    samplers::EndFocusPart(c);
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
     if (p.inst) DropViewport1(c);
@@ -3240,6 +3243,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     // The forward pass picks the views at each draw (its PS counts too).
     if (!forward && patched && SetViews(c, 2)) p.views = 2;
     t_pass = true;
+    samplers::BeginFocusPart(true, c);  // both views read textures through one set of samplers: with focus's mip bias
     if (p.inst) {
         NoteLayout(c);
         SetPassViewport(c, true);

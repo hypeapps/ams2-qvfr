@@ -41,7 +41,7 @@ bool Bound(ID3D11DeviceContext* c, UINT slot, ID3D11SamplerState* s, D3D11_SAMPL
 // The texture mip bias: the game's scene samplers (the smoke exe counts as the game's exe) get copies with the bias;
 // PSSetSamplers binds the copy of the current view's bias, the other samplers as they are. First as in stereo (no eye
 // groups: outer's bias everywhere), then with the quad eye groups (each view's own bias, the game's samplers from the
-// TAA resolve to the group's end, group starts rebinding).
+// TAA resolve to the group's end, group starts rebinding) and focus drawn by MVR in outer's group (focus's bias there).
 int RunMipBias(ID3D11Device* dev) {
     using namespace qvfr::samplers;
     ID3D11DeviceContext* c = nullptr;
@@ -125,6 +125,73 @@ int RunMipBias(ID3D11Device* dev) {
         check("a scene sampler created while the bias runs: focus's bias -1.375",
               SUCCEEDED(hr) && !Bound(c, 5, late, &d) && d.MipLODBias == -1.375f);
         EndGroup();
+
+        // Focus drawn in outer's groups by MVR: the shared part of a pass (both eyes) and focus's own early tasks.
+        for (int g = 0; g < 2; ++g) {
+            const uint64_t parts0 = TestSharedParts();
+            BeginGroup(g, c);
+            c->PSSetSamplers(0, kN, s);
+            check("outer binds with -2 before MVR's part", !Bound(c, 0, s[0], &d) && d.MipLODBias == -2.0f);
+            for (bool shared : {true, false}) {
+                BeginFocusPart(shared, c);
+                check("focus in outer's group: the bound samplers get focus's bias -1.375",
+                      !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.375f && !Bound(c, 1, s[1], &d) &&
+                          d.MipLODBias == -1.375f && all(2));
+                c->PSSetSamplers(0, kN, s);
+                check("focus in outer's group: binds with focus's bias -1.375",
+                      !Bound(c, 1, s[1], &d) && d.MipLODBias == -1.375f && all(2));
+                EndFocusPart(c);
+                check("after it outer's bias -2 is back",
+                      !Bound(c, 0, s[0], &d) && d.MipLODBias == -2.0f && !Bound(c, 1, s[1], &d) && d.MipLODBias == -2.0f);
+                c->PSSetSamplers(0, kN, s);
+                check("after it outer binds with -2", !Bound(c, 1, s[1], &d) && d.MipLODBias == -2.0f);
+            }
+            check("one shared part counted", TestSharedParts() == parts0 + 1);
+            BeginFocusPart(true, c);
+            SceneEnd(c);
+            check("the TAA resolve in a shared part: the game's samplers", all(0));
+            EndFocusPart(c);
+            check("and after the part", all(0));
+            BeginFocusPart(true, c);
+            check("a shared part after the TAA resolve: no effect", all(0) && TestSharedParts() == parts0 + 2);
+            EndGroup();
+        }
+        BeginGroup(0, c);
+        BeginFocusPart(true, c);  // left open: the group's end ends it
+        EndGroup();
+        BeginGroup(1, c);
+        check("a shared part ends with its group: outer R starts with -2", !Bound(c, 0, s[0], &d) && d.MipLODBias == -2.0f);
+        EndGroup();
+        BeginGroup(2, c);
+        BeginFocusPart(true, c);
+        EndFocusPart(c);
+        check("in focus's own group a shared part changes nothing", !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.375f);
+        EndGroup();
+        // mip_bias_offset=0.5 between two frames, then the same bias for both views, then mip_bias=0.
+        SetViewBias(true, true, std::log2(0.5f) - 0.5f, std::log2(0.77f) - 0.5f);
+        BeginGroup(0, c);
+        BeginFocusPart(true, c);
+        check("mip_bias_offset 0.5: shared draws with focus's -0.875", !Bound(c, 0, s[0], &d) && d.MipLODBias == -0.875f);
+        EndFocusPart(c);
+        check("mip_bias_offset 0.5: outer with -1.5", !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.5f);
+        EndGroup();
+        SetViewBias(true, true, -1.0f, -1.0f);
+        BeginGroup(0, c);
+        const uint64_t replacedSame = TestReplacedBinds();
+        BeginFocusPart(true, c);
+        EndFocusPart(c);
+        check("the same bias for both views: nothing bound again",
+              TestReplacedBinds() == replacedSame && !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.0f);
+        EndGroup();
+        SetViewBias(true, false, std::log2(0.5f) - 1, std::log2(0.77f) - 1);
+        BeginGroup(0, c);
+        BeginFocusPart(true, c);
+        c->PSSetSamplers(0, kN, s);
+        check("mip_bias=0: the game's samplers in shared draws", all(0));
+        EndFocusPart(c);
+        check("mip_bias=0: and after them", all(0));
+        EndGroup();
+
         SetViewBias(false, true, 0, 0);
         BeginGroup(3, c);
         check("DLSS off: focus R's start puts the game's samplers back", Bound(c, 0, s[0], &d) && Bound(c, 5, late, &d));
