@@ -208,10 +208,17 @@ Sim-QVFR 2.0.0 or newer.
 1. Download `ams2-sim-qvfr-<version>.zip` from [Releases](https://github.com/hypeapps/ams2-qvfr/releases). Do
    not extract it into the game folder.
 2. Drag and drop the zip on the Sim-QVFR launcher's window and approve the mod.
-3. Sim-QVFR is OpenXR only, so you need to set up the `x64\openvr_api.dll`:
-   - **With the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. It replaces the standalone
-     release's file, so the standalone release stops working. To play it again, click **Repair** on the **Files** in the settings app `x64\qvfr\qvfr_config.exe`.
-   - **Without the AMS2-QVFR standalone release installed:** in the game's `x64` folder, rename or backup `openvr_api.dll` and copy `openvr_api.dll` from the zip there.
+3. Sim-QVFR is OpenXR only, so the game's `x64\openvr_api.dll` has to hand the game over to it. Sim-QVFR 2.0.5 or
+   newer checks this file in Launch checks:
+   - **With the AMS2-QVFR standalone release 0.8.0-beta1 or newer installed:** nothing to do. Its `openvr_api.dll` hands
+     the game to Sim-QVFR when you start it with **Launch**, and renders on its own when you start the game without
+     Sim-QVFR. Launch checks show it as ready. Do not click **Use the mod's file** in an older Sim-QVFR: it replaces the
+     standalone release's file, and the standalone release stops working until you click **Repair** on the **Files**
+     page of its settings app `x64\qvfr\qvfr_config.exe`.
+   - **Without the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. Sim-QVFR
+     copies the mod's `openvr_api.dll` into the game's `x64` folder and keeps the game's own file beside it, and
+     **Remove Mod…** puts it back. In Sim-QVFR older than 2.0.5, do it by hand: in the game's `x64` folder, rename
+     `openvr_api.dll` to `openvr_api.dll.original` and copy `openvr_api.dll` from the zip there.
 4. Start the game with **Launch** in the Sim-QVFR launcher.
 
 **Settings.** The mod's settings are on Sim-QVFR's **Picture** tab. On the first start, the mod takes its upscaler,

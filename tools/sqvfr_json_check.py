@@ -8,7 +8,8 @@ can import into, each source a qvfr.ini key the proxy reads (src/proxy/ini_confi
 
 mod.json's release keys are checked against the repository: updates matching the mod's zip of tools/package.ps1 and no
 other zip of the release, from the source's repository; the issue form in .github/ISSUE_TEMPLATE; the icon a PNG beside
-mod.json; openvr's provide the OpenComposite file of the mod's zip.
+mod.json; openvr's provide the OpenComposite file of the mod's zip; each text of openvr's accept an export of the
+standalone proxy (src/proxy/exports.cpp), so the launcher accepts that proxy and no other file.
 
 Usage: python tools/sqvfr_json_check.py [--sdk <sdk folder>] [--mod <folder with the three files>] [--selftest]
 --selftest also breaks copies of the files in known ways and expects each to fail.
@@ -22,7 +23,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KNOWN = {"$schema", "$defs", "$ref", "title", "description", "type", "required", "properties", "additionalProperties",
-         "pattern", "maxLength", "minimum", "exclusiveMinimum", "enum", "const", "items", "minItems", "maxItems",
+         "pattern", "minLength", "maxLength", "minimum", "exclusiveMinimum", "enum", "const", "items", "minItems", "maxItems",
          "minProperties", "maxProperties", "propertyNames", "if", "then"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool}
 OPENVR_FILE = "openvr_api.dll"  # the pinned OpenComposite in the mod's zip (tools/package.ps1)
@@ -58,6 +59,8 @@ def check(root, s, v, path, errs):
     if isinstance(v, str):
         if "pattern" in s and not re.search(s["pattern"], v):
             errs.append(f"{path}: {v!r} does not match {s['pattern']}")
+        if "minLength" in s and len(v) < s["minLength"]:
+            errs.append(f"{path}: shorter than {s['minLength']}")
         if "maxLength" in s and len(v) > s["maxLength"]:
             errs.append(f"{path}: longer than {s['maxLength']}")
     if is_type(v, "number"):
@@ -175,6 +178,13 @@ def default_ini():
     return values
 
 
+def proxy_exports():
+    """The names the standalone proxy's openvr_api.dll exports beyond OpenVR's VR_* (Valve's file has those too)."""
+    text = open(os.path.join(ROOT, "src", "proxy", "exports.cpp"), encoding="utf-8").read()
+    names = re.findall(r'__declspec\(dllexport\)[^(;]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', text)
+    return {n for n in names if not n.startswith("VR_")}
+
+
 def import_value(entry, text):
     """The launcher's conversion of an ini value for a setting (None: skipped)."""
     t, low = entry.get("type"), text.strip().lower()
@@ -254,6 +264,11 @@ def check_release_rules(mod, errs, mod_dir):
         provide = game.get("openvr", {}).get("provide")
         if provide is not None and provide != OPENVR_FILE:
             errs.append(f"$.games[{g}].openvr.provide: {provide!r}, not {OPENVR_FILE!r} of the mod's zip")
+        # Launch checks leave a file with one of these texts as it is: only the standalone proxy may have them.
+        for a, entry in enumerate(game.get("openvr", {}).get("accept", [])):
+            if entry.get("contains") not in proxy_exports():
+                errs.append(f"$.games[{g}].openvr.accept[{a}].contains: {entry.get('contains')!r} isn't an export of the "
+                            "standalone proxy (src/proxy/exports.cpp)")
 
 
 def check_layout_rules(layout, sections, errs):
@@ -360,12 +375,22 @@ def breakages(docs):
                lambda m: m["games"][0]["openvr"].__setitem__("provide", "opencomposite-openvr_api.dll")),
         broken("OpenComposite the player downloads", "mod.json",
                lambda m: m["games"][0]["openvr"].__setitem__("provide", "opencomposite")),
+        broken("an accepted text the proxy doesn't export", "mod.json",
+               lambda m: m["games"][0]["openvr"]["accept"][0].__setitem__("contains", "OpenComposite")),
+        broken("an accepted text Valve's file has too", "mod.json",
+               lambda m: m["games"][0]["openvr"]["accept"][0].__setitem__("contains", "VR_GetStringForHmdError")),
+        broken("an accepted text under 8 characters", "mod.json",
+               lambda m: m["games"][0]["openvr"]["accept"][0].__setitem__("contains", "ams2")),
+        broken("five accepted files", "mod.json",
+               lambda m: m["games"][0]["openvr"]["accept"].extend(copy.deepcopy(m["games"][0]["openvr"]["accept"]) * 4)),
+        broken("an accepted file by name", "mod.json",
+               lambda m: m["games"][0]["openvr"]["accept"][0].__setitem__("name", "openvr_api.dll")),
     ]
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sdk", default=os.path.join(ROOT, "third_party", "sqvfr-sdk-2.0.4"))
+    ap.add_argument("--sdk", default=os.path.join(ROOT, "third_party", "sqvfr-sdk-2.0.6"))
     ap.add_argument("--mod", default=os.path.join(ROOT, "src", "sqvfr_mod"))
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
