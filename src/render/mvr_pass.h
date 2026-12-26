@@ -286,6 +286,8 @@ bool GetLiveTrackEarly();
 // Why focus eye `eye` (0 L, 1 R) draws its own G-buffer, SSAO, lights or forward in this frame; null when all of them
 // come from outer's passes (decided once the group's CPhase1Render ran or was skipped). Not in a shot or task map frame.
 const char* FromOuterWhy(int eye);
+// The focus group of `eye` has outer's sun masks (read in its window) in this frame instead of its own.
+bool SunMasksFromOuter(int eye);
 void SetTaskMapFrame(bool on);  // quad: a task map frame (mvr_map_key) lists every task, the map's too
 void EyeGroupEnd();             // quad: an eye group's CEndEye, before the engine's
 // A focus group's CBeginEye, after its clones went in (the eye of the velocity pass's depth, above).

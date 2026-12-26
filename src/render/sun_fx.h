@@ -10,6 +10,11 @@
 // The pass runs at the first effect draw of the focus group (the HDR target is bound) or, when the focus group draws
 // none of them, at the first draw of the pass that follows the effects in outer (learned per frame; it must read the
 // HDR target, e.g. the MSAA resolve).
+// The screen dirt (a layer of the windscreen pass) is lit by the sun: its pixel shader reads the view's sun mask
+// (godRayMaskMap_tex) at the pixel's screen position. The mask's glow has a radius in screen units, too small in a focus
+// view, so the dirt fades there with the distance from the sun. A focus view's own draw of it gets the focus window's
+// part of outer's mask instead. Not when MVR filled the focus view's mask from outer's already
+// (mvrpass::SunMasksFromOuter).
 // The effect shaders are recognised by the DXBC checksum of the bytecode the game creates them from (hooks on the
 // device's CreatePixelShader and the context's PSSetShader, Draw and DrawIndexed, installed through a temporary WARP
 // device at VR_Init). Unknown checksums (another game build): nothing changes.
@@ -83,12 +88,13 @@ void SetBonnetFromOuter(bool on);
 void SetBonnetOneImage(bool on);
 
 // qvfr_proxy_smoke --sun-fx: hooks on the test device and pixel shaders registered as effect shaders.
-enum Kind { KindNone = 0, KindRays = 1, KindFlare = 2, KindBonnet = 3 };
+enum Kind { KindNone = 0, KindRays = 1, KindFlare = 2, KindBonnet = 3, KindDirt = 4 };
 bool TestInstall(ID3D11Device* dev, ID3D11DeviceContext* ctx);
 void TestRegister(ID3D11PixelShader* ps, Kind kind);
 struct TestState {
     unsigned long long replays = 0, skipped = 0, composites = 0, anchorComposites = 0, missed = 0, faults = 0;
     unsigned long long bonnetMade = 0, bonnetOuter = 0, bonnetFocus = 0, bonnetMissed = 0, bonnetLeft = 0;
+    unsigned long long dirtCopies = 0, dirtFocus = 0, dirtMissed = 0;
 };
 TestState TestGet();
 
