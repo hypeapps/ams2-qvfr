@@ -3243,7 +3243,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     // The forward pass picks the views at each draw (its PS counts too).
     if (!forward && patched && SetViews(c, 2)) p.views = 2;
     t_pass = true;
-    samplers::BeginFocusPart(true, c);  // both views read textures through one set of samplers: with focus's mip bias
+    samplers::BeginFocusPart(true, c);  // both views read textures through one set of samplers: one mip bias for both
     if (p.inst) {
         NoteLayout(c);
         SetPassViewport(c, true);

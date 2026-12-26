@@ -84,7 +84,7 @@ std::atomic<int> g_group{-1};
 std::atomic<bool> g_post{false};        // the group is past its TAA resolve
 std::atomic<bool> g_groupsSeen{false};  // quad eye groups run (else outer's step holds everywhere)
 enum FocusPart : int { kNoPart, kSharedPart, kOwnPart };
-std::atomic<int> g_focusPart{kNoPart};  // focus drawn in outer's group: focus's step holds
+std::atomic<int> g_focusPart{kNoPart};  // focus drawn in outer's group (WantNow)
 std::atomic<uint64_t> g_replaced[kBuckets];
 std::atomic<uint64_t> g_rebound[kBuckets];
 uint64_t g_groupStarts[kBuckets] = {}, g_sceneEnds[kBuckets] = {};  // starts of kShared..: shared parts of passes
@@ -213,13 +213,20 @@ bool AddSceneLocked(const D3D11_SAMPLER_DESC& d, ID3D11SamplerState* orig) {
     return true;
 }
 
+// The step of the draws MVR shares between outer and focus: the weaker one, so neither view is sampled sharper than its
+// own render scale allows (that shimmers; a weaker bias is only softer).
+int SharedStep() {
+    return std::min(g_want[0].load(std::memory_order_relaxed), g_want[1].load(std::memory_order_relaxed));
+}
+
 // The step the current group wants now.
 int WantNow() {
     if (g_post.load(std::memory_order_relaxed)) return 0;
     const int g = g_group.load(std::memory_order_relaxed);
     if (g < 0) return g_groupsSeen.load(std::memory_order_relaxed) ? 0 : g_want[0].load(std::memory_order_relaxed);
-    const bool focus = g >= 2 || g_focusPart.load(std::memory_order_relaxed) != kNoPart;
-    return g_want[focus ? 1 : 0].load(std::memory_order_relaxed);
+    const int part = g < 2 ? g_focusPart.load(std::memory_order_relaxed) : kNoPart;
+    if (part == kSharedPart) return SharedStep();
+    return g_want[g >= 2 || part == kOwnPart ? 1 : 0].load(std::memory_order_relaxed);
 }
 
 int Bucket() {
@@ -335,7 +342,7 @@ std::string BiasText() {
     snprintf(buf, sizeof(buf), "outer %+.3f, focus %+.3f", -o * kStep, -f * kStep);
     std::string s = buf;
     if (g_groupsSeen.load()) {
-        snprintf(buf, sizeof(buf), ", draws MVR shares between them %+.3f", -f * kStep);
+        snprintf(buf, sizeof(buf), ", draws MVR shares between them %+.3f", -SharedStep() * kStep);
         s += buf;
     }
     return s;
@@ -521,7 +528,8 @@ void SetViewBias(bool dlss, bool ini, float outer, float focus) {
         const char* why = !dlss ? "DLSS is not running" : sw == 0 ? "switch dlss_mip_bias=0" : !on ? "[dlaa] mip_bias=0" : "";
         char shared[96] = "";
         if (so != sf)
-            snprintf(shared, sizeof(shared), "; draws MVR shares between outer and focus take focus's %+.3f", -sf * kStep);
+            snprintf(shared, sizeof(shared), "; draws MVR shares between outer and focus take %+.3f",
+                     -SharedStep() * kStep);
         if (on)
             Log("Samplers: texture mip bias outer %+.3f, focus %+.3f over the game's (asked for %+.3f, %+.3f; %s)%s",
                 -so * kStep, -sf * kStep, outer, focus, sw == 1 ? "switch dlss_mip_bias=1" : "[dlaa] mip_bias=1", shared);

@@ -41,7 +41,8 @@ bool Bound(ID3D11DeviceContext* c, UINT slot, ID3D11SamplerState* s, D3D11_SAMPL
 // The texture mip bias: the game's scene samplers (the smoke exe counts as the game's exe) get copies with the bias;
 // PSSetSamplers binds the copy of the current view's bias, the other samplers as they are. First as in stereo (no eye
 // groups: outer's bias everywhere), then with the quad eye groups (each view's own bias, the game's samplers from the
-// TAA resolve to the group's end, group starts rebinding) and focus drawn by MVR in outer's group (focus's bias there).
+// TAA resolve to the group's end, group starts rebinding) and focus drawn by MVR in outer's group (focus's bias there,
+// in the shared draws the weaker of both).
 int RunMipBias(ID3D11Device* dev) {
     using namespace qvfr::samplers;
     ID3D11DeviceContext* c = nullptr;
@@ -167,7 +168,7 @@ int RunMipBias(ID3D11Device* dev) {
         EndFocusPart(c);
         check("in focus's own group a shared part changes nothing", !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.375f);
         EndGroup();
-        // mip_bias_offset=0.5 between two frames, then the same bias for both views, then mip_bias=0.
+        // mip_bias_offset=0.5 between two frames, focus at the lower render scale, the same bias for both, mip_bias=0.
         SetViewBias(true, true, std::log2(0.5f) - 0.5f, std::log2(0.77f) - 0.5f);
         BeginGroup(0, c);
         BeginFocusPart(true, c);
@@ -175,6 +176,24 @@ int RunMipBias(ID3D11Device* dev) {
         EndFocusPart(c);
         check("mip_bias_offset 0.5: outer with -1.5", !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.5f);
         EndGroup();
+        // Focus at the lower render scale (outer DLAA, focus at 50%): the shared draws keep outer's weaker bias.
+        SetViewBias(true, true, -1.0f, -2.0f);
+        for (int g = 0; g < 2; ++g) {
+            BeginGroup(g, c);
+            BeginFocusPart(true, c);
+            check("focus at the lower scale: the bound samplers keep outer's -1 in shared draws",
+                  !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.0f);
+            c->PSSetSamplers(0, kN, s);
+            check("focus at the lower scale: shared draws bind with outer's -1",
+                  !Bound(c, 1, s[1], &d) && d.MipLODBias == -1.0f && all(2));
+            EndFocusPart(c);
+            BeginFocusPart(false, c);
+            check("focus at the lower scale: focus's own early tasks with its -2",
+                  !Bound(c, 0, s[0], &d) && d.MipLODBias == -2.0f && !Bound(c, 1, s[1], &d) && d.MipLODBias == -2.0f);
+            EndFocusPart(c);
+            check("focus at the lower scale: after them outer's -1", !Bound(c, 0, s[0], &d) && d.MipLODBias == -1.0f);
+            EndGroup();
+        }
         SetViewBias(true, true, -1.0f, -1.0f);
         BeginGroup(0, c);
         const uint64_t replacedSame = TestReplacedBinds();

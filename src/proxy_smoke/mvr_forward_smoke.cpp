@@ -23,6 +23,7 @@
 //   size target as without MVR, focus's 1/2 size clones as focus's own pass; with the setting off the pass falls back.
 // - the texture mip bias (samplers.h) with outer L's group at -2 and focus at -1: every draw of the live pass has focus's,
 //   outer's comes back after it, also when its end faults; without the live pass outer's draws keep outer's.
+//   With outer at -1 and focus at -2 the live pass keeps outer's weaker -1.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -1861,12 +1862,14 @@ int RunMvrForward() {
         return r;
     };
     const MipRun mipOn = runMip(true, 0, -2.0f, -1.0f), mipLive = runMip(true, 0, -1.5f, -0.5f),
-                 mipFault = runMip(true, 1, -2.0f, -1.0f), mipOff = runMip(false, 0, -2.0f, -1.0f);
+                 mipLow = runMip(true, 0, -1.0f, -2.0f), mipFault = runMip(true, 1, -2.0f, -1.0f),
+                 mipOff = runMip(false, 0, -2.0f, -1.0f);
     auto mipAs = [](const MipRun& r, float outer, float shared, uint64_t parts) {
         return r.before == outer && MipBiasProbe::All(r.draws, 2, shared) && r.after == outer && r.parts == parts;
     };
     const bool mipOk = mipMade && mipAs(mipOn, -2.0f, -1.0f, 1) && mipOn.ok == 1 && mipAs(mipLive, -1.5f, -0.5f, 1) &&
                        mipLive.ok == 1 && mipAs(mipFault, -2.0f, -1.0f, 1) && mipFault.ok == 0 && mipFault.faults == 1 &&
+                       mipAs(mipLow, -1.0f, -1.0f, 1) && mipLow.ok == 1 &&
                        mipAs(mipOff, -2.0f, -2.0f, 0) && mipOff.ok == 0;
     const int faultAfter = differ(fa1.gC, lgC) + differ(fa1.gD, lgD) + differ(fa1.fC, lC) + differ(fa1.fD, lD);
     const int faultReset = differ(fa3.gC, lgC) + differ(fa3.fC, lC);
@@ -2367,11 +2370,12 @@ int RunMvrForward() {
                     trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && mipOk &&
                     !warnings;
     printf("  texture mip bias, outer -2, focus -1 (sampler %s): before %.3f, the live pass's draws %s, after %.3f (ok %u); "
-           "changed to -1.5 and -0.5: %s, after %.3f; a fault at its end: draws %s, after %.3f (faults %u); without the "
-           "live pass: draws %s (%s)\n",
+           "changed to -1.5 and -0.5: %s, after %.3f; a fault at its end: draws %s, after %.3f (faults %u); outer -1, "
+           "focus -2: draws %s, after %.3f; without the live pass: draws %s (%s)\n",
            mipMade ? "made" : "NOT MADE", mipOn.before, MipBiasProbe::Text(mipOn.draws).c_str(), mipOn.after, mipOn.ok,
            MipBiasProbe::Text(mipLive.draws).c_str(), mipLive.after, MipBiasProbe::Text(mipFault.draws).c_str(),
-           mipFault.after, mipFault.faults, MipBiasProbe::Text(mipOff.draws).c_str(), mipOk ? "OK" : "WRONG");
+           mipFault.after, mipFault.faults, MipBiasProbe::Text(mipLow.draws).c_str(), mipLow.after,
+           MipBiasProbe::Text(mipOff.draws).c_str(), mipOk ? "OK" : "WRONG");
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",

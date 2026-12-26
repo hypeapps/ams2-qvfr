@@ -16,9 +16,9 @@
 // each object it lists, so a released sampler's address never comes back with another description.
 // Without the quad eye groups (stereo) outer's bias holds for the whole frame, the passes after TAA included.
 //
-// Focus drawn inside outer's group by MVR (mvr_pass.h) takes focus's bias, not the group's: the draws MVR shares between
-// both views of an eye, and focus's own tasks run early there (BeginFocusPart). One draw binds one set of samplers, so
-// outer gets focus's bias in the shared draws too: softer than its own when its render scale is lower.
+// Focus drawn inside outer's group by MVR (mvr_pass.h, BeginFocusPart): focus's own tasks run early there take focus's
+// bias. The draws MVR shares between both views of an eye bind one set of samplers, so they take the weaker of the two
+// biases: the view with the lower render scale is softer there than with its own, and neither is sampled too sharp.
 #pragma once
 
 #include <d3d11.h>
@@ -47,9 +47,9 @@ void EndGroup();
 // The group's TAA resolve (dlaa.cpp, DLSS in its place): the game's samplers until the group ends (no-op without the
 // eye groups).
 void SceneEnd(ID3D11DeviceContext* ctx);
-// Render thread, inside outer's group before its TAA resolve (else a no-op): from here to EndFocusPart focus's bias holds.
-// `shared`: the MVR part of a pass, whose draws go to outer and focus; else focus's own tasks. Both rebind the slots as
-// BeginGroup does (not when both views have the same bias). The group's end also ends it.
+// Render thread, inside outer's group before its TAA resolve (else a no-op), up to EndFocusPart. `shared`: the MVR part
+// of a pass, whose draws go to outer and focus (the weaker bias of the two); else focus's own tasks (focus's bias).
+// Both rebind the slots as BeginGroup does (not when both views have the same bias). The group's end also ends it.
 void BeginFocusPart(bool shared, ID3D11DeviceContext* ctx);
 void EndFocusPart(ID3D11DeviceContext* ctx);
 
