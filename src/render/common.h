@@ -182,8 +182,10 @@ struct Config {
     bool framegenInputs = false;
     // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).
     int framegenCaptureKey = 0;
-    // O1: binds whose views all map to themselves skip the clones' lock (clones.h SetMapCache).
-    bool clonesMapCache = true;
+    // O1: binds whose views all map to themselves skip the clones' lock, 0..3 (clones.h SetMapCache).
+    int clonesMapCache = 2;
+    // With the hook profile off: detours skip its thread state, shader memos hash addresses (hook_prof.h SetFast).
+    bool hookFast = true;
     // O1: an MVR draw binds its t21..t26 only when they changed (mvr_pass.h SetBindSkip).
     bool mvrBindSkip = true;
     // O1 step 3: where an MVR draw takes its PS state, 0..2 (mvr_pass.h SetStateTrack).
@@ -341,6 +343,17 @@ struct Config {
     // group right before outer's G-buffer pass (mvr_pass.h EarlyMapWanted); off: outer's map read in the focus window,
     // which with DLSS SR has outer's render size.
     bool mvrLiveTrackEarly = true;
+    // Live, with mvrLiveTrackEarly: outer's own CLiveTrackRender draws focus's map too, as view 1 of MVR (mvr_pass.h
+    // SetLiveTrackMvr), and the early run is skipped; with DLSS SR or outer in its own clones the early run draws it.
+    // 2 (diagnosis): the pass runs into scratch textures, the early run draws focus's map as before, and every 5 s a
+    // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
+    int mvrLiveTrackMvr = 1;
+    // Live (O3, docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR
+    // and the focus group records its forward without objects and without culling (mvr_pass.h SetForwardTransparent).
+    int mvrForwardTransparent = 2;
+    // Live: the focus group keeps the queue's objects drawn after the velocity pass (late_queue.h), which outer's MVR part
+    // does not draw, and frames with low-resolution objects go through O3 too (mvr_pass.h SetForwardTransparentLate).
+    bool mvrForwardTransparentLate = true;
     // O2 step 2 (diagnosis, docs/mvr_optimizations.md): a focus group whose G-buffer and forward come from outer gets
     // an empty draw queue before its CForwardBuildCommandThread (focus loses its transparent objects).
     bool mvrEmptyQueue = false;

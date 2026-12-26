@@ -278,6 +278,19 @@ bool GetLiveTrackSkip();
 // CLiveTrackBuildCommandThread (without the release of its dependents) and its CLiveTrackRender (the replay) run
 // without their Finish -> outer's back -> EarlyMapEnd(eye, ...). View 1 then reads a view of focus's target (else
 // outer's window); the focus group skips both tasks.
+// [debug] mvr_livetrack_mvr (live, with mvr_livetrack_early): outer's own CLiveTrackRender draws focus's map too, as
+// view 1 of MVR (a forward-like pass: its targets on two-slice copies, view 1 at the size of focus's map: the whole
+// slice 1 with the map at the game's size, clones_lt_full, else the corner at focus's view size; each copy filled at its
+// first bind unless cleared); at its end view 1's part of the colors goes into focus's map (where the early run draws),
+// and EarlyMapWanted skips the eye's early run. With the map at the game's size its targets become the game's
+// three-slice arrays at the next frame start (mvr_native_targets): focus's clones are slices 1 and 2 (focus R's twin),
+// view 1 draws into them and nothing is copied in, back or into focus's map. Not with DLSS SR or outer
+// in its own clones (outer's map smaller than focus's view: the early run draws it), nor when a draw misses view 1.
+// 2 (diagnosis): the pass writes scratch textures instead of focus's clones, the early run draws focus's map as before,
+// and every 5 s a shot (x64\qvfr\shots) holds both maps of each eye and colour target with their pixel differences.
+void SetLiveTrackMvr(int mode);
+int GetLiveTrackMvr();
+const char* LiveTrackMvrName(int mode);
 bool EarlyMapWanted(int eye);                    // true: run it now (else the reason is counted)
 void EarlyMapRefused(int eye, const char* why);  // quad could not run it (the reason is counted)
 void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault in the moved tasks
@@ -286,6 +299,34 @@ bool GetLiveTrackEarly();
 // Why focus eye `eye` (0 L, 1 R) draws its own G-buffer, SSAO, lights or forward in this frame; null when all of them
 // come from outer's passes (decided once the group's CPhase1Render ran or was skipped). Not in a shot or task map frame.
 const char* FromOuterWhy(int eye);
+// O3 (docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR. Its MVR
+// part runs from the task's first bind of the eye's CPhase3Render color and depth (the live forward pass's, B9d) to the
+// next bind of other targets, and slice 1 goes into focus's clones at the task's end; the velocity pass, the TAA resolve
+// and the low-resolution targets draw as the game's. The focus group then records its forward with an empty draw queue
+// and without focus culling (quad). It needs the live forward pass of the eye in the same frame and DLSS in place of
+// the game's TAA (the game's TAA reads a mask of the objects that view 1 does not draw). [debug]
+// mvr_forward_transparent (live): 0 off, 1 on (the copies in at its start and the depth back and out always), 2 on and
+// the copies as CPhase3Render's pass left them when nothing wrote them since, the depth not back or out when its objects
+// wrote none.
+void SetForwardRenderVtable(uintptr_t vt);  // quad: CForwardRender's, by class name
+void SetForwardTransparent(int mode);
+int GetForwardTransparent();
+// [debug] mvr_forward_transparent_late (live): the focus group's queue keeps the objects the game draws after the
+// velocity pass, at full size and into the low-resolution target (quad, late_queue.h): outer's MVR part does not draw
+// them. Frames with low-resolution objects then stay with O3. Off: such a frame goes to the focus group.
+void SetForwardTransparentLate(bool on);
+bool GetForwardTransparentLate();
+// quad, every frame start: why DLSS does not stand in for the game's TAA now (null: it does).
+void SetTransparentDlssWhy(const char* why);
+// Focus group (quad): null when outer's CForwardRender put the eye's transparent objects into focus's clones in this
+// frame, else why not.
+const char* TransparentFromOuterWhy(int eye);
+// quad: the focus group's queue was emptied (`kept`: but for its late objects, `low` of them low-resolution), or its
+// culling skipped, for O3 (counted in the stats line).
+void TransparentFocus(int eye, bool emptied, bool cullSkipped, unsigned kept = 0, unsigned low = 0);
+// clones (CopySubresourceRegion, CopyResource, ResolveSubresource; UINT_MAX: all subresources): a write O3 mode 2 needs
+// to see.
+void NoteCopy(ID3D11DeviceContext* c, ID3D11Resource* dst, UINT subresource);
 void SetTaskMapFrame(bool on);  // quad: a task map frame (mvr_map_key) lists every task, the map's too
 void EyeGroupEnd();             // quad: an eye group's CEndEye, before the engine's
 // A focus group's CBeginEye, after its clones went in (the eye of the velocity pass's depth, above).
@@ -317,8 +358,15 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
 ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const FLOAT col[4]);
 ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView* v, UINT flags, FLOAT depth,
                                  UINT8 stencil);
+// A draw's kind and arguments: outer's live track pass draws its last draw (the one reading its own target) once more
+// for focus.
+struct DrawCall {
+    enum Kind { None, Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced } kind = None;
+    UINT count = 0, start = 0, instances = 1, startInstance = 0;
+    INT base = 0;
+};
 // Draw detours, before the real draw: true = call AfterDraw after it (draw counts in a shot frame only).
-bool BeforeDraw(ID3D11DeviceContext* c);
+bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call = nullptr);
 void AfterDraw(ID3D11DeviceContext* c);
 // Draw detours, in place of the real Draw or DrawIndexed: true = drawn here with both views' instances.
 bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base);
@@ -413,6 +461,12 @@ struct TestLiveState {
     unsigned faults = 0;    // the session's faults at the end of the live pass (MVR stays on)
     bool faultOff = false;  // the live pass off after them
     bool on = false;        // MVR on (On())
+    unsigned transparentPasses = 0, transparentOk = 0;  // O3: outer's CForwardRender passes, those into focus's clones
+    // O3 mode 2, the last pass: copy-ins skipped (CPhase3Render's copies kept), the depth's copies back and into
+    // focus's clone skipped, a draw or clear of its MVR part wrote depth or stencil.
+    unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;
+    bool transparentDepthWritten = false;
+    unsigned focusFirst = 0, focusLate = 0, focusHalf = 0;  // focus's CForwardRender after O3: draws by target
 };
 TestLiveState TestLiveGet();
 // The next `raise` live passes fault in their end before the game's state is back; reset: the session's count of faults
@@ -428,6 +482,13 @@ struct TestLiveTrackState {
     std::string why;  // the latest reason a render ran
 };
 TestLiveTrackState TestLiveTrackGet();
+// mvr_livetrack_mvr in the smoke: outer's live track passes with MVR, those that wrote focus's clones, the last one's
+// draws and copies, its failure.
+struct TestLtState {
+    unsigned passes = 0, ok = 0, draws = 0, copyIns = 0, clearFills = 0, copiedBack = 0, sliceTargets = 0;
+    std::string why;
+};
+TestLtState TestLtGet();
 // O1 step 3: the session's draws checked in mvr_state_track 2 and their mismatches (PS, slot 3 and views together).
 void TestStateCheck(unsigned long long& checks, unsigned long long& mismatches);
 
