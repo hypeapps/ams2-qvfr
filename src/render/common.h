@@ -387,23 +387,6 @@ struct Config {
     bool dlaaSkipLocks = true;        // skip the engine's TAA locks pass while DLAA replaces the resolve
     int dlaaKeyMod = VK_RCONTROL;     // DLAA <-> the game's TAA (A/B comparison)
     int dlaaKey = 0;                  // testers: VK_F6
-    // Pixels DLSS must not keep in its history (it smears changing digits, dlaa-plan D4 tests 2-7): 0 nothing, 1 displays
-    // and mirrors (stencil 0x88xx), 2 also the rest of the player's car (0x80xx). They take the current frame alone in
-    // the displays pass after DLSS (dlaa.cpp DisplaysNow); with DLAA and display_pass=0 the game's TAA instead.
-    int dlaaCockpitTaa = 1;
-    // [dlaa] display_pass (live, not in the default ini): with DLAA too the displays pass instead of the game's TAA (no TAA
-    // draw, copy and composition; the locks pass is skipped). 0 = the game's TAA, the way before 2026-11-17.
-    bool dlaaDisplayPass = true;
-    // [dlaa] outer_display_pass (live): quad views, the displays pass in outer too; 0 = outer's displays and mirrors stay
-    // with DLSS (no flicker in the periphery, changing digits may trail there).
-    bool dlaaOuterDisplayPass = false;
-    // [dlaa] display_pass_min_scale (live): the displays pass only in views rendered at least at this fraction of their
-    // size (DLSS SR); below it DLSS keeps the displays. 0.67 = from Quality up; 1 = only with DLAA; 0 = always.
-    float dlaaDisplayPassMinScale = 0.67f;
-    // [dlaa] display_pass_edge (live, not in the default ini): render pixels at the outline of a display or mirror that
-    // keep DLSS's result in the displays pass, with a one-pixel blend into the current frame inside. The current frame
-    // has no anti-aliasing, so a hard switch at the stencil outline shows stair steps. 0 = the hard switch; 0..2.
-    int dlaaDisplayEdge = 1;
     // [dlaa] windscreen_depth (live, not in the default ini; quad mode, also with the game's TAA): the windscreen glass
     // tests a copy of the scene's depth made farther within this radius in render pixels (windscreen.h); 0 = the game's
     // depth (with DLSS SR its copy made at the sharpen); 0..3.

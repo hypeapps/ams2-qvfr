@@ -21,6 +21,11 @@
 //   equal its own pass, focus's engine textures equal focus's own pass (view 1's screen UV in outer's units);
 // - the live pass with a draw into the 1/2 size target by a PS without screen inputs (mvr_forward_other): outer's 1/2
 //   size target as without MVR, focus's 1/2 size clones as focus's own pass; with the setting off the pass falls back.
+// - the displays' second draw (display_redraw.h) in the corner layout, in focus's own pass and for the second eye of a
+//   frame without quad views (nothing of the first eye's is left): the colour and coverage
+//   equal the same draws at the output size without a jitter, with the display's texture with mip levels, behind the
+//   occluder of the scene's depth nothing; a draw with a texture of a view's shape is left alone; the pass's own targets
+//   are bit for bit as without it (the game's state came back).
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -35,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "display_redraw.h"
 #include "hooks.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
@@ -78,6 +84,12 @@ float4 Fwd(VsOut i) : SV_Target {
     // The pixel of a dither from vpd.xy, as the game's sky dome and fading objects: view 1 needs its own pixels.
     float dither = frac(dot(floor(uv * viewportPixelDimensions.xy), float2(0.3125, 0.527778)));
     return float4(a.x * tint.x, a.y, dot(g, 0.25), 0.5 * (frac(i.vp.x) + dither));
+}
+// A cockpit display: a texture written at run time in t0, read with the scene's biased sampler in s0.
+Texture2D displayTex : register(t0);
+SamplerState displaySampler : register(s0);
+float4 Disp(VsOut i) : SV_Target {
+    return float4(displayTex.Sample(displaySampler, (i.vp.xy / i.vp.z + 1.2) / 2.6).rgb * 2, 1);
 }
 float4 VSOcc(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2(id & 1, id >> 1);
@@ -317,6 +329,27 @@ bool MakeSet(Set& s, UINT w, UINT h, int k, const float proj[16]) {
            SUCCEEDED(dev->CreateBuffer(&bd, &cam, &s.cam)) && SUCCEEDED(dev->CreateBuffer(&gd, &gi, &s.g));
 }
 
+// The displays at the end of the pass: quads 12..23 opaque, then 18..29 added to what is there.
+struct Displays {
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11Buffer> index;
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D11ShaderResourceView> srv, viewSrv;  // viewSrv: a texture of a view's shape
+    ComPtr<ID3D11SamplerState> biased;
+};
+Displays g_disp;
+bool g_dispDraw = false;
+void DrawDisplays(ID3D11DeviceContext* c, ID3D11ShaderResourceView* srv, ID3D11SamplerState* sampler) {
+    c->IASetIndexBuffer(g_disp.index.Get(), DXGI_FORMAT_R16_UINT, 0);
+    c->PSSetShader(g_disp.ps.Get(), nullptr, 0);
+    c->PSSetShaderResources(0, 1, &srv);
+    c->PSSetSamplers(0, 1, &sampler);
+    c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    c->DrawIndexed(12 * 6, 12 * 6, 0);
+    c->OMSetBlendState(g_s.add.Get(), nullptr, 0xFFFFFFFF);
+    c->DrawIndexed(12 * 6, 18 * 6, 0);
+    c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+}
 bool g_halfDraw = true;  // the live mode's pass draws nothing into the 1/2 size target (as the game's, B9c run 2)
 // A draw at half the set's size into the corner of the same targets (with DLSS SR the game's 298 x 250 of 597 x 501).
 bool g_quarterDraw = false;
@@ -386,6 +419,14 @@ void DrawForward(const Set& s) {
     // the pass module's own DrawInstanced hook (SV_VertexID does not include the start vertex).
     c->Draw(kQuads * 6, 0);
     c->DrawInstanced(6, 1, 0, 0);
+    if (g_dispDraw) {
+        DrawDisplays(c, g_disp.srv.Get(), g_disp.biased.Get());
+        c->PSSetShaderResources(0, 1, g_disp.viewSrv.GetAddressOf());
+        c->DrawIndexed(18 * 6, 12 * 6, 0);  // over the displays
+        c->PSSetShader(g_s.fwd.Get(), nullptr, 0);
+        c->PSSetSamplers(0, 1, g_s.point.GetAddressOf());
+        c->DrawInstanced(6, 1, 0, 0);  // the pass goes on with the state as the game knows it
+    }
     if (g_quarterDraw) {
         static ComPtr<ID3D11DepthStencilState> always;  // drawn over what is there
         if (!always) {
@@ -1966,6 +2007,280 @@ int RunMvrForward() {
         qvfr::mvrpass::TestOriginal(nullptr);
         g_quarterDraw = false;
     }
+    // The displays' second draw: the corner pass with the displays, without and with the module, then focus's own pass.
+    constexpr UINT kDW = kFW * 3 / 2, kDH = kFH * 3 / 2;  // DLSS's output size (render scale 2/3)
+    struct DispRun {
+        bool result = false;
+        int covered = 0, behind = 0, coverOff = 0, colorOff = 0;
+        float worst = 0;
+    };
+    DispRun drun[3];
+    std::string dispWhy;
+    int dispGame = -1, dispOwn = -1, dispEye = -1;
+    bool dispEyes = false;  // without quad views: each eye takes its own displays once
+    int dispGroup = 2;      // the eye group of a pass without MVR
+    qvfr::displayredraw::TestState dst{};
+    if (cornerMade) {
+        ComPtr<ID3DBlob> dispCode = Compile("Disp", "ps_5_0");
+        constexpr UINT kTW = 256, kTH = 128;
+        std::vector<uint32_t> texel((size_t)kTW * kTH);
+        uint32_t rnd = 12345;
+        for (uint32_t& t : texel) t = (rnd = rnd * 1664525 + 1013904223) | 0xFF000000u;
+        std::vector<uint16_t> idx(kQuads * 6);
+        for (size_t i = 0; i < idx.size(); ++i) idx[i] = (uint16_t)i;
+        D3D11_BUFFER_DESC ib{(UINT)(idx.size() * 2), D3D11_USAGE_IMMUTABLE, D3D11_BIND_INDEX_BUFFER, 0, 0, 0};
+        D3D11_SUBRESOURCE_DATA ii{idx.data(), 0, 0};
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        D3D11_SAMPLER_DESC bs{};
+        bs.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        bs.AddressU = bs.AddressV = bs.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        bs.MipLODBias = -2.0f;
+        bs.MaxLOD = D3D11_FLOAT32_MAX;
+        g_disp.tex = Tex(kTW, kTH, DXGI_FORMAT_R8G8B8A8_TYPELESS, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                         texel.data(), kTW * 4);
+        // The reference: the same draws at the output size, no jitter, the texture with mip levels, no bias.
+        D3D11_TEXTURE2D_DESC md{};
+        ComPtr<ID3D11Texture2D> mipTex, refTex;
+        ComPtr<ID3D11ShaderResourceView> mipSrv;
+        ComPtr<ID3D11RenderTargetView> refRtv;
+        ComPtr<ID3D11Buffer> refCam;
+        ComPtr<ID3D11Texture2D> refDepth, viewTex;
+        ComPtr<ID3D11DepthStencilView> refDsv;
+        float pd[16];
+        OuterProj(pd);
+        float pdf[16];
+        FocusProj(pd, sx, ox, sy, oy, pdf);
+        D3D11_BUFFER_DESC cbd{64, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        D3D11_SUBRESOURCE_DATA cbi{pdf, 0, 0};
+        viewTex = Tex(320, 240, DXGI_FORMAT_R8G8B8A8_TYPELESS, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        bool dispMade = dispCode && g_disp.tex &&
+                        SUCCEEDED(dev->CreatePixelShader(dispCode->GetBufferPointer(), dispCode->GetBufferSize(), nullptr,
+                                                         &g_disp.ps)) &&
+                        SUCCEEDED(dev->CreateBuffer(&ib, &ii, &g_disp.index)) &&
+                        SUCCEEDED(dev->CreateShaderResourceView(g_disp.tex.Get(), &sv, &g_disp.srv)) &&
+                        SUCCEEDED(dev->CreateSamplerState(&bs, &g_disp.biased)) &&
+                        SUCCEEDED(dev->CreateBuffer(&cbd, &cbi, &refCam)) &&
+                        viewTex && SUCCEEDED(dev->CreateShaderResourceView(viewTex.Get(), &sv, &g_disp.viewSrv));
+        if (dispMade) {
+            g_disp.tex->GetDesc(&md);
+            md.MipLevels = 0;
+            md.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+            sv.Texture2D.MipLevels = (UINT)-1;
+            refTex = Tex(kDW, kDH, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+            refDepth = Tex(kDW, kDH, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
+            dispMade = refTex && refDepth &&
+                       SUCCEEDED(dev->CreateDepthStencilView(refDepth.Get(), nullptr, &refDsv)) && SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &mipTex)) &&
+                       SUCCEEDED(dev->CreateShaderResourceView(mipTex.Get(), &sv, &mipSrv)) &&
+                       SUCCEEDED(dev->CreateRenderTargetView(refTex.Get(), nullptr, &refRtv));
+        }
+        auto run = [&](bool corner, unsigned frame, std::vector<uint64_t> out[2]) {
+            ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
+            ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+            Restore();
+            if (frame) qvfr::displayredraw::TestSetup(ctx.Get(), corner ? 0 : dispGroup, frame, kJitter);
+            if (frame) qvfr::displayredraw::NoteOutput(!corner && dispGroup < 0 ? 0 : 3, kFW, kFH, kDW, kDH);
+            if (corner) {
+                qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
+                    const Set& o = s_oc;
+                    const Set& f = g_s.focus;
+                    if (r == o.color.Get()) return f.color.Get();
+                    if (r == o.depth.Get()) return f.depth.Get();
+                    if (r == o.gt0.Get()) return f.gt0.Get();
+                    if (r == o.gt2.Get()) return f.gt2.Get();
+                    if (r == o.half.Get()) return f.half.Get();
+                    if (r == o.halfDepth.Get()) return f.halfDepth.Get();
+                    return r;
+                });
+                qvfr::mvrpass::SetSizes(kFW, kFH, kOW, kOH, kFW, kFH);
+                qvfr::mvrpass::OnFrameStart(true);
+                qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kFW, kFH);
+                qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+                g_outerSet = &s_oc;
+                FakeTask t{g_vtPhase3};
+                if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+                qvfr::mvrpass::AfterTask((uint8_t*)&t);
+                g_outerSet = nullptr;
+                const qvfr::mvrpass::TestLiveState lvd = qvfr::mvrpass::TestLiveGet();
+                if (lvd.ok != 1) dispWhy = lvd.why.empty() ? "the live pass did not run" : lvd.why;
+                qvfr::mvrpass::TestEnd();
+                qvfr::mvrpass::SetSizes(0, 0, 0, 0, 0, 0);
+                qvfr::mvrpass::TestOriginal(nullptr);
+            } else {
+                DrawForward(g_s.focus);
+            }
+            if (out) {
+                out[0] = Read(corner ? s_oc.color.Get() : g_s.focus.depth.Get());
+                out[1] = Read(g_s.focus.color.Get());
+            }
+        };
+        auto unlike = [](const std::vector<uint64_t> a[2], const std::vector<uint64_t> b[2]) {
+            int n = 0;
+            for (int k = 0; k < 2; ++k) {
+                if (a[k].size() != b[k].size() || a[k].empty()) return -2;
+                for (size_t i = 0; i < a[k].size(); ++i) n += a[k][i] != b[k][i];
+            }
+            return n;
+        };
+        if (dispMade) {
+            // What lies under the displays: focus's pass up to them, enlarged without the jitter.
+            std::vector<uint64_t> under[2];
+            run(false, 0, under);
+            auto background = [&](UINT x, UINT y, float out[3]) {
+                const float px = (x + 0.5f) * kFW / kDW + 0.5f * kJitter[0] - 0.5f;
+                const float py = (y + 0.5f) * kFH / kDH - 0.5f * kJitter[1] - 0.5f;
+                const int bx = (int)std::floor(px), by = (int)std::floor(py);
+                for (int k = 0; k < 3; ++k) {
+                    auto at = [&](int ax, int ay) {
+                        const uint64_t v = under[1][(size_t)std::clamp(ay, 0, (int)kFH - 1) * kFW +
+                                                    std::clamp(ax, 0, (int)kFW - 1)];
+                        return Half((uint32_t)(v >> (16 * k)) & 0xFFFF);
+                    };
+                    const float fx = px - bx, fy = py - by;
+                    out[k] = (at(bx, by) * (1 - fx) + at(bx + 1, by) * fx) * (1 - fy) +
+                             (at(bx, by + 1) * (1 - fx) + at(bx + 1, by + 1) * fx) * fy;
+                }
+            };
+            // The reference in two parts: the added part over black where nothing opaque lies (alpha 1 there, 2 where
+            // both are, 1 where only the opaque one is; the opaque quads alone tell them apart).
+            ctx->CopySubresourceRegion(mipTex.Get(), 0, 0, 0, 0, g_disp.tex.Get(), 0, nullptr);
+            ctx->GenerateMips(mipSrv.Get());
+            auto reference = [&](bool added, bool occluder) {
+                const float zero[4] = {};
+                ctx->ClearRenderTargetView(refRtv.Get(), zero);
+                ID3D11RenderTargetView* r = refRtv.Get();
+                ctx->OMSetRenderTargets(0, nullptr, refDsv.Get());
+                D3D11_VIEWPORT vp{0, 0, (float)kDW, (float)kDH, 0, 1};
+                ctx->RSSetViewports(1, &vp);
+                ctx->IASetInputLayout(nullptr);
+                ctx->RSSetState(g_s.rs.Get());
+                ctx->OMSetDepthStencilState(g_s.ds.Get(), 0);
+                // The depth focus's pass starts with (MakeStart): the occluder in the top left quarter.
+                ctx->ClearDepthStencilView(refDsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                ctx->VSSetShader(g_s.vsOcc.Get(), nullptr, 0);
+                ctx->PSSetShader(nullptr, nullptr, 0);
+                if (occluder) ctx->Draw(4, 0);
+                ctx->OMSetRenderTargets(1, &r, refDsv.Get());
+                ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx->VSSetShader(g_s.vs.Get(), nullptr, 0);
+                ctx->VSSetConstantBuffers(0, 1, refCam.GetAddressOf());
+                if (added) {
+                    DrawDisplays(ctx.Get(), mipSrv.Get(), g_s.linear.Get());
+                } else {
+                    ctx->IASetIndexBuffer(g_disp.index.Get(), DXGI_FORMAT_R16_UINT, 0);
+                    ctx->PSSetShader(g_disp.ps.Get(), nullptr, 0);
+                    ctx->DrawIndexed(12 * 6, 12 * 6, 0);
+                }
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                ID3D11ShaderResourceView* none = nullptr;
+                ctx->PSSetShaderResources(0, 1, &none);
+                return Read(refTex.Get());
+            };
+            const std::vector<uint64_t> full = reference(true, true), opaque = reference(false, true),
+                                        open = reference(true, false);
+            g_dispDraw = true;
+            std::vector<uint64_t> off[2], on[2];
+            for (int k = 0; k < 3; ++k) {
+                qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
+                run(k == 0, 0, off);
+                ID3D11ShaderResourceView* srv[2] = {};
+                if (k == 2) {
+                    // The first eye of the frame with other content in the display's texture.
+                    dispGroup = -1;
+                    const std::vector<uint32_t> blank((size_t)kTW * kTH, 0xFF000000u);
+                    ctx->UpdateSubresource(g_disp.tex.Get(), 0, nullptr, blank.data(), kTW * 4, 0);
+                    run(false, 10 + k, on);
+                    dispEyes = qvfr::displayredraw::Result(0, kDW, kDH, srv) && !qvfr::displayredraw::Result(0, kDW, kDH, srv);
+                    ctx->UpdateSubresource(g_disp.tex.Get(), 0, nullptr, texel.data(), kTW * 4, 0);
+                }
+                run(k == 0, 10 + k, on);
+                (k == 0 ? dispGame : k == 1 ? dispOwn : dispEye) = unlike(off, on);
+                DispRun& d = drun[k];
+                d.result = qvfr::displayredraw::Result(k == 2 ? 0 : 3, kDW, kDH, srv);
+                if (!d.result) continue;
+                std::vector<uint64_t> got, cov;
+                for (int i = 0; i < 2; ++i) {
+                    ComPtr<ID3D11Resource> r;
+                    srv[i]->GetResource(&r);
+                    ComPtr<ID3D11Texture2D> t;
+                    r.As(&t);
+                    D3D11_TEXTURE2D_DESC td{};
+                    t->GetDesc(&td);
+                    if (i == 0) {
+                        got = Read(t.Get(), td.ArraySize - 1);
+                    } else {
+                        ComPtr<ID3D11Texture2D> cpu = Tex(kDW, kDH, DXGI_FORMAT_R24G8_TYPELESS, 0);
+                        ctx->CopySubresourceRegion(cpu.Get(), 0, 0, 0, 0, t.Get(), td.ArraySize - 1, nullptr);
+                        D3D11_MAPPED_SUBRESOURCE m{};
+                        if (SUCCEEDED(ctx->Map(cpu.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                            for (UINT y = 0; y < kDH; ++y)
+                                for (UINT x = 0; x < kDW; ++x)
+                                    cov.push_back(((const uint8_t*)m.pData)[(size_t)y * m.RowPitch + x * 4 + 3]);  // the stencil
+                            ctx->Unmap(cpu.Get(), 0);
+                        }
+                    }
+                }
+                if (got.size() != full.size() || cov.size() != full.size()) {
+                    d.result = false;
+                    continue;
+                }
+                // Without the view's border pixels: the viewport moved by a fraction of a pixel ends before one.
+                for (UINT y = 1; y + 1 < kDH; ++y)
+                    for (UINT x = 1; x + 1 < kDW; ++x) {
+                        const size_t i = (size_t)y * kDW + x;
+                        const bool want = full[i] != 0, isOpaque = opaque[i] != 0;
+                        // The occluder's edges: its depth is known to a render pixel.
+                        if (std::abs((int)x - (int)kDW / 2) <= 3 || std::abs((int)y - (int)kDH / 2) <= 3) continue;
+                        d.covered += want;
+                        d.behind += !want && open[i] != 0;
+                        d.coverOff += want != (cov[i] == 1);
+                        if (!want || cov[i] != 1) continue;
+                        float bg[3] = {};
+                        if (!isOpaque) background(x, y, bg);
+                        float err = 0;
+                        for (int c = 0; c < 3; ++c)
+                            err = std::max(err, std::fabs(Half((uint32_t)(got[i] >> (16 * c)) & 0xFFFF) -
+                                                          Half((uint32_t)(full[i] >> (16 * c)) & 0xFFFF) - bg[c]));
+                        d.worst = std::max(d.worst, err);
+                        d.colorOff += err > 0.03f;
+                    }
+            }
+            g_dispDraw = false;
+            dst = qvfr::displayredraw::TestGet();
+            qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
+            qvfr::displayredraw::Shutdown();
+        } else {
+            dispWhy = "objects";
+        }
+        Restore();
+    }
+    // The sizes the game's buffers and displays had in one run: focus 1416x1187 -> 2113x1771, outer 1521x1277 -> 3018x2530.
+    const UINT views[4][2] = {{1416, 1187}, {2113, 1771}, {1521, 1277}, {3018, 2530}};
+    const struct {
+        UINT w, h;
+        bool view;
+    } sizes[] = {{1521, 1277, true}, {3018, 2530, true}, {708, 593, true},   {760, 638, true},  {996, 835, true},
+                 {1750, 1467, true}, {1024, 512, false}, {1024, 1024, false}, {512, 256, false}, {800, 480, false}};
+    bool sizesOk = true;
+    for (const auto& z : sizes) sizesOk = sizesOk && qvfr::displayredraw::IsViewTexture(z.w, z.h, views, 4) == z.view;
+    bool dispOk = dispWhy.empty() && sizesOk && dispGame == 0 && dispOwn == 0 && dispEye == 0 &&
+                  dispEyes && !dst.dead && dst.draws == 8 && dst.own == 6;
+    for (const DispRun& d : drun)
+        dispOk = dispOk && d.result && d.covered > (int)(kDW * kDH) / 10 && d.behind > 300 && d.coverOff * 100 <= d.covered &&
+                 d.colorOff * 100 <= d.covered;
+    printf("  displays drawn again at the output size %ux%u: draws %llu (without MVR %llu), not drawn %llu%s%s, sizes %s; the "
+           "pass's targets with and without it: corner %d, own pass %d, second eye %d px differ (%s)\n",
+           kDW, kDH, dst.draws, dst.own, dst.skips, dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
+           sizesOk ? "ok" : "WRONG", dispGame, dispOwn, dispEye,
+           dispOk ? "OK" : "WRONG");
+    for (int k = 0; k < 3; ++k)
+        printf("    %s: %s, %d px covered, %d behind the occluder, coverage %d px off, colour %d px off by > 0.03 (max %.4f)\n",
+               k == 0 ? "outer's pass, view 1" : k == 1 ? "focus's own pass" : "without quad views, the second eye",
+               drun[k].result ? "drawn" : "NO RESULT", drun[k].covered, drun[k].behind,
+               drun[k].coverOff, drun[k].colorOff, drun[k].worst);
     // The corner pass with a draw into the 1/2 size targets by a PS without screen inputs (mvr_forward_other in the
     // corner layout, the game's particles with DLSS SR): their copies at half of the slices with outer's in the corner;
     // outer's 1/2 size target and depth as its own pass, focus's 1/2 size clones as focus's own pass.
@@ -2308,7 +2623,7 @@ int RunMvrForward() {
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
-                    trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && !warnings;
+                    trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && dispOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",

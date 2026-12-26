@@ -387,7 +387,7 @@ int RunSunFx() {
             ++s_replaceCalls;
             return count == 3;
         },
-        [] { return s_inside; }, nullptr);
+        [] { return s_inside; });
     auto drawInto0 = [&] {
         const float zero[4] = {0, 0, 0, 0};
         bind(outRtv[0]);
@@ -404,7 +404,7 @@ int RunSunFx() {
     s_inside = true;
     drawInto0();
     const bool insideOk = !check(out[0], zeroExpect, errInside) && s_replaceCalls == 1;
-    qvfr::sunfx::SetDrawReplace(nullptr, nullptr, nullptr);
+    qvfr::sunfx::SetDrawReplace(nullptr, nullptr);
     const bool replaceOk = replaceSet && replacedOk && insideOk;
 
     // Bonnet reflection: outer L and R read their own image (red, green), the focus groups their own (blue); the focus

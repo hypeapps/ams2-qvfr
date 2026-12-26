@@ -16,6 +16,7 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "diag.h"
+#include "display_redraw.h"
 #include "far_plane.h"
 #include "framegen_source.h"
 #include "fsr.h"
@@ -36,7 +37,6 @@
 #ifdef QVFR_HAVE_DLSS
 #include <nvsdk_ngx_helpers_d3d.h>
 
-#include "dlaa_cockpit_cs.h"  // kDlaaCockpitCS (fxc from shaders/dlaa.hlsl)
 #include "dlaa_displays_cs.h"  // kDlaaDisplaysCS
 #include "dlaa_fsr_depth_cs.h"  // kDlaaFsrDepthCS
 #include "dlaa_mask_cs.h"     // kDlaaMaskCS
@@ -95,34 +95,19 @@ unsigned g_vendor = 0;                 // PCI vendor id of the game's graphics c
 int g_cfgUpscaler = -1;                // the [dlaa] upscaler applied last (OnFrameStart)
 bool g_startFailed = false;            // g_failed because the upscaler did not start: the other one may (OnFrameStart)
 const char* Upscaler() { return g_fsr ? "FSR" : "DLSS"; }
-// Displays/cockpit from the game's TAA (ini, read live); not with DLSS SR (the game's TAA would run at the render size)
-// and not with [dlaa] display_pass (the displays pass takes these pixels).
-int CockpitTaaNow() { return g_sr || Cfg().dlaaDisplayPass ? 0 : Cfg().dlaaCockpitTaa; }
 // DLSS's bias-current-color mask ([dlaa] bias_mask, diagnostic, shaders/dlaa.hlsl), 0 = none. DLSS 310.9 with preset K
 // ignores it, even on the whole image (dlaa-plan S2.4 A, run 2).
 float MaskValueNow() { return Cfg().dlaaBiasMask; }
-// Stencil high byte bits of the mask and the displays pass (as CSCockpit's): 0x88 displays and mirrors, 0x80 the whole
-// player's car.
-uint32_t MaskBitsNow() { return Cfg().dlaaCockpitTaa >= 2 ? 0x80 : 0x88; }
-const char* MaskBitsText(uint32_t bits) {
-    return bits == 0x80 ? "displays, mirrors and the player's car" : "displays and mirrors";
-}
-// Displays pass (cockpit_taa > 0 instead of the game's TAA; with DLSS SR always, else with [dlaa] display_pass;
-// shaders/dlaa.hlsl CSDisplays): after DLSS the displays and mirrors take the current frame alone (DLSS leaves trails
-// of changing digits there).
-bool DisplaysNow() { return Cfg().dlaaCockpitTaa > 0 && (g_sr || Cfg().dlaaDisplayPass); }
-// Quad views: outer's displays stay with DLSS unless [dlaa] outer_display_pass. The gaze puts the focus on what the
-// player reads, and the current frame alone flickers in the periphery (more so at outer's lower density).
-// `scale`: render size over output size. Below [dlaa] display_pass_min_scale the current frame alone has too few pixels
-// per digit stroke and flickers with the jitter, so DLSS keeps the displays (the margin covers the rounded render size).
-bool DisplaysFor(int view, double scale) {
-    return DisplaysNow() && (view == 0 || view >= 3 || Cfg().dlaaOuterDisplayPass) &&
-           scale + 0.005 >= Cfg().dlaaDisplayPassMinScale;
-}
-const char* CockpitText(int mode) {
-    return mode == 0 ? "nothing" : mode == 1 ? "displays and mirrors" : "displays, mirrors and the player's car";
-}
-thread_local bool t_after = false;  // the forwarded draw is the game's TAA resolve: DLSS and the cockpit after it
+// Stencil high byte bits of the mask and the displays pass: the displays and mirrors.
+constexpr uint32_t kDisplayBits = 0x88;
+// Displays pass (shaders/dlaa.hlsl CSDisplays): after DLSS the displays and mirrors take the current frame alone (DLSS
+// leaves trails of changing digits there), and the displays drawn again at the output size go over it (display_redraw.h).
+// Quad views: outer keeps DLSS there. The gaze puts the focus on what the player reads, and the current frame alone
+// flickers in the periphery.
+bool DisplaysFor(int view) { return view == 0 || view >= 3; }
+// Render pixels at the outline of a display or mirror that keep DLSS's result, with a one-pixel blend into the current
+// frame inside. The current frame has no anti-aliasing, so a hard switch at the stencil outline shows stair steps.
+constexpr uint32_t kDisplayEdge = 1;
 // Benchmark sequence switches: the preset of all views, of outer's, of focus's; -1 = not set.
 std::atomic<int> g_presetSwitch[3] = {-1, -1, -1};
 // The preset of a view (kViewName): a benchmark switch, else the ini's for that kind of view.
@@ -341,17 +326,12 @@ std::atomic<int> g_ngxView{-1};
 bool g_formatsLogged[kViews] = {};
 // Bias-current-color mask (shaders/dlaa.hlsl, [dlaa] bias_mask).
 ID3D11ComputeShader* g_maskCs = nullptr;
-ID3D11ComputeShader* g_cockpitCs = nullptr;
-ID3D11Buffer* g_cockpitCb = nullptr;
-uint32_t g_cockpitCbBits = 0;
-uint64_t g_cockpitEvals = 0;
 ID3D11Buffer* g_maskCb = nullptr;
 float g_maskCbValue = -1;
-uint32_t g_maskCbBits = 0;
 bool g_maskFailed = false;
 bool g_maskSizeLogged = false;
 bool g_maskViewLogged[kViews] = {};
-// Displays pass (DisplaysNow): shader, constants (dispBits, jitter, scale, render size), evaluations.
+// Displays pass: shader, constants (dispBits, jitter, scale, render size), evaluations.
 ID3D11ComputeShader* g_dispCs = nullptr;
 ID3D11Buffer* g_dispCb = nullptr;
 bool g_dispFailed = false;
@@ -435,9 +415,6 @@ void DropNgxLocked() {
     }
     g_scratch.clear();
     mvrmotion::Release();
-    SafeRelease(g_cockpitCs);
-    SafeRelease(g_cockpitCb);
-    g_cockpitCbBits = 0;
     SafeRelease(g_maskCs);
     SafeRelease(g_maskCb);
     g_maskCbValue = -1;
@@ -709,27 +686,11 @@ ID3D11ShaderResourceView* StencilViewFor(ID3D11Resource* res, UINT slice, DXGI_F
     return v.srv;
 }
 
-bool EnsureCockpitShader() {
-    if (g_cockpitCs && g_cockpitCb) return true;
-    D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = 16;
-    bd.Usage = D3D11_USAGE_DEFAULT;
-    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    if (FAILED(g_dev->CreateComputeShader(kDlaaCockpitCS, sizeof(kDlaaCockpitCS), nullptr, &g_cockpitCs)) ||
-        FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_cockpitCb))) {
-        SafeRelease(g_cockpitCs);
-        SafeRelease(g_cockpitCb);
-        return false;
-    }
-    g_cockpitCbBits = 0;
-    return true;
-}
-
 bool EnsureDisplaysShader() {
     if (g_dispCs && g_dispCb) return true;
     if (g_dispFailed) return false;
     D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = 32;
+    bd.ByteWidth = 48;
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(g_dev->CreateComputeShader(kDlaaDisplaysCS, sizeof(kDlaaDisplaysCS), nullptr, &g_dispCs)) ||
@@ -759,7 +720,6 @@ bool EnsureMaskShader() {
         return false;
     }
     g_maskCbValue = -1;
-    g_maskCbBits = 0;
     return true;
 }
 
@@ -1006,9 +966,9 @@ void MeasureDisplays(ID3D11DeviceContext* c, int view, ID3D11Texture2D* stencil,
             snprintf(buf, sizeof(buf), "%s0x%02X %.2f%%", i ? "; " : "", order[i], 100.0 * (double)cls[order[i]] / px);
             list += buf;
         }
-        Log("DLAA shot %s: displays pass %s on %s (0x%02X), render size %ux%u, stencil slice %u of %ux%u x%u: %.2f%% of "
+        Log("DLAA shot %s: displays pass %s (stencil 0x%02X), render size %ux%u, stencil slice %u of %ux%u x%u: %.2f%% of "
             "the pixels, in x %u..%u y %u..%u; stencil classes: %s",
-            kViewName[view], passOn ? "on" : "off", MaskBitsText(bits), bits, w, h, slice, ds.Width, ds.Height,
+            kViewName[view], passOn ? "on" : "off", bits, w, h, slice, ds.Width, ds.Height,
             ds.ArraySize, 100.0 * (double)on / px, on ? x0 : 0, on ? x1 : 0, on ? y0 : 0, on ? y1 : 0, list.c_str());
     } else {
         Log("DLAA shot %s: stencil not read back", kViewName[view]);
@@ -1528,7 +1488,7 @@ void CollectFsr() {
 
 // FSR in place of DLSS's evaluation, in DLAA's context state: the colour and the motion vectors copied into FSR's
 // shared textures, the linear depth converted into them (CSFsrDepth), FSR run on our D3D12 device and its output copied
-// into `out`. The rest (cockpit, displays pass, NR, the copy into the target) is the same as with DLSS.
+// into `out`. The rest (displays pass, NR, the copy into the target) is the same as with DLSS.
 bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* colour, ID3D11ShaderResourceView* depthSrv,
                  ID3D11Resource* mv, ID3D11Texture2D* out, UINT iw, UINT ih, float jx, float jy, bool reset) {
     const fsr::Textures t = fsr::TexturesOf(f.fsr);
@@ -1662,11 +1622,9 @@ void ViewSpanEnd(gpu::Span first, int view) {
 // A DrawIndexed(6) on the immediate context. The engine records its TAA resolve into a command buffer and replays it
 // later, so the draw is recognized by what is bound (docs/ams2-renderer.md): target and history R11G11B10_FLOAT,
 // t3 motion vectors R16G16_FLOAT, t5 locks R8_UNORM. Returns kNotTaa, kDone (DLSS ran, skip the draw) or kFailed.
-// afterDraw: the game's TAA resolve already ran (cockpit_taa): DLSS runs after it and only the pixels outside the
-// player's car (stencil bit 0x200) take the DLSS result.
 // countEarly: a failure before DLSS's evaluation (sizes, textures) counts toward kMaxEvalFails too. DLSS SR's scene
 // phase needs that: without DLSS the game's TAA there reads the render-size clones and nothing is carried.
-int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
+int Evaluate(ID3D11DeviceContext* c, bool countEarly = false) {
     const int view = g_group.load(std::memory_order_relaxed) + 1;
     ++g_evalSeq;
     ID3D11ShaderResourceView* srv[6] = {};
@@ -1763,19 +1721,22 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
         if (!out) return;
         stencil = TexOf(srv[4]);
 
+        // Displays pass after DLSS: the current frame there, and the displays drawn again (display_redraw.h).
+        const bool dispOn = DisplaysFor(view);
+        ID3D11ShaderResourceView* redrawn[2] = {};
+        const bool dispRedrawn = dispOn && displayredraw::Result(view, w, h, redrawn);
+        displayredraw::NoteOutput(view, iw, ih, w, h);
+
         // Bias-current-color mask on the displays (stencil 0x88, MaskValueNow), at the render size like DLSS's color
         // input: with DLSS SR the stencil is the scene's, at the render size (or larger: the corner of its slice).
         const float maskValue = MaskValueNow();
-        const uint32_t maskBits = MaskBitsNow();
         ID3D11Texture2D* mask = nullptr;
         ID3D11UnorderedAccessView* maskUav = nullptr;
         ID3D11ShaderResourceView* maskStencil = nullptr;  // ours (StencilViewFor), not referenced
         UINT stencilSlice = 0;
-        DXGI_FORMAT stencilFmt = DXGI_FORMAT_UNKNOWN;  // the format the game reads it through
         if (stencil) {
             D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
             srv[4]->GetDesc(&vd);
-            stencilFmt = vd.Format;
             if (vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) stencilSlice = vd.Texture2DArray.FirstArraySlice;
             D3D11_TEXTURE2D_DESC sd;
             stencil->GetDesc(&sd);
@@ -1787,13 +1748,10 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                     (int)vd.Format, stencilSlice,
                     vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? vd.Texture2DArray.ArraySize : 1, iw, ih);
             }
-            if ((maskValue > 0 || DisplaysFor(view, (double)iw / w)) && sd.SampleDesc.Count == 1 && sd.Width >= iw &&
-                sd.Height >= ih)
+            if ((maskValue > 0 || dispOn) && sd.SampleDesc.Count == 1 && sd.Width >= iw && sd.Height >= ih)
                 maskStencil = StencilViewFor(stencil, stencilSlice, vd.Format);
         }
-        // Displays pass after DLSS (DisplaysNow): DLSS's result (out, read) into a second texture (dispTex), the
-        // displays from the current frame's color (curSrv) at the render size.
-        const bool dispOn = DisplaysFor(view, (double)iw / w);
+        // The displays pass reads DLSS's result (out) and the current frame's color, and writes a second texture (dispTex).
         bool dispDone = false;  // the pass ran: dispTex holds the result
         ID3D11Texture2D* dispTex = nullptr;
         ID3D11UnorderedAccessView* dispUav = nullptr;
@@ -1828,42 +1786,12 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             }
             if (!maskUav) {
                 mask = nullptr;
-            } else if (maskValue != g_maskCbValue || maskBits != g_maskCbBits) {
+            } else if (maskValue != g_maskCbValue) {
                 float v[4] = {maskValue, 0, 0, 0};
-                memcpy(&v[1], &maskBits, sizeof(maskBits));
+                memcpy(&v[1], &kDisplayBits, sizeof(kDisplayBits));
                 c->UpdateSubresource(g_maskCb, 0, nullptr, v, 0, 0);
                 g_maskCbValue = maskValue;
-                g_maskCbBits = maskBits;
-                Log("DLAA: bias mask %.2f on stencil class 0x%02X (%s)", maskValue, maskBits, MaskBitsText(maskBits));
-            }
-        }
-        // Cockpit from the game's TAA: its result (now in the target) is copied aside before DLSS overwrites anything.
-        ID3D11ShaderResourceView* taaSrv = nullptr;
-        ID3D11UnorderedAccessView* outUav = nullptr;
-        ID3D11ShaderResourceView* cockpitStencil = nullptr;  // ours (StencilViewFor), not referenced
-        if (afterDraw) {
-            D3D11_TEXTURE2D_DESC sd{};
-            if (stencil) stencil->GetDesc(&sd);
-            ID3D11Texture2D* taaCopy = ScratchFor(d[3], d[3].Format, D3D11_BIND_SHADER_RESOURCE);
-            if (!stencil || sd.Width != w || sd.Height != h || sd.SampleDesc.Count != 1 || !taaCopy ||
-                !EnsureCockpitShader())
-                return;
-            taaSrv = SrvFor(taaCopy);
-            outUav = UavFor(out);
-            cockpitStencil = StencilViewFor(stencil, stencilSlice, stencilFmt);
-            if (!taaSrv || !outUav || !cockpitStencil) return;  // the game's TAA result stays everywhere
-            if (d[3].ArraySize == 1)
-                c->CopyResource(taaCopy, tex[3]);
-            else
-                c->CopySubresourceRegion(taaCopy, 0, 0, 0, 0, tex[3], targetSub, nullptr);
-            // Stencil high byte: 0x88 displays and mirrors, 0x86 the rest of the player's car (both 0x80). Testing any
-            // single bit took more: 0x08 is also in the trees (0x1A) and the sky (0x28), whose soft leaf edges then came
-            // from the game's TAA and thinned out while the head moved (docs/dlaa-trees.md).
-            const uint32_t bits = CockpitTaaNow() >= 2 ? 0x80 : 0x88;
-            if (bits != g_cockpitCbBits) {
-                const uint32_t v[4] = {bits, 0, 0, 0};
-                c->UpdateSubresource(g_cockpitCb, 0, nullptr, v, 0, 0);
-                g_cockpitCbBits = bits;
+                Log("DLAA: bias mask %.2f on the displays and mirrors (stencil 0x%02X)", maskValue, kDisplayBits);
             }
         }
 
@@ -1962,34 +1890,27 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                         : NVSDK_NGX_Result_Fail;
             }
             ViewSpanEnd(gpu::DlssEvalOuterL, view);
-            if (afterDraw && NVSDK_NGX_SUCCEED(r)) {
-                ID3D11ShaderResourceView* in2[2] = {cockpitStencil, taaSrv};
-                c->CSSetShader(g_cockpitCs, nullptr, 0);
-                c->CSSetConstantBuffers(1, 1, &g_cockpitCb);
-                c->CSSetShaderResources(0, 2, in2);
-                c->CSSetUnorderedAccessViews(0, 1, &outUav, nullptr);
-                c->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-                ID3D11ShaderResourceView* noSrv[2] = {};
-                ID3D11UnorderedAccessView* noUav = nullptr;
-                c->CSSetShaderResources(0, 2, noSrv);
-                c->CSSetUnorderedAccessViews(0, 1, &noUav, nullptr);
-                c->CSSetShader(nullptr, nullptr, 0);
-                ++g_cockpitEvals;
-            }
             // NR prototype (nr.h, [nr] mode=focus): the focus views' DLAA result through the D3D12 bridge, still in
             // DLAA's own context state.
             if (NVSDK_NGX_SUCCEED(r) && nr::Wanted(view))
                 nr::Process(c, view, SrvFor(out), UavFor(out), mv, in[0], w, h, iw, ih, e.InReset != 0);
-            // Displays pass (S2.4): the result goes to dispTex, which then replaces out as the copy into the target.
+            // Displays pass: the result goes to dispTex, which then replaces out as the copy into the target.
             if (NVSDK_NGX_SUCCEED(r) && dispTex) {
                 ViewSpanBegin(gpu::DlssDispOuterL, view);
+                // The engine moves the projection by the offset DLSS gets, so the image moves by as much: the scene
+                // point of a render position lies at that position plus the jitter.
+                const float jx = e.InJitterOffsetX, jy = e.InJitterOffsetY;
                 struct {
                     uint32_t bits, edge;
-                    float jitter[2], toRender[2];
+                    float shift[2], toRender[2];
                     uint32_t renderSize[2];
-                } cb{MaskBitsNow(), (uint32_t)Cfg().dlaaDisplayEdge, {e.InJitterOffsetX, e.InJitterOffsetY},
-                     {(float)iw / (float)w, (float)ih / (float)h}, {iw, ih}};
-                static_assert(sizeof(cb) == 32, "DisplayParams in shaders/dlaa.hlsl");
+                    float stencilShift[2];
+                    uint32_t redrawn, pad;
+                } cb{kDisplayBits, kDisplayEdge, {jx, jy},
+                     {(float)iw / (float)w, (float)ih / (float)h}, {iw, ih}, {jx, jy},
+                     dispRedrawn ? 1u : 0u, 0};
+                static_assert(sizeof(cb) == 48, "DisplayParams in shaders/dlaa.hlsl");
+                if (dispRedrawn) c->CSSetShaderResources(5, 2, redrawn);
                 c->UpdateSubresource(g_dispCb, 0, nullptr, &cb, 0, 0);
                 c->CSSetShader(g_dispCs, nullptr, 0);
                 c->CSSetConstantBuffers(2, 1, &g_dispCb);
@@ -1997,9 +1918,9 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 c->CSSetShaderResources(3, 2, dispIn);
                 c->CSSetUnorderedAccessViews(1, 1, &dispUav, nullptr);
                 c->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-                ID3D11ShaderResourceView* noSrv[3] = {};
+                ID3D11ShaderResourceView* noSrv[5] = {};
                 ID3D11UnorderedAccessView* noUav = nullptr;
-                c->CSSetShaderResources(2, 3, noSrv);
+                c->CSSetShaderResources(2, 5, noSrv);
                 c->CSSetUnorderedAccessViews(1, 1, &noUav, nullptr);
                 c->CSSetShader(nullptr, nullptr, 0);
                 ++g_dispEvals;
@@ -2030,15 +1951,15 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             ID3D11Texture2D* sSt = StagingCopy(c, stencil);
             ID3D11Texture2D* sOut = StagingCopy(c, out);
             char mode[224];
-            snprintf(mode, sizeof(mode), "%s, game's TAA for %s, %s, bias mask %.2f, displays pass: %s, edge %d px",
-                     g_fsr ? (iw != w ? "FSR upscaling" : "FSR native AA") : iw != w ? "DLSS SR" : "DLAA", CockpitText(afterDraw ? CockpitTaaNow() : 0), ExposureText().c_str(),
-                     mask ? maskValue : 0.0f, dispDone ? "on" : "off", Cfg().dlaaDisplayEdge);
+            snprintf(mode, sizeof(mode), "%s, %s, bias mask %.2f, displays pass: %s, displays drawn again: %s",
+                     g_fsr ? (iw != w ? "FSR upscaling" : "FSR native AA") : iw != w ? "DLSS SR" : "DLAA",
+                     ExposureText().c_str(), mask ? maskValue : 0.0f, dispDone ? "on" : "off", dispRedrawn ? "yes" : "no");
             MeasureShot(c, view, mode, sIn, sSt, sOut);
             SafeRelease(sIn);
             SafeRelease(sSt);
             SafeRelease(sOut);
             if (g_sr && view >= 1)
-                MeasureDisplays(c, view, stencil, stencilSlice, iw, ih, MaskBitsNow(), dispDone);
+                MeasureDisplays(c, view, stencil, stencilSlice, iw, ih, kDisplayBits, dispDone);
         }
         if (d[3].ArraySize == 1)
             c->CopyResource(tex[3], dispDone ? dispTex : out);
@@ -2123,7 +2044,7 @@ bool Replace(ID3D11DeviceContext* c, UINT n) {
         if (clones::SceneIn()) {
             {
                 clones::RawScope raw;  // our calls pass the clones' hooks as they are
-                Protect("draw", [&] { r = Evaluate(c, false, true); });
+                Protect("draw", [&] { r = Evaluate(c, true); });
                 if (r == kDone)
                     Protect("carry", [&] {
                         const int view = g_group.load(std::memory_order_relaxed) + 1;
@@ -2148,21 +2069,7 @@ bool Replace(ID3D11DeviceContext* c, UINT n) {
         // Its DLSS features go once the scene sets' ones run (kFeatureIdleFrames).
         clones::MarkTaa(c);
     }
-    if (CockpitTaaNow()) {
-        // The game's TAA draw goes on; DLSS and the cockpit composition run in After.
-        Protect("draw", [&] {
-            ID3D11ShaderResourceView* srv[6] = {};
-            c->PSGetShaderResources(0, 6, srv);
-            ID3D11RenderTargetView* rtv = nullptr;
-            c->OMGetRenderTargets(1, &rtv, nullptr);
-            t_after = IsTaaResolve(rtv, srv);
-            for (auto*& v : srv) SafeRelease(v);
-            SafeRelease(rtv);
-        });
-        if (t_after) samplers::SceneEnd(c);
-        return false;
-    }
-    Protect("draw", [&] { r = Evaluate(c, false); });
+    Protect("draw", [&] { r = Evaluate(c); });
     if (r != kNotTaa) samplers::SceneEnd(c);
 #endif
     if (r == kDone) {
@@ -2174,20 +2081,15 @@ bool Replace(ID3D11DeviceContext* c, UINT n) {
     return false;
 }
 
-// After a forwarded DrawIndexed: the game's TAA resolve ran (cockpit_taa), DLSS for the rest of the image.
-void After(ID3D11DeviceContext* c) {
-    if (!t_after) return;
-    t_after = false;
-#ifdef QVFR_HAVE_DLSS
-    int r = kNotTaa;
-    Protect("after", [&] { r = Evaluate(c, true); });
-    if (r == kDone) {
-        g_evals.fetch_add(1, std::memory_order_relaxed);
-        g_lastOkFrame = g_frame.load();
-    } else if (r == kFailed) {
-        g_fallbacks.fetch_add(1, std::memory_order_relaxed);
-    }
-#endif
+struct DrawArgs {
+    ID3D11DeviceContext* c;
+    UINT n, start;
+    INT base;
+};
+void DrawIndexedAgain(void* p) {
+    const DrawArgs& a = *static_cast<DrawArgs*>(p);
+    hookprof::Orig o;
+    o_drawIndexed(a.c, a.n, a.start, a.base);
 }
 
 void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT start, INT base) {
@@ -2195,11 +2097,12 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT start,
     if (n <= 6 && farplane::Wanted() && c == gpu::Context()) farplane::OnDraw(c);
     srcb::OnDraw(c);  // stereo DLSS SR: after the TAA resolve, the constants at the view size
     if (Replace(c, n)) return;
-    {
-        hookprof::Orig o;
-        o_drawIndexed(c, n, start, base);
+    if (!t_inside && displayredraw::Wanted()) {
+        DrawArgs a{c, n, start, base};
+        displayredraw::OnDraw(c, DrawIndexedAgain, &a);
     }
-    After(c);
+    hookprof::Orig o;
+    o_drawIndexed(c, n, start, base);
 }
 
 bool Inside() { return t_inside; }
@@ -2210,7 +2113,7 @@ void EnsureD3DHooks() {
     if (!imm) return;  // before the first Submit: the game's TAA
     if (g_d3dHooked.exchange(true)) return;  // another thread installs them
     // Quad mode: sun_fx owns the DrawIndexed hook (a second hook on the same function would fail).
-    if (Cfg().quadMode == QuadMode::Quad && sunfx::SetDrawReplace(Replace, Inside, After)) {
+    if (Cfg().quadMode == QuadMode::Quad && sunfx::SetDrawReplace(Replace, Inside)) {
         g_external = true;
         Log("DLAA: the TAA resolve draws come through the quad module's DrawIndexed hook (immediate context %p)",
             (void*)imm);
@@ -2355,8 +2258,7 @@ bool FrameJitterRead(float out[2]) {
 }
 
 void __fastcall D_Locks(void* taa, void* src, void* normal, uint32_t ctx, void* camera, uint64_t a6, int view) {
-    if (Wanted() && Cfg().dlaaSkipLocks && !CockpitTaaNow() && g_evals.load() &&
-        g_frame.load() <= g_lastOkFrame.load() + 1) {
+    if (Wanted() && Cfg().dlaaSkipLocks && g_evals.load() && g_frame.load() <= g_lastOkFrame.load() + 1) {
         g_locksSkipped.fetch_add(1, std::memory_order_relaxed);
         mvrpass::TaskMapEvent("TAA locks recording skipped (DLSS)");  // S1 probe: one flag load outside a map frame
         return;
@@ -2516,6 +2418,7 @@ void OnFrameStart() {
                           Wanted() && (g_fsr || g_upscalerReq.load() == 1 || (!g_dev && c.dlaaUpscaler == 1)));
 #endif
         UpdateJitterNow();
+        displayredraw::OnFrameStart(Wanted());
         // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
         // Only while DLSS is wanted: an entry may keep the hooks with the game's TAA (or MSAA) switched in.
         if (!g_taaChecked && Wanted() && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {
@@ -2641,11 +2544,10 @@ void LogStats(bool totals) {
         g_lastJitterReplaced = jr;
     }
 #ifdef QVFR_HAVE_DLSS
-    if (g_maskEvals || g_cockpitEvals || g_dispEvals)
-        Log("DLAA: evaluations with the bias mask %llu, with the cockpit from the game's TAA %llu, with the displays "
-            "pass %llu (session; the pass now %s)",
-            (unsigned long long)g_maskEvals, (unsigned long long)g_cockpitEvals, (unsigned long long)g_dispEvals,
-            !DisplaysNow() ? "off" : Cfg().dlaaOuterDisplayPass ? "on" : "on, outer's displays with DLSS");
+    if (g_maskEvals || g_dispEvals)
+        Log("DLAA: evaluations with the bias mask %llu, with the displays pass %llu (session)",
+            (unsigned long long)g_maskEvals, (unsigned long long)g_dispEvals);
+    displayredraw::LogStats();
     if (g_fsrReady) {
         std::string ms;
         {
@@ -2724,6 +2626,7 @@ void Shutdown() {
 #ifdef QVFR_HAVE_DLSS
     ProtectShutdown("pending textures", [&] { ReleasePending(); });
     ProtectShutdown("NR", [&] { nr::Shutdown(); });  // the bridge's D3D12 work on the device ends first
+    ProtectShutdown("displays", [&] { displayredraw::Shutdown(); });
     ProtectShutdown("DLSS", [&] { DropNgxLocked(); });
     farplane::Request(farplane::kFsr, false);
     g_ngxLogLines = 0;
