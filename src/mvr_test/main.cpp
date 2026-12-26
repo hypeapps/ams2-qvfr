@@ -16,6 +16,7 @@
 // B9b: --ps-patch and --ps-dir check the pixel shader patch (src/dxbc/mvr_ps_patch.h, ps_patch_test.cpp).
 // --ms-dims and --ms-dims-dir check the clamp of a multisampled texture's size (PatchPsMsDims).
 // --instancing checks the patches for cards without MVR on every NVIDIA and AMD card (instancing_test.cpp).
+// --four-views checks and measures outer and focus of both eyes in one pass (four_views_test.cpp).
 
 #include <windows.h>
 #include <timeapi.h>
@@ -45,6 +46,8 @@ using Microsoft::WRL::ComPtr;
 int RunInstancingTests(bool debug);                            // instancing_test.cpp
 int RunInstancingPerf();                                       // instancing_test.cpp
 int RunInstancingPatchDir(const std::string& dir, bool verbose);  // instancing_test.cpp
+int RunFourViewsTests(bool debug);                             // four_views_test.cpp
+int RunFourViewsPerf();                                        // four_views_test.cpp
 int RunPsPatchTests(bool debug, unsigned vendor = 0);                     // ps_patch_test.cpp
 int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose, unsigned vendor = 0);  // ps_patch_test.cpp
 int RunMsDimsTests(bool debug);                                                      // ps_patch_test.cpp
@@ -1606,6 +1609,7 @@ int main(int argc, char** argv) {
             "qvfr_mvr_test --views [--debug]   (B5: array views of the game's kind, per-view clipping)\n"
             "qvfr_mvr_test --instancing [--debug] [--skip-perf]   (the patches for cards without MVR, NVIDIA and AMD)\n"
             "qvfr_mvr_test --instancing --patch-dir DIR | --ps-dir DIR\n"
+            "qvfr_mvr_test --four-views [--debug] [--skip-perf]   (both eyes' outer and focus in one pass)\n"
             "qvfr_mvr_test --ps-patch [--debug]   (B9b: the pixel shader patch with MVR)\n"
             "qvfr_mvr_test --ps-dir DIR [--ps-out DIR] [--verbose]   (B9b: the patch over ps_*.dxbc of a capture)\n");
         return 0;
@@ -1622,6 +1626,9 @@ int main(int argc, char** argv) {
         const int failed = RunInstancingTests(debug) | RunPsPatchTests(debug, kNvidia) | RunPsPatchTests(debug, kAmd);
         return failed | (HasArg(argc, argv, "--skip-perf") ? 0 : RunInstancingPerf());
     }
+
+    if (HasArg(argc, argv, "--four-views"))
+        return RunFourViewsTests(debug) | (HasArg(argc, argv, "--skip-perf") ? 0 : RunFourViewsPerf());
 
     NvAPI_Status st = NvAPI_Initialize();
     if (st != NVAPI_OK) {
