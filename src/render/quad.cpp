@@ -21,6 +21,7 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "dlaa.h"
+#include "eye_consts.h"
 #include "far_plane.h"
 #include "fixation_depth.h"
 #include "focus_cull.h"
@@ -918,7 +919,8 @@ void __fastcall RunTask(uint8_t* task) {
     }
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
-    const ProfTask* prof = profOn || mvr ? ProfFind(task) : nullptr;
+    const bool eyeProbe = eyeconsts::Probing();
+    const ProfTask* prof = profOn || mvr || eyeProbe ? ProfFind(task) : nullptr;
     // MVR forward step 1 (B9a): focus L's SSAO and lights right before outer L's forward pass; with the live forward
     // pass (B9d) focus R's before outer R's too (EarlyWanted decides).
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
@@ -982,10 +984,14 @@ const uint8_t kExecOrig[6] = {0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x48};  // mov rcx, 
 uint8_t* g_thunk = nullptr;
 
 // The thunk is called with rbx = task and a 16-byte aligned stack minus the return address:
+    const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
+                         GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
 //   sub rsp, 0x28; mov rcx, rbx; mov rax, RunTask; call rax; add rsp, 0x28; ret
 // It lives within rel32 reach of the exe, with unwind data, so exceptions and stack walks pass through it.
 uint8_t* MakeThunk(uintptr_t around) {
     SYSTEM_INFO si{};
+    if (eyeTask) eyeconsts::TaskEnd();
     GetSystemInfo(&si);
     const uintptr_t gran = si.dwAllocationGranularity;
     uint8_t* page = nullptr;
@@ -3789,6 +3795,7 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             if (g_gazeOk) {
                 ndc = g_gaze;
                 src = SrcLive;
+        eyeconsts::OnFrameStart(gpu::Context());
             } else if (g_haveGood && now - g_goodMs <= c.gazeHoldS * 1000.0) {
                 ndc = g_good;
                 src = SrcHeld;
@@ -4543,3 +4550,4 @@ void Shutdown() {
 }
 
 }  // namespace qvfr::quad
+    eyeconsts::Shutdown();

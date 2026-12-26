@@ -18,6 +18,7 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "diag.h"
+#include "draw_probe.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
@@ -36,7 +37,6 @@
 #include "mvr_ps_patch.h"  // dxbc::kMvrPsMagic
 #include "mvr_vs.h"
 #include "sr_cb.h"
-#include "sr_probe.h"
 #include "sun_fx.h"
 
 namespace qvfr::mvrpass {
@@ -6062,7 +6062,7 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
     hookprof::Scope prof(hookprof::KDraw);
     // S2.2: sr_cb's instanced draws come through here when both are in (one hook per function).
     srcb::OnDraw(c);
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced");
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b);
     if (SkipDraw(c)) return;
     DrawCall call;
     call.kind = DrawCall::DrawIndexedInstanced;
@@ -6080,7 +6080,7 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
 void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, UINT e) {
     hookprof::Scope prof(hookprof::KDraw);
     srcb::OnDraw(c);  // S2.2
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced");
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced", a, b);
     if (SkipDraw(c)) return;
     DrawCall call;
     call.kind = DrawCall::DrawInstanced;

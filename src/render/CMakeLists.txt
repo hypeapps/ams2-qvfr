@@ -188,6 +188,7 @@ add_library(qvfr_render STATIC
   fsr.cpp
   sr.cpp
   sr_probe.cpp
+  eye_consts.cpp
   sr_cb.cpp
   nr.cpp
   nr_bridge.cpp

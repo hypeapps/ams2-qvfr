@@ -18,10 +18,8 @@ namespace qvfr::srprobe {
 
 // Quad views with DLSS SR and a probe key: ready (the draw hooks are sun_fx's and sr_cb's).
 void Install(ID3D11DeviceContext* imm);
-// Any thread, lock-free: this frame is probed.
-bool Armed();
-// Render thread, before a draw of the immediate context (`draw`: the method's name, `caller`: the engine's return
-// address). Guards itself.
+// Render thread, from drawprobe::OnDraw (draw_probe.h) before a draw of the immediate context: does nothing while this
+// module has no probed frame. Guards itself.
 void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw);
 // Render thread, frame start: the report of the probed frame before, then the hotkey.
 void OnFrameStart(ID3D11DeviceContext* imm);

@@ -175,6 +175,8 @@ struct Config {
     bool resolveTest = false;
     // Execute time of every task of the eye groups, one log line per group with the stats (M9 step 4 diagnostics).
     bool taskProfile = false;
+    // Seconds between two frames whose constant buffers are compared between the eyes (eye_consts.h), 0 = off (live).
+    int eyeConstants = 0;
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;

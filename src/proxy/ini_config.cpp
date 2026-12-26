@@ -286,6 +286,8 @@ Config ReadConfig(const fs::path& ini) {
     c.resolveFail = Narrow(IniPathValue(ini, L"debug", L"resolve_fail"));
     c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
+    c.eyeConstants = std::clamp(IniInt(ini, L"debug", L"eye_constants", 0), 0, 3600);
+    if (c.eyeConstants) Log("Settings: [debug] eye_constants=%d", c.eyeConstants);
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
@@ -793,6 +795,7 @@ bool ReloadConfig(bool force) {
     c.taaMotionFix = n.taaMotionFix;
     c.taaMotionFixKey = n.taaMotionFixKey;
     c.taskProfile = n.taskProfile;
+    c.eyeConstants = n.eyeConstants;
     c.hookProfile = n.hookProfile;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;

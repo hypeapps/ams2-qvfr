@@ -14,6 +14,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "draw_probe.h"
 #include "gpu.h"
 #include "hooks.h"
 
@@ -73,6 +74,11 @@ size_t g_lastPlaces = 0, g_lastSuspects = 0;  // of the last report
 ID3D11DeviceContext* g_testCtx = nullptr;     // smoke test: the context probed instead of the game's
 
 
+void Arm(bool on) {
+    g_armed = on;
+    drawprobe::Set(drawprobe::SrProbe, on);
+}
+
 template <class F>
 void Guard(const char* where, F&& f) {
     if (g_fault) return;
@@ -81,7 +87,7 @@ void Guard(const char* where, F&& f) {
         f();
     } __except (code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
         g_fault = true;
-        g_armed = false;
+        Arm(false);
         Log("ERROR: exception 0x%08lX in the SR probe (%s); the probe is off for this session", code, where);
     }
 }
@@ -452,8 +458,6 @@ void Install(ID3D11DeviceContext* imm) {
     });
 }
 
-bool Armed() { return g_armed.load(std::memory_order_relaxed); }
-
 void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw) {
     if (!g_armed.load(std::memory_order_relaxed) || c != (g_testCtx ? g_testCtx : gpu::Context())) return;
     Guard("draw", [&] { Capture(c, caller, draw); });
@@ -463,7 +467,9 @@ void OnFrameStart(ID3D11DeviceContext* imm) {
     if (!g_installed || g_fault) return;
     ++g_frame;
     Guard("frame", [&] {
-        if (g_armed.exchange(false) && imm) Report(imm);
+        const bool probed = g_armed;
+        Arm(false);
+        if (probed && imm) Report(imm);
         const Config& c = Cfg();
         const bool down = c.srProbeKey && (GetAsyncKeyState(c.srProbeKey) & 0x8000) &&
                           (!c.srProbeKeyMod || (GetAsyncKeyState(c.srProbeKeyMod) & 0x8000));
@@ -475,7 +481,7 @@ void OnFrameStart(ID3D11DeviceContext* imm) {
         g_callers.clear();
     g_combos.clear();
         g_probedFrame = g_frame;
-        g_armed = true;
+        Arm(true);
         Log("SR probe (hotkey): the constant buffers of frame %llu's draws in the eye groups are read (a short stall)",
             (unsigned long long)g_frame);
     });
@@ -489,18 +495,20 @@ void TestArm(ID3D11DeviceContext* c) {
         g_stop = false;
     g_callers.clear();
     g_combos.clear();
-    g_armed = true;
+    Arm(true);
 }
 
 size_t TestReport(ID3D11DeviceContext* c, size_t* suspects) {
     g_lastPlaces = g_lastSuspects = 0;
-    if (g_armed.exchange(false)) Guard("test report", [&] { Report(c); });
+    const bool probed = g_armed;
+    Arm(false);
+    if (probed) Guard("test report", [&] { Report(c); });
     if (suspects) *suspects = g_lastSuspects;
     return g_lastPlaces;
 }
 
 void Shutdown() {
-    g_armed = false;
+    Arm(false);
     Guard("Shutdown", [&] {
         for (Rec& r : g_recs)
             if (r.staging) r.staging->Release();

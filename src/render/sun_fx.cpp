@@ -13,6 +13,7 @@
 #include "clones.h"
 #include "common.h"
 #include "context_hooks.h"
+#include "draw_probe.h"
 #include "dxbc.h"
 #include "far_plane.h"
 #include "gpu.h"
@@ -21,7 +22,6 @@
 #include "mvr_pass.h"
 #include "sky_dither.h"
 #include "sr_cb.h"
-#include "sr_probe.h"
 #include "sun_fx_ps.h"  // kSunFxPS (fxc from shaders/sun_fx.hlsl)
 #include "sun_fx_vs.h"  // kSunFxVS
 #include "taa_views.h"
@@ -807,7 +807,7 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT st
     }
     if (count == 6 && mvrpass::TaskMapOn()) mvrpass::TaskMapDraw6(c, _ReturnAddress());  // S1 probe
     srcb::OnDraw(c);  // S2.1: after the TAA resolve of a DLSS SR group, the constants at the view size
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed");  // S2.1 probe frame only
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start);  // probed frame only
     if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
     IndexedArgs args{c, count, start, base};
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
@@ -883,7 +883,7 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     }
     if (mvrpass::SkipDraw(c)) return;  // B11
     srcb::OnDraw(c);  // S2.1
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "Draw");  // S2.1 probe frame only
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
     PlainArgs args{c, count, start};
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::OnDraw(c, DrawTail, &args)) return;
