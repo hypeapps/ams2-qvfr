@@ -44,6 +44,8 @@ void SetSwitch(int v);
 // CEndEye Execute. BeginGroup rebinds the pixel shader sampler slots of `ctx` for the group.
 void BeginGroup(int group, ID3D11DeviceContext* ctx);
 void EndGroup();
+int Group();     // the running eye group, -1 outside
+bool AfterTaa();  // the group is past its TAA resolve
 // The group's TAA resolve (dlaa.cpp, DLSS in its place): the game's samplers until the group ends (no-op without the
 // eye groups).
 void SceneEnd(ID3D11DeviceContext* ctx);

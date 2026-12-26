@@ -16,6 +16,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "diag.h"
 #include "gpu.h"
 #include "hook_prof.h"
@@ -5155,28 +5156,27 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
     if (!g_installed || g_d3dHooked || !imm) return;
     g_d3dHooked = true;
     Protect("InstallD3DHooks", [&] {
-        void** vt = *(void***)imm;
         // ID3D11DeviceContext vtable slots (d3d11.h order); VSSetConstantBuffers1 is ID3D11DeviceContext1's 119,
         // PSSetConstantBuffers1 its 123.
-        const bool a = hooks::CreateAt(vt[11], (void*)D_VSSetShader, (void**)&o_vsSet, "VSSetShader");
-        const bool b = hooks::CreateAt(vt[7], (void*)D_VSSetCb, (void**)&o_vsCb, "VSSetConstantBuffers");
-        const bool p = hooks::CreateAt(vt[16], (void*)D_PSSetCb, (void**)&o_psCb, "PSSetConstantBuffers");
+        const bool a = ctxhooks::Create(imm, 11, (void*)D_VSSetShader, (void**)&o_vsSet, "VSSetShader");
+        const bool b = ctxhooks::Create(imm, 7, (void*)D_VSSetCb, (void**)&o_vsCb, "VSSetConstantBuffers");
+        const bool p = ctxhooks::Create(imm, 16, (void*)D_PSSetCb, (void**)&o_psCb, "PSSetConstantBuffers");
         bool b1 = false, p1 = false;
         ComPtr<ID3D11DeviceContext1> c1;
         if (SUCCEEDED(imm->QueryInterface(IID_PPV_ARGS(&c1)))) {
-            b1 = hooks::CreateAt((*(void***)c1.Get())[119], (void*)D_VSSetCb1, (void**)&o_vsCb1,
+            b1 = ctxhooks::Create(c1.Get(), 119, (void*)D_VSSetCb1, (void**)&o_vsCb1,
                                  "VSSetConstantBuffers1");
-            p1 = hooks::CreateAt((*(void***)c1.Get())[123], (void*)D_PSSetCb1, (void**)&o_psCb1,
+            p1 = ctxhooks::Create(c1.Get(), 123, (void*)D_PSSetCb1, (void**)&o_psCb1,
                                  "PSSetConstantBuffers1");
         }
         g_cbTracked = p && (!c1 || p1);  // else PS slot 3 is read back at each MVR draw
-        const bool d = hooks::CreateAt(vt[20], (void*)D_DrawIndexedInstanced, (void**)&o_dii, "DrawIndexedInstanced");
-        const bool e = hooks::CreateAt(vt[21], (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
+        const bool d = ctxhooks::Create(imm, 20, (void*)D_DrawIndexedInstanced, (void**)&o_dii, "DrawIndexedInstanced");
+        const bool e = ctxhooks::Create(imm, 21, (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
         g_instHooks = d && e;
-        const bool f = hooks::CreateAt(vt[38], (void*)D_DrawAuto, (void**)&o_da, "DrawAuto");
-        const bool g = hooks::CreateAt(vt[39], (void*)D_DrawIndexedInstancedIndirect, (void**)&o_diii,
+        const bool f = ctxhooks::Create(imm, 38, (void*)D_DrawAuto, (void**)&o_da, "DrawAuto");
+        const bool g = ctxhooks::Create(imm, 39, (void*)D_DrawIndexedInstancedIndirect, (void**)&o_diii,
                                        "DrawIndexedInstancedIndirect");
-        const bool h = hooks::CreateAt(vt[40], (void*)D_DrawInstancedIndirect, (void**)&o_dii2,
+        const bool h = ctxhooks::Create(imm, 40, (void*)D_DrawInstancedIndirect, (void**)&o_dii2,
                                        "DrawInstancedIndirect");
         Log("MVR G-buffer: D3D11 hooks: VSSetShader %s, VSSetConstantBuffers %s, VSSetConstantBuffers1 %s, draws (shot "
             "counts) %s, PSSetConstantBuffers %s, PSSetConstantBuffers1 %s",
@@ -5191,7 +5191,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
             Log("MVR G-buffer: off (the graphics card cannot draw a second view)");
         }
         if (api == mvrvs::Api::Instanced) {
-            const bool il = hooks::CreateAt(vt[17], (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
+            const bool il = ctxhooks::Create(imm, 17, (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
             if (!il || !d || !e || !f || !g || !h) {
                 g_on = false;
                 Log("MVR G-buffer: off (a draw hook is missing: a draw could keep its own instance count)");
@@ -6650,6 +6650,34 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
 }
 
 void AfterDraw(ID3D11DeviceContext*) {}
+
+bool InLiveForward() { return t_pass && g_p.forward && g_p.live; }
+bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
+    const Pass& p = g_p;
+    if (!t_pass || t_internal || c != Imm() || !p.forward || !p.live || p.paused || p.other) return false;
+    if (p.views != 2 || !p.mFilled) {
+        *why = "its shaders draw one view only";
+        return false;
+    }
+    out.eye = p.eye;
+    out.slice = p.viewSlice;
+    out.fw = p.fw;
+    out.fh = p.fh;
+    out.jitterKnown = p.jitterKnown;
+    memcpy(out.jitter, p.jit, sizeof(out.jitter));
+    out.instanced = p.inst;
+    return true;
+}
+void SetTwoViews(ID3D11DeviceContext* c, bool on) {
+    if (g_p.inst) return;
+    if (CornerKeyBound()) {  // as in FullScreen: a VS of the module is patched too, and slot 3 moves it into the corner
+        ID3D11Buffer* cb = on ? g_g.rowsCb.Get() : nullptr;
+        c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);
+    }
+    SetViews(c, on ? 2 : 1);
+}
+OwnCalls::OwnCalls() : prev_(t_internal) { t_internal = true; }
+OwnCalls::~OwnCalls() { t_internal = prev_; }
 
 bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base) {
     if (!InstPass(c) || g_p.views != 2) return false;

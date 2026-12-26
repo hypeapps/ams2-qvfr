@@ -36,12 +36,10 @@ void OnSetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
 
 // DLAA (dlaa.h) in quad mode: one hook per D3D11 function, so DLAA's check of each DrawIndexed runs from this module's
 // hook, before anything else. replace(c, count) true = DLSS replaced the draw (not forwarded); inside() true = a draw
-// of DLSS itself (forwarded untouched); after(c) runs after each forwarded DrawIndexed. False: this module's draw hooks
-// are not in place.
+// of DLSS itself (forwarded untouched). False: this module's draw hooks are not in place.
 using DrawReplaceFn = bool (*)(ID3D11DeviceContext* c, UINT count);
 using InsideFn = bool (*)();
-using AfterFn = void (*)(ID3D11DeviceContext* c);
-bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside, AfterFn after);
+bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside);
 // Sees every Draw and DrawIndexed DLSS did not replace, before it runs (framegen_source.h); null: no calls.
 using DrawWatchFn = void (*)(ID3D11DeviceContext* c, UINT count);
 void SetDrawWatch(DrawWatchFn watch);

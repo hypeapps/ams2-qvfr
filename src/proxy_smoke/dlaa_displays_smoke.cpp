@@ -7,7 +7,10 @@
 // without a jitter, with the outline edge 0, 1 and 2 render pixels:
 // - outside the display the output is DLSS's result;
 // - on the display's outline (edge > 0) DLSS's result, then a one-render-pixel blend into the current frame;
-// - inside, the current frame bilinear at the pixel's position minus the jitter (nothing of DLSS's 2.0 stays);
+// - inside, the current frame bilinear at the pixel's position plus the jitter (nothing of DLSS's 2.0 stays);
+// - with the stencil moved by the jitter too, the display's outline follows it;
+// - the displays drawn again (display_redraw.h; here 8.0 in a rectangle of output pixels) lie over the current frame,
+//   fading in over the first pixels inside their outline;
 // - the debug layer stays quiet.
 #include <windows.h>
 #include <d3d11.h>
@@ -25,7 +28,8 @@ namespace {
 constexpr UINT kRW = 48, kRH = 40, kOW = 72, kOH = 60;
 constexpr int kDispX0 = 10, kDispX1 = 29, kDispY0 = 8, kDispY1 = 27;  // the display, render pixels (inclusive)
 constexpr int kBarX0 = 20, kBarX1 = 21;                                // the bright bar inside it
-constexpr float kBg = 0.5f, kBar = 4.0f, kDlss = 2.0f;
+constexpr float kBg = 0.5f, kBar = 4.0f, kDlss = 2.0f, kRedraw = 8.0f;
+constexpr int kRedX0 = 20, kRedX1 = 35, kRedY0 = 16, kRedY1 = 34;  // the redrawn display, output pixels (inclusive)
 
 // R11G11B10_FLOAT: exact for the values used here (0.5, 2, 4 and their bilinear mixes are checked with a tolerance).
 uint32_t F11(float f) {  // positive, normal
@@ -66,14 +70,24 @@ float Inner(int x, int y, int edge) {
     return 1.0f;
 }
 
+struct Case {
+    float jitter[2];
+    int edge;
+    const char* name;
+    bool moveStencil = false, redrawn = false;
+};
+bool Redrawn(int x, int y) { return x >= kRedX0 && x <= kRedX1 && y >= kRedY0 && y <= kRedY1; }
+
 // The shader's rule for output pixel (x, y).
-float Expected(UINT x, UINT y, const float jitter[2], int edge) {
+float Expected(UINT x, UINT y, const Case& c) {
+    const float* jitter = c.jitter;
+    const int edge = c.edge;
     const float rx = ((float)x + 0.5f) * kRW / kOW, ry = ((float)y + 0.5f) * kRH / kOH;
-    const int ix = std::min((int)rx, (int)kRW - 1), iy = std::min((int)ry, (int)kRH - 1);
-    if (!Display(ix, iy)) return kDlss;
+    const float mx = rx + (c.moveStencil ? jitter[0] : 0), my = ry + (c.moveStencil ? jitter[1] : 0);
+    if (!DisplayClamped((int)std::floor(mx), (int)std::floor(my))) return kDlss;
     float k = 1.0f;
     if (edge > 0) {
-        const float qx = rx - 0.5f, qy = ry - 0.5f;
+        const float qx = mx - 0.5f, qy = my - 0.5f;
         const int ax = (int)std::floor(qx), ay = (int)std::floor(qy);
         const float gx = qx - ax, gy = qy - ay;
         const float top = Inner(ax, ay, edge) * (1 - gx) + Inner(ax + 1, ay, edge) * gx;
@@ -81,12 +95,19 @@ float Expected(UINT x, UINT y, const float jitter[2], int edge) {
         k = top * (1 - gy) + bot * gy;
         if (k <= 0.0f) return kDlss;
     }
-    const float px = rx - jitter[0] - 0.5f, py = ry - jitter[1] - 0.5f;
+    const float px = rx + jitter[0] - 0.5f, py = ry + jitter[1] - 0.5f;
     const int bx = (int)std::floor(px), by = (int)std::floor(py);
     const float fx = px - bx, fy = py - by;
     const float top = Cur(bx, by) * (1 - fx) + Cur(bx + 1, by) * fx;
     const float bot = Cur(bx, by + 1) * (1 - fx) + Cur(bx + 1, by + 1) * fx;
-    const float cur = top * (1 - fy) + bot * fy;
+    float cur = top * (1 - fy) + bot * fy;
+    if (c.redrawn) {
+        int n = 0;
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) n += Redrawn((int)x + dx, (int)y + dy);
+        const float w = std::clamp(n * 2.0f / 9.0f - 1.0f, 0.0f, 1.0f);
+        cur += ((Redrawn((int)x, (int)y) ? kRedraw : 0.0f) - cur) * w;
+    }
     return kDlss + (cur - kDlss) * k;
 }
 
@@ -166,7 +187,7 @@ int RunDlaaDisplays() {
     ID3D11ComputeShader* cs = nullptr;
     ID3D11Buffer* cb = nullptr;
     D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = 32;
+    bd.ByteWidth = 48;
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
@@ -184,37 +205,67 @@ int RunDlaaDisplays() {
               SUCCEEDED(dev->CreateUnorderedAccessView(resTex, nullptr, &resUav)) &&
               SUCCEEDED(dev->CreateComputeShader(kDlaaDisplaysCS, sizeof(kDlaaDisplaysCS), nullptr, &cs)) &&
               SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &cb));
+    // The redrawn displays: colour and coverage, slice 1 of two (slice 0 empty).
+    ID3D11Texture2D* redTex[2] = {};
+    ID3D11ShaderResourceView* redSrv[2] = {};
+    {
+        std::vector<uint32_t> rc((size_t)kOW * kOH, 0);
+        std::vector<uint8_t> rv((size_t)kOW * kOH * 2, 0), empty((size_t)kOW * kOH * 4, 0);
+        for (int y = kRedY0; y <= kRedY1; ++y)
+            for (int x = kRedX0; x <= kRedX1; ++x) {
+                rc[(size_t)y * kOW + x] = Pack(kRedraw);
+                rv[((size_t)y * kOW + x) * 2 + 1] = 1;
+            }
+        for (int i = 0; i < 2 && ok; ++i) {
+            D3D11_TEXTURE2D_DESC td = cd;
+            td.Width = kOW;
+            td.Height = kOH;
+            td.ArraySize = 2;
+            if (i) td.Format = DXGI_FORMAT_R8G8_UINT;  // the coverage in .g, like the stencil of a depth target
+            const UINT pitch = kOW * (i ? 2 : 4);
+            D3D11_SUBRESOURCE_DATA init[2] = {{empty.data(), pitch, 0}, {i ? (const void*)rv.data() : rc.data(), pitch, 0}};
+            D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
+            vd.Format = td.Format;
+            vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+            vd.Texture2DArray = {0, 1, 1, 1};
+            ok = SUCCEEDED(dev->CreateTexture2D(&td, init, &redTex[i])) &&
+                 SUCCEEDED(dev->CreateShaderResourceView(redTex[i], &vd, &redSrv[i]));
+        }
+    }
     if (!ok) printf("  setup failed\n");
 
     int failures = ok ? 0 : 1;
-    struct Case {
-        float jitter[2];
-        int edge;
-        const char* name;
-    } cases[] = {{{0.0f, 0.0f}, 0, "edge 0, no jitter"},
+    const Case cases[] = {{{0.0f, 0.0f}, 0, "edge 0, no jitter"},
                  {{0.3f, -0.2f}, 0, "edge 0, jitter (0.3, -0.2)"},
                  {{-0.45f, 0.4f}, 0, "edge 0, jitter (-0.45, 0.4)"},
                  {{0.0f, 0.0f}, 1, "edge 1, no jitter"},
                  {{0.3f, -0.2f}, 1, "edge 1, jitter (0.3, -0.2)"},
-                 {{-0.45f, 0.4f}, 2, "edge 2, jitter (-0.45, 0.4)"}};
+                 {{-0.45f, 0.4f}, 2, "edge 2, jitter (-0.45, 0.4)"},
+                 {{-0.45f, 0.4f}, 1, "edge 1, the stencil moved too", true},
+                 {{0.3f, -0.2f}, 1, "drawn again over the current frame", true, true}};
     for (const Case& k : cases) {
         if (!ok) break;
         struct {
             uint32_t bits, edge;
             float jitter[2], toRender[2];
             uint32_t renderSize[2];
-        } p{0x88, (uint32_t)k.edge, {k.jitter[0], k.jitter[1]}, {(float)kRW / kOW, (float)kRH / kOH}, {kRW, kRH}};
+            float stencilShift[2];
+            uint32_t redrawn, pad;
+        } p{0x88, (uint32_t)k.edge, {k.jitter[0], k.jitter[1]}, {(float)kRW / kOW, (float)kRH / kOH}, {kRW, kRH},
+            {k.moveStencil ? k.jitter[0] : 0.0f, k.moveStencil ? k.jitter[1] : 0.0f}, k.redrawn, 0};
+        static_assert(sizeof(p) == 48, "DisplayParams in shaders/dlaa.hlsl");
         ctx->UpdateSubresource(cb, 0, nullptr, &p, 0, 0);
         ctx->CSSetShader(cs, nullptr, 0);
         ctx->CSSetConstantBuffers(2, 1, &cb);
         ctx->CSSetShaderResources(2, 1, &stSrv);
         ID3D11ShaderResourceView* in[2] = {dlSrv, curSrv};
         ctx->CSSetShaderResources(3, 2, in);
+        if (k.redrawn) ctx->CSSetShaderResources(5, 2, redSrv);
         ctx->CSSetUnorderedAccessViews(1, 1, &resUav, nullptr);
         ctx->Dispatch((kOW + 7) / 8, (kOH + 7) / 8, 1);
-        ID3D11ShaderResourceView* none[3] = {};
+        ID3D11ShaderResourceView* none[5] = {};
         ID3D11UnorderedAccessView* noUav = nullptr;
-        ctx->CSSetShaderResources(2, 3, none);
+        ctx->CSSetShaderResources(2, 5, none);
         ctx->CSSetUnorderedAccessViews(1, 1, &noUav, nullptr);
         ctx->CopyResource(stgTex, resTex);
         D3D11_MAPPED_SUBRESOURCE m{};
@@ -228,7 +279,7 @@ int RunDlaaDisplays() {
         for (UINT y = 0; y < kOH; ++y)
             for (UINT x = 0; x < kOW; ++x) {
                 const uint32_t v = ((const uint32_t*)((const uint8_t*)m.pData + (size_t)y * m.RowPitch))[x];
-                const float got = Unf11(v & 0x7FF), want = Expected(x, y, k.jitter, k.edge);
+                const float got = Unf11(v & 0x7FF), want = Expected(x, y, k);
                 const float err = std::fabs(got - want) / std::max(want, 0.01f);
                 worst = std::max(worst, err);
                 if (err > 0.04f) {  // R11G11B10 has 6 bits of mantissa: up to ~1.6% per value
@@ -246,7 +297,7 @@ int RunDlaaDisplays() {
         ctx->Unmap(stgTex, 0);
         // Sanity of the scene itself: much of the display away from the bar and the outline loses the old digit (0.5);
         // with an edge its outline keeps DLSS's result.
-        const bool sane = cleared * 3 > inside && (k.edge == 0 || kept > 0);
+        const bool sane = (k.redrawn || cleared * 3 > inside) && (k.edge == 0 || kept > 0);
         printf("  %s: %d of %u pixels off (worst relative error %.3f); display pixels %d, cleared to the current frame "
                "%d, DLSS kept %d (%s)\n",
                k.name, bad, kOW * kOH, worst, inside, cleared, kept, bad == 0 && sane ? "OK" : "WRONG");
@@ -266,6 +317,8 @@ int RunDlaaDisplays() {
     }
     printf("  debug layer: %s, %llu message(s)\n", debugLayer ? "on" : "not available", (unsigned long long)msgs);
     if (msgs) ++failures;
+    for (auto*& v : redSrv) Rel(v);
+    for (auto*& t : redTex) Rel(t);
     Rel(cb);
     Rel(cs);
     Rel(resUav);

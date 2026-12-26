@@ -10,7 +10,7 @@ add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp xr_order_smoke.cpp framege
                framegen_inputs_smoke.cpp framegen_warp_smoke.cpp ../proxy/framegen_warp.cpp
                ../proxy/framegen_capture.cpp ../proxy/framegen_flow.cpp framegen_replay.cpp far_plane_smoke.cpp
                dlaa_displays_smoke.cpp windscreen_smoke.cpp fixation_smoke.cpp sr_carry_smoke.cpp taa_fix_smoke.cpp jitter_seq_smoke.cpp
-               nr_bridge_smoke.cpp samplers_smoke.cpp ../proxy/compose.cpp ../proxy/ini_config.cpp ../proxy/live_cfg.cpp
+               nr_bridge_smoke.cpp samplers_smoke.cpp context_hooks_smoke.cpp ../proxy/compose.cpp ../proxy/ini_config.cpp ../proxy/live_cfg.cpp
                live_track_mesh_smoke.cpp panel_smoke.cpp ../proxy/panel_ui.cpp
                ${PROJECT_SOURCE_DIR}/third_party/rmlui-6.3/Backends/RmlUi_Renderer_DX11.cpp ../proxy/panel.rc
                ../proxy/fps_hud.cpp perf_overlay_smoke.cpp ../proxy/perf_wine.cpp perf_wine_smoke.cpp

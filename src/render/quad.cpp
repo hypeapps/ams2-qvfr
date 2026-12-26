@@ -19,6 +19,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "dlaa.h"
 #include "far_plane.h"
 #include "fixation_depth.h"
@@ -3781,9 +3782,8 @@ bool OmHookLocked(ID3D11DeviceContext* imm) {
     static bool tried = false;
     if (tried) return g_d3dHooked;
     tried = true;
-    void** vt = *(void***)imm;
-    g_d3dHooked = hooks::CreateAt(vt[kSlotOMSetRenderTargets], (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
-                                  "OMSetRenderTargets");
+    g_d3dHooked = ctxhooks::Create(imm, kSlotOMSetRenderTargets, (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
+                                   "OMSetRenderTargets");
     Log("Quad: D3D11 hook %s (OMSetRenderTargets, finds the texture each CEndEye writes)",
         g_d3dHooked ? "installed" : "FAILED");
     return g_d3dHooked;

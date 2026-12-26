@@ -112,6 +112,7 @@ int RunMvrPs() {
         printf("MVR PS: FAIL (the module could not be installed)\n");
         return 1;
     }
+    if (!SmokeProtect(ctx.Get())) return 1;
 
     ComPtr<ID3DBlob> vsCode = Compile("VS", "vs_5_0"), fwdCode = Compile("Fwd", "ps_5_0"),
                      plainCode = Compile("Plain", "ps_5_0"), layCode = Compile("Layered", "ps_5_0"),

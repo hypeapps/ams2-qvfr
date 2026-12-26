@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common.h"
+#include "context_hooks.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass.h"
@@ -3192,7 +3193,6 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
         std::lock_guard lock(g_cm);
         g_imm = imm;
         SetD3DModule(imm);
-        void** vt = *(void***)imm;
         // ID3D11DeviceContext vtable slots (d3d11.h order).
         struct H {
             int slot;
@@ -3218,7 +3218,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
         };
         bool ok = g_d3dLo != 0;
         for (const H& h : hs)
-            if (ok) ok &= hooks::CreateAt(vt[h.slot], h.detour, h.orig, h.name);
+            if (ok) ok &= ctxhooks::Create(imm, h.slot, h.detour, h.orig, h.name);
         g_d3dHooked = true;
         if (!ok) {
             // A hook may be in place already; it only observes while no clones are in, so it stays, but nothing is

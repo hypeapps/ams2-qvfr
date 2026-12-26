@@ -10,6 +10,7 @@
 #include <string>
 
 #include "common.h"
+#include "context_hooks.h"
 #include "hooks.h"
 
 namespace qvfr::probe {
@@ -743,20 +744,20 @@ constexpr int kSlotDrawIndexed = 12, kSlotDraw = 13, kSlotDrawIndexedInstanced =
 void HookD3D11(ID3D11DeviceContext* imm) {
     void** vt = *(void***)imm;
     bool ok = true;
-    ok &= hooks::CreateAt(vt[kSlotDrawIndexed], (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed");
-    ok &= hooks::CreateAt(vt[kSlotDraw], (void*)D_Draw, (void**)&o_draw, "Draw");
-    ok &= hooks::CreateAt(vt[kSlotDrawIndexedInstanced], (void*)D_DrawIndexedInstanced, (void**)&o_drawIndexedInstanced,
+    ok &= ctxhooks::Create(imm, kSlotDrawIndexed, (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed");
+    ok &= ctxhooks::Create(imm, kSlotDraw, (void*)D_Draw, (void**)&o_draw, "Draw");
+    ok &= ctxhooks::Create(imm, kSlotDrawIndexedInstanced, (void*)D_DrawIndexedInstanced, (void**)&o_drawIndexedInstanced,
                           "DrawIndexedInstanced");
-    ok &= hooks::CreateAt(vt[kSlotDrawInstanced], (void*)D_DrawInstanced, (void**)&o_drawInstanced, "DrawInstanced");
-    ok &= hooks::CreateAt(vt[kSlotDispatch], (void*)D_Dispatch, (void**)&o_dispatch, "Dispatch");
-    ok &= hooks::CreateAt(vt[kSlotCopySubresourceRegion], (void*)D_CopySubresourceRegion, (void**)&o_copyRegion,
+    ok &= ctxhooks::Create(imm, kSlotDrawInstanced, (void*)D_DrawInstanced, (void**)&o_drawInstanced, "DrawInstanced");
+    ok &= ctxhooks::Create(imm, kSlotDispatch, (void*)D_Dispatch, (void**)&o_dispatch, "Dispatch");
+    ok &= ctxhooks::Create(imm, kSlotCopySubresourceRegion, (void*)D_CopySubresourceRegion, (void**)&o_copyRegion,
                           "CopySubresourceRegion");
-    ok &= hooks::CreateAt(vt[kSlotCopyResource], (void*)D_CopyResource, (void**)&o_copyResource, "CopyResource");
-    ok &= hooks::CreateAt(vt[kSlotOMSetRenderTargets], (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
+    ok &= ctxhooks::Create(imm, kSlotCopyResource, (void*)D_CopyResource, (void**)&o_copyResource, "CopyResource");
+    ok &= ctxhooks::Create(imm, kSlotOMSetRenderTargets, (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
                           "OMSetRenderTargets");
-    ok &= hooks::CreateAt(vt[kSlotClearRtv], (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView");
-    ok &= hooks::CreateAt(vt[kSlotClearDsv], (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView");
-    ok &= hooks::CreateAt(vt[kSlotExecuteCommandList], (void*)D_ExecuteCommandList, (void**)&o_ecl, "ExecuteCommandList");
+    ok &= ctxhooks::Create(imm, kSlotClearRtv, (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView");
+    ok &= ctxhooks::Create(imm, kSlotClearDsv, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView");
+    ok &= ctxhooks::Create(imm, kSlotExecuteCommandList, (void*)D_ExecuteCommandList, (void**)&o_ecl, "ExecuteCommandList");
     BOOL protectedMt = FALSE;
     ID3D11Multithread* mt = nullptr;
     if (SUCCEEDED(imm->QueryInterface(__uuidof(ID3D11Multithread), (void**)&mt)) && mt) {

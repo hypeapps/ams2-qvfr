@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "context_hooks.h"
 #include "samplers.h"
 
 struct MipBiasProbe {
@@ -21,9 +22,13 @@ struct MipBiasProbe {
     Microsoft::WRL::ComPtr<ID3D11SamplerState> game;
     std::vector<float> draws, tail;  // per draw of the MVR part; per draw of the pass after it
 
-    // The hooks on `dev` and `c`, and a sampler the bias applies to.
+    // The hooks on `dev` and its context, and a sampler the bias applies to.
     bool Install(ID3D11Device* dev) {
         if (!qvfr::samplers::TestInstall(dev)) return false;
+        // With --protect the protection is on already: the new hook gets its second one, as at a frame start.
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> c;
+        dev->GetImmediateContext(&c);
+        qvfr::ctxhooks::Follow(c.Get());
         D3D11_SAMPLER_DESC d{};
         d.Filter = D3D11_FILTER_ANISOTROPIC;
         d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;

@@ -113,10 +113,10 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 - **Exposure.** DLSS measures the exposure itself, which keeps moving cars free of trails at night. With preset K, lights
   and glowing parts of the cockpit look a little dimmer; preset L keeps them brighter. `[dlaa] exposure_scale` in
   `qvfr.ini` scales the exposure, and values below 1 keep more of the lights' brightness.
-- **Displays and mirrors.** Dashboard displays and mirrors take the current frame instead of DLSS, because DLSS leaves
-  trails behind changing digits. `[dlaa] cockpit_taa` in `qvfr.ini` sets where this applies. The default, 1, covers the
-  displays and mirrors, 0 uses DLSS everywhere, and 2 also covers the rest of your car. `[dlaa] display_pass=0` gives
-  the displays and mirrors the game's TAA instead.
+- **Displays and mirrors.** DLSS leaves trails behind changing digits. The mod therefore draws the dashboard displays a
+  second time at the full output size, after DLSS or FSR, so digits stay sharp at every quality level. Mirrors and warning
+  lights take the current frame. This works with and without quad views. In quad views it applies to the focus area; the
+  outer view keeps DLSS there.
 - **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.

@@ -323,6 +323,33 @@ void AfterDraw(ID3D11DeviceContext* c);
 // Draw detours, in place of the real Draw or DrawIndexed: true = drawn here with both views' instances.
 bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base);
 
+// The displays' second draw (display_redraw.h), render thread. SecondViewNow: the draw about to go out is one of outer's
+// live forward pass that draws the eye's focus too; `slice`: view 1's array slice, fw x fh: focus's render size (view 1
+// lies in the top-left corner of that size), jitter: the engine's projection offset. False: it is not (`why` set when the
+// draw should have been one).
+struct SecondView {
+    int eye = 0;
+    UINT slice = 0, fw = 0, fh = 0;
+    float jitter[2] = {};
+    bool jitterKnown = false, instanced = false;
+};
+bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why);
+bool InLiveForward();  // cheap: outer's live forward pass runs on this thread
+// Multi-View Rendering's view count around the module's own work inside such a draw (nothing by instancing), with OwnCalls:
+// off, a full-screen draw covers the bound slice.
+void SetTwoViews(ID3D11DeviceContext* c, bool on);
+// While one is alive, this thread's D3D11 calls pass the module's hooks unseen (as clones::RawScope for the clones').
+class OwnCalls {
+public:
+    OwnCalls();
+    ~OwnCalls();
+    OwnCalls(const OwnCalls&) = delete;
+    OwnCalls& operator=(const OwnCalls&) = delete;
+
+private:
+    bool prev_;
+};
+
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line per interval, the session totals at the end
 void Shutdown();             // VR_Shutdown: textures released

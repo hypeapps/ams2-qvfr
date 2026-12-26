@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common.h"
+#include "context_hooks.h"
 #include "hooks.h"
 
 namespace qvfr::samplers {
@@ -469,9 +470,9 @@ bool TestInstall(ID3D11Device* dev) {
     if (!ctx) return false;
     void* t = (*(void***)dev)[kSlotCreateSamplerState];
     void* p = (*(void***)ctx)[kSlotPSSetSamplers];
-    ctx->Release();
     g_installed = hooks::CreateAt(t, (void*)D_CreateSamplerState, (void**)&o_create, "CreateSamplerState") &&
-                  hooks::CreateAt(p, (void*)D_PSSetSamplers, (void**)&o_psSet, "PSSetSamplers");
+                  ctxhooks::Create(ctx, kSlotPSSetSamplers, (void*)D_PSSetSamplers, (void**)&o_psSet, "PSSetSamplers");
+    ctx->Release();
     g_psTarget = p;
     g_periodStart = GetTickCount64();
     g_on = g_installed;
@@ -539,6 +540,8 @@ void SetViewBias(bool dlss, bool ini, float outer, float focus) {
 }
 
 int GetSwitch() { return g_switch.load(); }
+int Group() { return g_group.load(std::memory_order_relaxed); }
+bool AfterTaa() { return g_post.load(std::memory_order_relaxed); }
 
 // The next frame start's SetViewBias applies it.
 void SetSwitch(int v) { g_switch = std::clamp(v, -1, 1); }
@@ -555,7 +558,7 @@ void BeginGroup(int group, ID3D11DeviceContext* ctx) {
         if (ctx != g_checkedCtx) {
             g_checkedCtx = ctx;
             void* now = (*(void***)ctx)[kSlotPSSetSamplers];
-            if (now != g_psTarget)
+            if (!ctxhooks::Sees(ctx, kSlotPSSetSamplers))
                 Log("Samplers: ERROR: the game's context calls PSSetSamplers at %p, the hook is at %p; the texture "
                     "mip bias cannot replace samplers",
                     now, g_psTarget);

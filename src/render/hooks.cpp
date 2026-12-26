@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common.h"
+#include "context_hooks.h"
 #include "diag.h"
 #include "sysinfo.h"
 
@@ -541,6 +542,7 @@ bool Create(Id id, void* detour, void** original) {
 
 void DisableAll() {
     if (!g_mhOk) return;
+    ctxhooks::OnAllSwitched(false);  // before g_m: context_hooks.cpp takes its own lock first, then this one
     std::lock_guard lock(g_m);
     if (g_targets.empty()) return;
     MH_STATUS st = MH_DisableHook(MH_ALL_HOOKS);
@@ -549,10 +551,13 @@ void DisableAll() {
 
 void EnableAll() {
     if (!g_mhOk) return;
-    std::lock_guard lock(g_m);
-    if (g_targets.empty()) return;
-    MH_STATUS st = MH_EnableHook(MH_ALL_HOOKS);
-    Log("Hooks: %zu hooks enabled again (%s)", g_targets.size(), MH_StatusToString(st));
+    {
+        std::lock_guard lock(g_m);
+        if (g_targets.empty()) return;
+        MH_STATUS st = MH_EnableHook(MH_ALL_HOOKS);
+        Log("Hooks: %zu hooks enabled again (%s)", g_targets.size(), MH_StatusToString(st));
+    }
+    ctxhooks::OnAllSwitched(true);
 }
 
 }  // namespace qvfr::hooks

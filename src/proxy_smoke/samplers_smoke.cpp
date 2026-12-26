@@ -11,6 +11,7 @@
 
 #include "ngx_log.h"
 #include "samplers.h"
+#include "smoke_device.h"
 
 namespace {
 
@@ -244,6 +245,14 @@ int RunSamplers() {
         dev->Release();
         return 3;
     }
+    ID3D11DeviceContext* protect = nullptr;
+    dev->GetImmediateContext(&protect);
+    const bool follows = SmokeProtect(protect);
+    protect->Release();
+    if (!follows) return 3;
+    // With --protect the device the hooks read Direct3D's functions from made a sampler of its own.
+    const size_t distinct0 = qvfr::samplers::TestDistinct();
+    const unsigned long long creations0 = qvfr::samplers::TestCreations();
     D3D11_SAMPLER_DESC d{};
     d.Filter = D3D11_FILTER_ANISOTROPIC;
     d.AddressU = d.AddressV = d.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -263,8 +272,8 @@ int RunSamplers() {
     c.MaxAnisotropy = 1;
     if (SUCCEEDED(hr)) hr = dev->CreateSamplerState(&c, &s[3]);
     qvfr::samplers::LogStats(false);
-    const size_t distinct = qvfr::samplers::TestDistinct(), negative = qvfr::samplers::TestNegativeBias();
-    const unsigned long long creations = qvfr::samplers::TestCreations();
+    const size_t distinct = qvfr::samplers::TestDistinct() - distinct0, negative = qvfr::samplers::TestNegativeBias();
+    const unsigned long long creations = qvfr::samplers::TestCreations() - creations0;
     const bool logOk = SUCCEEDED(hr) && distinct == 3 && negative == 1 && creations == 4;
     printf("Samplers check %s: created 0x%08lX, distinct %zu (want 3), negative MipLODBias %zu (want 1), creations %llu "
            "(want 4); lines \"Samplers:\" in the proxy log\n",
