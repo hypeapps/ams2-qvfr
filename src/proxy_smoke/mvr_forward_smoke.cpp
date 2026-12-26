@@ -21,6 +21,9 @@
 //   equal its own pass, focus's engine textures equal focus's own pass (view 1's screen UV in outer's units);
 // - the live pass with a draw into the 1/2 size target by a PS without screen inputs (mvr_forward_other): outer's 1/2
 //   size target as without MVR, focus's 1/2 size clones as focus's own pass; with the setting off the pass falls back.
+// - the texture mip bias (samplers.h) with outer L's group at -2 and focus at -1: every draw of the live pass has focus's,
+//   outer's comes back after it, also when its end faults; without the live pass outer's draws keep outer's.
+//   With outer at -1 and focus at -2 the live pass keeps outer's weaker -1.
 // - the displays' second draw (display_redraw.h) in the corner layout, in focus's own pass and for the second eye of a
 //   frame without quad views (nothing of the first eye's is left): the colour and coverage
 //   equal the same draws at the output size without a jitter, with the display's texture with mip levels, behind the
@@ -42,6 +45,7 @@
 
 #include "display_redraw.h"
 #include "hooks.h"
+#include "mip_bias_probe.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
@@ -376,6 +380,8 @@ bool FakeFill(ID3D11DeviceContext* c, int eye, ID3D11Texture2D* depth, UINT, ID3
     return true;
 }
 
+MipBiasProbe g_mip;
+
 // The forward pass of one set into its targets (the game binds them inside the task).
 void DrawForward(const Set& s) {
     ID3D11DeviceContext* c = g_s.ctx;
@@ -417,7 +423,10 @@ void DrawForward(const Set& s) {
     c->RSSetViewports(1, &vp);
     // The grid through the sun effects module's Draw hook, its first quad once more (same depth, LESS_EQUAL) through
     // the pass module's own DrawInstanced hook (SV_VertexID does not include the start vertex).
+    g_mip.Bind(c, MipBiasProbe::kInside);
+    g_mip.Draw(c);
     c->Draw(kQuads * 6, 0);
+    g_mip.Draw(c);
     c->DrawInstanced(6, 1, 0, 0);
     if (g_dispDraw) {
         DrawDisplays(c, g_disp.srv.Get(), g_disp.biased.Get());
@@ -1853,6 +1862,56 @@ int RunMvrForward() {
     const FaultRun fl1 = runFault(1), fa1 = runFault(0), fl2 = runFault(1), fl3 = runFault(1), fa2 = runFault(0);
     qvfr::mvrpass::TestLiveFault(0, true);
     const FaultRun fa3 = runFault(0);
+    // The texture mip bias of the live pass's draws.
+    struct MipRun {
+        std::vector<float> draws;
+        float before = 0, after = 0;
+        uint64_t parts = 0;
+        unsigned ok = 0, faults = 0;
+    };
+    const bool mipMade = g_mip.Install(dev.Get());
+    auto runMip = [&](bool live, int raise, float outer, float focus) {
+        namespace smp = qvfr::samplers;
+        MipRun r;
+        const uint64_t parts0 = smp::TestSharedParts();
+        Restore();
+        g_mip.on = mipMade;
+        g_mip.draws.clear();
+        qvfr::mvrpass::TestLiveFault(raise, true);
+        qvfr::mvrpass::OnFrameStart(live);
+        smp::SetViewBias(true, true, outer, focus);
+        qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+        if (live) qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+        smp::BeginGroup(0, ctx.Get());
+        g_mip.Bind(ctx.Get(), MipBiasProbe::kBefore);
+        g_mip.Bind(ctx.Get(), MipBiasProbe::kInside);
+        r.before = MipBiasProbe::Now(ctx.Get());
+        FakeTask t{g_vtPhase3};
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, 0)) RunTask(t);
+        qvfr::mvrpass::AfterTask((uint8_t*)&t);
+        r.after = MipBiasProbe::Now(ctx.Get());
+        smp::EndGroup();
+        const qvfr::mvrpass::TestLiveState ms = qvfr::mvrpass::TestLiveGet();
+        r.ok = ms.ok;
+        r.faults = ms.faults;
+        r.draws = g_mip.draws;
+        r.parts = smp::TestSharedParts() - parts0;
+        qvfr::mvrpass::TestLiveFault(0, true);
+        qvfr::mvrpass::TestEnd();
+        smp::SetViewBias(false, true, 0, 0);
+        g_mip.on = false;
+        return r;
+    };
+    const MipRun mipOn = runMip(true, 0, -2.0f, -1.0f), mipLive = runMip(true, 0, -1.5f, -0.5f),
+                 mipLow = runMip(true, 0, -1.0f, -2.0f), mipFault = runMip(true, 1, -2.0f, -1.0f),
+                 mipOff = runMip(false, 0, -2.0f, -1.0f);
+    auto mipAs = [](const MipRun& r, float outer, float shared, uint64_t parts) {
+        return r.before == outer && MipBiasProbe::All(r.draws, 2, shared) && r.after == outer && r.parts == parts;
+    };
+    const bool mipOk = mipMade && mipAs(mipOn, -2.0f, -1.0f, 1) && mipOn.ok == 1 && mipAs(mipLive, -1.5f, -0.5f, 1) &&
+                       mipLive.ok == 1 && mipAs(mipFault, -2.0f, -1.0f, 1) && mipFault.ok == 0 && mipFault.faults == 1 &&
+                       mipAs(mipLow, -1.0f, -1.0f, 1) && mipLow.ok == 1 &&
+                       mipAs(mipOff, -2.0f, -2.0f, 0) && mipOff.ok == 0;
     const int faultAfter = differ(fa1.gC, lgC) + differ(fa1.gD, lgD) + differ(fa1.fC, lC) + differ(fa1.fD, lD);
     const int faultReset = differ(fa3.gC, lgC) + differ(fa3.fC, lC);
     const bool faultOk = fl1.lv.on && fl1.lv.faults == 1 && !fl1.lv.faultOff && fl1.lv.ok == 0 &&
@@ -2623,7 +2682,15 @@ int RunMvrForward() {
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool ok = countsOk && outerOk && focusOk && liveOk && velSkipOk && gbufOk && nativeOk && msaa.ok && ltOk &&
-                    trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk && cornerHalfOk && dispOk && !warnings;
+                    trackOk && cornerOk && k5bOk && halfOk && overOk && gbufFwdOk && faultOk && quarterOk &&
+                    cornerHalfOk && mipOk && dispOk && !warnings;
+    printf("  texture mip bias, outer -2, focus -1 (sampler %s): before %.3f, the live pass's draws %s, after %.3f (ok %u); "
+           "changed to -1.5 and -0.5: %s, after %.3f; a fault at its end: draws %s, after %.3f (faults %u); outer -1, "
+           "focus -2: draws %s, after %.3f; without the live pass: draws %s (%s)\n",
+           mipMade ? "made" : "NOT MADE", mipOn.before, MipBiasProbe::Text(mipOn.draws).c_str(), mipOn.after, mipOn.ok,
+           MipBiasProbe::Text(mipLive.draws).c_str(), mipLive.after, MipBiasProbe::Text(mipFault.draws).c_str(),
+           mipFault.after, mipFault.faults, MipBiasProbe::Text(mipLow.draws).c_str(), mipLow.after,
+           MipBiasProbe::Text(mipOff.draws).c_str(), mipOk ? "OK" : "WRONG");
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
            "pass %s (%s)\n",
            hOn.gbufSkipped ? "skipped" : "DRAWN", hOff.gbufSkipped ? "SKIPPED" : "drawn by the group",

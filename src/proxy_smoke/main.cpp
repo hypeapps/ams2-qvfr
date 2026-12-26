@@ -54,8 +54,8 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
-//   --instancing nvidia|amd           with --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the first card
-//                                     of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
+//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the
+//                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
 //   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on

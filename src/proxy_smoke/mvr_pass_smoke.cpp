@@ -29,6 +29,10 @@
 // are focus L's and focus R's clones (the fake clones module's IsArray and FocusSlice). Outer L's pass, outer R's (focus
 // R's window moved), the focus groups: outer's clones as without MVR, slice 1 untouched by outer R's pass, slices 1 and 2
 // and the depth (the game's: focus at the game's size) as each focus's own pass.
+// The texture mip bias (samplers.h, last frames): outer L's group at -2, focus at -1. Every draw of the MVR part has
+// focus's -1 (targets bound before the task or in it), the mask after it, the rest of outer's group and outer's pass
+// without MVR have outer's -2, focus's own pass has -1; a change of the bias between frames holds in the next one. With
+// outer at -1 and focus at -2 the MVR part keeps outer's weaker -1.
 // MVR's slots (after the first frame): outer's pass draws its quad with a VS that declares VS constant buffer 3 itself
 // (refused by the patch, mvrvs::SlotClash); MVR must be off from the next frame start. Then back on for the next frames.
 #include <windows.h>
@@ -45,6 +49,7 @@
 #include <vector>
 
 #include "hooks.h"
+#include "mip_bias_probe.h"
 #include "mvr_pass.h"
 #include "mvr_vs.h"
 #include "smoke_device.h"
@@ -245,6 +250,8 @@ void BindG(const Targets& t) {
 // clears it. Otherwise (CBeginEye's targets bound before the task) it clears what is bound and then binds `t`.
 bool g_bindFirst = false;
 
+MipBiasProbe g_mip;
+
 // The G-buffer part of a pass: clear and bind `t`, VS slots 0-3 (3 cleared), the grid, the refused quad.
 bool g_slotVs = false;  // the magenta quad with the VS on MVR's slot (VSSlot3)
 
@@ -275,6 +282,8 @@ void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
     c->VSSetConstantBuffers(0, 4, cbs);
     c->VSSetShader(g_s.vs.Get(), nullptr, 0);
     c->PSSetShader(g_s.ps.Get(), nullptr, 0);
+    g_mip.Bind(c, MipBiasProbe::kInside);
+    g_mip.Draw(c);
     // The grid: ten quads by one draw, ten by an instanced one and ten by an indexed instanced one.
     c->Draw(10 * 6, 0);
     const UINT stride = 4, offset = 0;
@@ -283,6 +292,7 @@ void DrawG(const Targets& t, ID3D11Buffer* cam, UINT w, UINT h, bool magenta) {
     c->IASetIndexBuffer(g_s.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
     c->VSSetShader(g_s.vsInst.Get(), nullptr, 0);
     c->DrawInstanced(6, 10, 0, 10);
+    g_mip.Draw(c);
     c->DrawIndexedInstanced(6, kQuads - 20, 0, 0, 20);
     c->IASetInputLayout(nullptr);
     if (!magenta) return;
@@ -302,6 +312,7 @@ void DrawMask(const Targets& t, UINT w, UINT h) {
     c->VSSetShader(g_s.vsFull.Get(), nullptr, 0);
     c->PSSetShader(g_s.psMask.Get(), nullptr, 0);
     c->PSSetShaderResources(0, 1, t.linSrv.GetAddressOf());
+    g_mip.Tail(c);
     c->Draw(3, 0);
     ID3D11ShaderResourceView* none = nullptr;
     c->PSSetShaderResources(0, 1, &none);
@@ -1347,6 +1358,67 @@ int RunMvrPass() {
         lateDepth += std::fabs((double)AsFloat(lfD[i]) - (double)AsFloat(refFD[i])) > 1e-5;
     }
 
+    // The texture mip bias of the draws the pass shares between the views.
+    struct MipRun {
+        std::vector<float> draws, tail;
+        float before = 0, after = 0;
+        uint64_t parts = 0;
+    };
+    const bool mipMade = g_mip.Install(dev.Get());
+    auto runMip = [&](bool mvr, bool bindFirst, float outer, float focus, bool ini) {
+        namespace smp = qvfr::samplers;
+        MipRun r;
+        const uint64_t parts0 = smp::TestSharedParts();
+        g_mip.on = mipMade;
+        g_mip.draws.clear();
+        g_mip.tail.clear();
+        g_bindFirst = bindFirst;
+        qvfr::mvrpass::OnFrameStart(mvr);
+        smp::SetViewBias(true, ini, outer, focus);
+        qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+        smp::BeginGroup(0, ctx.Get());
+        if (bindFirst)
+            ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        else
+            BindG(g_s.game);
+        g_mip.Bind(ctx.Get(), MipBiasProbe::kBefore);
+        g_mip.Bind(ctx.Get(), MipBiasProbe::kInside);
+        r.before = MipBiasProbe::Now(ctx.Get());
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&g_outer, 0)) RunTask(g_outer);
+        qvfr::mvrpass::AfterTask((uint8_t*)&g_outer);
+        r.after = MipBiasProbe::Now(ctx.Get());
+        smp::EndGroup();
+        r.draws = g_mip.draws;
+        r.tail = g_mip.tail;
+        r.parts = smp::TestSharedParts() - parts0;
+        qvfr::mvrpass::TestEnd();
+        g_mip.on = false;
+        return r;
+    };
+    const MipRun mipA = runMip(true, false, -2.0f, -1.0f, true), mipB = runMip(true, true, -2.0f, -1.0f, true),
+                 mipLive = runMip(true, true, -1.5f, -0.5f, true), mipZero = runMip(true, true, -2.0f, -1.0f, false),
+                 mipLow = runMip(true, true, -1.0f, -2.0f, true), mipOff = runMip(false, true, -2.0f, -1.0f, true);
+    std::vector<float> mipFocus;  // focus's own pass in its group
+    {
+        g_mip.on = mipMade;
+        g_mip.draws.clear();
+        qvfr::samplers::BeginGroup(2, ctx.Get());
+        g_mip.Bind(ctx.Get(), MipBiasProbe::kBefore);
+        DrawG(g_s.focus, g_s.camFocus.Get(), kFW, kFH, false);
+        qvfr::samplers::EndGroup();
+        mipFocus = g_mip.draws;
+        g_mip.on = false;
+        qvfr::samplers::SetViewBias(false, true, 0, 0);
+    }
+    auto mipAs = [](const MipRun& r, float outer, float shared, uint64_t parts) {
+        return r.before == outer && MipBiasProbe::All(r.draws, 2, shared) && MipBiasProbe::All(r.tail, 1, outer) &&
+               r.after == outer && r.parts == parts;
+    };
+    const bool mipOk = mipMade && mipAs(mipA, -2.0f, -1.0f, 1) && mipAs(mipB, -2.0f, -1.0f, 1) &&
+                       mipAs(mipLive, -1.5f, -0.5f, 1) && mipAs(mipZero, 0.0f, 0.0f, 1) &&
+                       mipAs(mipLow, -1.0f, -1.0f, 1) &&
+                       mipAs(mipOff, -2.0f, -2.0f, 0) && MipBiasProbe::All(mipFocus, 2, -1.0f);
+
     int warnings = 0;
     if (info) {
         for (UINT64 i = 0, n = info->GetNumStoredMessages(); i < n; ++i) {
@@ -1610,7 +1682,7 @@ int RunMvrPass() {
     const bool k5Ok = evalK5b(k5, false, k5Text);
     const bool k5sOk = evalK5b(k5s, true, k5sText);
     const bool ok = countsOk && outerOk && focusOk && jitterOk && lateOk && owOk && biasOk && slopeOk && dilateOk &&
-                    directOk && nativeOk && cornerOk && k5Ok && k5sOk && slotOk && !warnings;
+                    directOk && nativeOk && cornerOk && k5Ok && k5sOk && slotOk && mipOk && !warnings;
     printf("MVR pass: %s; outer pass %u, stash %s (%u targets, %u masks), binds %u, clears %u, map failures %u, VS sets "
            "patched %u / unpatched %u, slot 3 rebinds %u, copied back %u, SetMultiViewMode failures %u, jitter %s; "
            "focus: build %s, pass %s (runs %d / %d, Finish %d), fills %u (failed %u) (%s)\n",
@@ -1640,6 +1712,17 @@ printf("%s%s", k5Text.c_str(), k5sText.c_str());
            "%s, passes %u (%s)\n",
            slotMarked ? "refused and marked" : "NOT MARKED", slotPasses, (unsigned long long)slotDraws,
            slotOff ? "off" : "STILL ON", slotOffPasses, slotOk ? "OK" : "WRONG");
+    auto mipText = [](const MipRun& r) {
+        char b[256];
+        snprintf(b, sizeof(b), "before %.3f, shared draws %s, mask %s, after %.3f", r.before,
+                 MipBiasProbe::Text(r.draws).c_str(), MipBiasProbe::Text(r.tail).c_str(), r.after);
+        return std::string(b);
+    };
+    printf("  texture mip bias, outer -2, focus -1 (sampler %s): %s; targets bound in the task: %s; changed to -1.5 and "
+           "-0.5: %s; mip_bias=0: %s; outer -1, focus -2: %s; without MVR: %s; focus's own pass %s (%s)\n",
+           mipMade ? "made" : "NOT MADE", mipText(mipA).c_str(), mipText(mipB).c_str(), mipText(mipLive).c_str(),
+           mipText(mipZero).c_str(), mipText(mipLow).c_str(), mipText(mipOff).c_str(),
+           MipBiasProbe::Text(mipFocus).c_str(), mipOk ? "OK" : "WRONG");
     printf("  without the jitter fix (next frame, offset %s): focus color %d px differ, with it %d (%s)\n",
            noJitter ? "unknown" : "STILL KNOWN", nOff, cOff, jitterOk ? "OK" : "WRONG");
     printf("  game's order (nothing bound before outer's task): MVR part %s, stash %s (%u targets), clears %u, map "
