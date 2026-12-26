@@ -426,13 +426,6 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaBiasMask = std::clamp(IniFloat(ini, L"dlaa", L"bias_mask", c.dlaaBiasMask), 0.0f, 1.0f);
     c.dlaaKeyMod = IniInt(ini, L"dlaa", L"modifier", c.dlaaKeyMod);
     c.dlaaKey = IniInt(ini, L"dlaa", L"key", c.dlaaKey);
-    c.dlaaCockpitTaa = std::clamp(IniInt(ini, L"dlaa", L"cockpit_taa", c.dlaaCockpitTaa), 0, 2);
-    c.dlaaDisplayPass = IniInt(ini, L"dlaa", L"display_pass", c.dlaaDisplayPass ? 1 : 0) != 0;
-    c.dlaaOuterDisplayPass = IniInt(ini, L"dlaa", L"outer_display_pass", c.dlaaOuterDisplayPass ? 1 : 0) != 0;
-    c.dlaaDisplayPassMinScale =
-        std::clamp(IniFloat(ini, L"dlaa", L"display_pass_min_scale", c.dlaaDisplayPassMinScale), 0.0f, 1.0f);
-    c.dlaaDisplayEdge = std::clamp(IniInt(ini, L"dlaa", L"display_pass_edge", c.dlaaDisplayEdge), 0, 2);
-    c.dlaaDisplayRedraw = IniInt(ini, L"dlaa", L"display_redraw", c.dlaaDisplayRedraw ? 1 : 0) != 0;
     const std::string upscaler = IniString(ini, L"dlaa", L"upscaler", L"dlss");
     c.dlaaUpscaler = upscaler == "fsr" ? 1 : 0;
     if (upscaler != "dlss" && upscaler != "fsr")
@@ -450,16 +443,13 @@ Config ReadConfig(const fs::path& ini) {
     if (c.dlaa)
         Log("Settings: [dlaa] mode=%s render_scale=%.3f outer_render_scale=%.3f focus_render_scale=%.3f preset=%s "
             "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d jitter=%d "
-            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X cockpit_taa=%d display_pass=%d "
-            "outer_display_pass=%d display_pass_min_scale=%.2f display_pass_edge=%d display_redraw=%d mip_bias=%d "
-            "mip_bias_offset=%.3f",
+            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X "
+            "mip_bias=%d mip_bias_offset=%.3f",
             c.dlaaSr ? "dlss" : "dlaa", c.dlaaRenderScale, c.dlaaOuterRenderScale, c.dlaaFocusRenderScale,
             preset.c_str(), outerPreset.empty() ? "f" : outerPreset.c_str(),
             focusPreset.empty() ? preset.c_str() : focusPreset.c_str(), c.dlaaJitterScaleX, c.dlaaJitterScaleY,
             c.dlaaMvJittered, c.dlaaJitter, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod,
-            c.dlaaKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
-            c.dlaaDisplayPassMinScale, c.dlaaDisplayEdge, c.dlaaDisplayRedraw ? 1 : 0, c.dlaaMipBias ? 1 : 0,
-            c.dlaaMipBiasOffset);
+            c.dlaaKey, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
     const std::string nr = IniString(ini, L"nr", L"mode", L"off");
     c.nrMode = nr == "focus" ? 1 : nr == "final" ? 2 : 0;
     if (nr != "off" && nr != "focus" && nr != "final") Log("Settings: unknown [nr] mode=\"%s\", using off", nr.c_str());
@@ -692,12 +682,6 @@ bool ReloadConfig(bool force) {
     c.dlaaKeyMod = n.dlaaKeyMod;
     c.dlaaKey = n.dlaaKey;
     c.dlaaExposureScale = n.dlaaExposureScale;
-    c.dlaaCockpitTaa = n.dlaaCockpitTaa;
-    c.dlaaDisplayPass = n.dlaaDisplayPass;
-    c.dlaaOuterDisplayPass = n.dlaaOuterDisplayPass;
-    c.dlaaDisplayPassMinScale = n.dlaaDisplayPassMinScale;
-    c.dlaaDisplayEdge = n.dlaaDisplayEdge;
-    c.dlaaDisplayRedraw = n.dlaaDisplayRedraw;
     c.windscreenDepth = n.windscreenDepth;
     c.nrMode = n.nrMode;
     c.nrKeyMod = n.nrKeyMod;

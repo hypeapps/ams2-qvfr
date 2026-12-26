@@ -9,8 +9,8 @@
 // - on the display's outline (edge > 0) DLSS's result, then a one-render-pixel blend into the current frame;
 // - inside, the current frame bilinear at the pixel's position plus the jitter (nothing of DLSS's 2.0 stays);
 // - with the stencil moved by the jitter too, the display's outline follows it;
-// - the displays drawn again (display_redraw.h; here 8.0 in a rectangle of output pixels) lie over the current frame or,
-//   without it, over DLSS's result, fading in over the first pixels inside their outline;
+// - the displays drawn again (display_redraw.h; here 8.0 in a rectangle of output pixels) lie over the current frame,
+//   fading in over the first pixels inside their outline;
 // - the debug layer stays quiet.
 #include <windows.h>
 #include <d3d11.h>
@@ -74,7 +74,7 @@ struct Case {
     float jitter[2];
     int edge;
     const char* name;
-    bool moveStencil = false, current = true, redrawn = false;
+    bool moveStencil = false, redrawn = false;
 };
 bool Redrawn(int x, int y) { return x >= kRedX0 && x <= kRedX1 && y >= kRedY0 && y <= kRedY1; }
 
@@ -100,7 +100,7 @@ float Expected(UINT x, UINT y, const Case& c) {
     const float fx = px - bx, fy = py - by;
     const float top = Cur(bx, by) * (1 - fx) + Cur(bx + 1, by) * fx;
     const float bot = Cur(bx, by + 1) * (1 - fx) + Cur(bx + 1, by + 1) * fx;
-    float cur = c.current ? top * (1 - fy) + bot * fy : kDlss;
+    float cur = top * (1 - fy) + bot * fy;
     if (c.redrawn) {
         int n = 0;
         for (int dy = -1; dy <= 1; ++dy)
@@ -242,8 +242,7 @@ int RunDlaaDisplays() {
                  {{0.3f, -0.2f}, 1, "edge 1, jitter (0.3, -0.2)"},
                  {{-0.45f, 0.4f}, 2, "edge 2, jitter (-0.45, 0.4)"},
                  {{-0.45f, 0.4f}, 1, "edge 1, the stencil moved too", true},
-                 {{0.3f, -0.2f}, 1, "drawn again over the current frame", true, true, true},
-                 {{0.3f, -0.2f}, 1, "drawn again over DLSS's result", true, false, true}};
+                 {{0.3f, -0.2f}, 1, "drawn again over the current frame", true, true}};
     for (const Case& k : cases) {
         if (!ok) break;
         struct {
@@ -251,9 +250,9 @@ int RunDlaaDisplays() {
             float jitter[2], toRender[2];
             uint32_t renderSize[2];
             float stencilShift[2];
-            uint32_t current, redrawn;
+            uint32_t redrawn, pad;
         } p{0x88, (uint32_t)k.edge, {k.jitter[0], k.jitter[1]}, {(float)kRW / kOW, (float)kRH / kOH}, {kRW, kRH},
-            {k.moveStencil ? k.jitter[0] : 0.0f, k.moveStencil ? k.jitter[1] : 0.0f}, k.current, k.redrawn};
+            {k.moveStencil ? k.jitter[0] : 0.0f, k.moveStencil ? k.jitter[1] : 0.0f}, k.redrawn, 0};
         static_assert(sizeof(p) == 48, "DisplayParams in shaders/dlaa.hlsl");
         ctx->UpdateSubresource(cb, 0, nullptr, &p, 0, 0);
         ctx->CSSetShader(cs, nullptr, 0);
@@ -298,7 +297,7 @@ int RunDlaaDisplays() {
         ctx->Unmap(stgTex, 0);
         // Sanity of the scene itself: much of the display away from the bar and the outline loses the old digit (0.5);
         // with an edge its outline keeps DLSS's result.
-        const bool sane = (!k.current || k.redrawn || cleared * 3 > inside) && (k.edge == 0 || kept > 0);
+        const bool sane = (k.redrawn || cleared * 3 > inside) && (k.edge == 0 || kept > 0);
         printf("  %s: %d of %u pixels off (worst relative error %.3f); display pixels %d, cleared to the current frame "
                "%d, DLSS kept %d (%s)\n",
                k.name, bad, kOW * kOH, worst, inside, cleared, kept, bad == 0 && sane ? "OK" : "WRONG");

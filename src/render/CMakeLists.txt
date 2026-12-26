@@ -17,13 +17,11 @@ add_custom_command(
   VERBATIM)
 set(QVFR_DLAA_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/dlaa.hlsl)
 add_custom_command(
-  OUTPUT ${QVFR_SHADER_OUT}/dlaa_mask_cs.h ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
+  OUTPUT ${QVFR_SHADER_OUT}/dlaa_mask_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
          ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSMask /Vn kDlaaMaskCS
           /Fh ${QVFR_SHADER_OUT}/dlaa_mask_cs.h ${QVFR_DLAA_HLSL}
-  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSCockpit /Vn kDlaaCockpitCS
-          /Fh ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_DLAA_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSDisplays /Vn kDlaaDisplaysCS
           /Fh ${QVFR_SHADER_OUT}/dlaa_displays_cs.h ${QVFR_DLAA_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFsrDepth /Vn kDlaaFsrDepthCS
@@ -168,7 +166,7 @@ add_custom_command(
 # Linking this target gives the include directory and builds the headers first (library and smoke test).
 add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/sun_fx_vs.h ${QVFR_SHADER_OUT}/sun_fx_ps.h ${QVFR_SHADER_OUT}/dlaa_mask_cs.h
-            ${QVFR_SHADER_OUT}/dlaa_cockpit_cs.h ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
+            ${QVFR_SHADER_OUT}/dlaa_displays_cs.h
             ${QVFR_SHADER_OUT}/dlaa_fsr_depth_cs.h ${QVFR_SHADER_OUT}/sr_vs.h ${QVFR_SHADER_OUT}/sr_color_ps.h
             ${QVFR_SHADER_OUT}/sr_depth_ps.h ${QVFR_SHADER_OUT}/sr_fix_cs.h ${QVFR_SHADER_OUT}/sr_smooth_ps.h
             ${QVFR_SHADER_OUT}/nr_pack_cs.h

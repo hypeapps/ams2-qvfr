@@ -21,7 +21,8 @@
 //   equal its own pass, focus's engine textures equal focus's own pass (view 1's screen UV in outer's units);
 // - the live pass with a draw into the 1/2 size target by a PS without screen inputs (mvr_forward_other): outer's 1/2
 //   size target as without MVR, focus's 1/2 size clones as focus's own pass; with the setting off the pass falls back.
-// - the displays' second draw (display_redraw.h) in the corner layout and in focus's own pass: the colour and coverage
+// - the displays' second draw (display_redraw.h) in the corner layout, in focus's own pass and for the second eye of a
+//   frame without quad views (nothing of the first eye's is left): the colour and coverage
 //   equal the same draws at the output size without a jitter, with the display's texture with mip levels, behind the
 //   occluder of the scene's depth nothing; a draw with a texture of a view's shape is left alone; the pass's own targets
 //   are bit for bit as without it (the game's state came back).
@@ -2013,9 +2014,11 @@ int RunMvrForward() {
         int covered = 0, behind = 0, coverOff = 0, colorOff = 0;
         float worst = 0;
     };
-    DispRun drun[2];
+    DispRun drun[3];
     std::string dispWhy;
-    int dispGame = -1, dispOwn = -1;
+    int dispGame = -1, dispOwn = -1, dispEye = -1;
+    bool dispEyes = false;  // without quad views: each eye takes its own displays once
+    int dispGroup = 2;      // the eye group of a pass without MVR
     qvfr::displayredraw::TestState dst{};
     if (cornerMade) {
         ComPtr<ID3DBlob> dispCode = Compile("Disp", "ps_5_0");
@@ -2077,8 +2080,8 @@ int RunMvrForward() {
             ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
             ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
             Restore();
-            if (frame) qvfr::displayredraw::TestSetup(ctx.Get(), corner ? 0 : 2, frame, kJitter);
-            if (frame) qvfr::displayredraw::NoteOutput(0, kFW, kFH, kDW, kDH);
+            if (frame) qvfr::displayredraw::TestSetup(ctx.Get(), corner ? 0 : dispGroup, frame, kJitter);
+            if (frame) qvfr::displayredraw::NoteOutput(!corner && dispGroup < 0 ? 0 : 3, kFW, kFH, kDW, kDH);
             if (corner) {
                 qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
                     const Set& o = s_oc;
@@ -2180,14 +2183,23 @@ int RunMvrForward() {
                                         open = reference(true, false);
             g_dispDraw = true;
             std::vector<uint64_t> off[2], on[2];
-            for (int k = 0; k < 2; ++k) {
+            for (int k = 0; k < 3; ++k) {
                 qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
                 run(k == 0, 0, off);
-                run(k == 0, 10 + k, on);
-                (k == 0 ? dispGame : dispOwn) = unlike(off, on);
-                DispRun& d = drun[k];
                 ID3D11ShaderResourceView* srv[2] = {};
-                d.result = qvfr::displayredraw::Result(0, kDW, kDH, srv);
+                if (k == 2) {
+                    // The first eye of the frame with other content in the display's texture.
+                    dispGroup = -1;
+                    const std::vector<uint32_t> blank((size_t)kTW * kTH, 0xFF000000u);
+                    ctx->UpdateSubresource(g_disp.tex.Get(), 0, nullptr, blank.data(), kTW * 4, 0);
+                    run(false, 10 + k, on);
+                    dispEyes = qvfr::displayredraw::Result(0, kDW, kDH, srv) && !qvfr::displayredraw::Result(0, kDW, kDH, srv);
+                    ctx->UpdateSubresource(g_disp.tex.Get(), 0, nullptr, texel.data(), kTW * 4, 0);
+                }
+                run(k == 0, 10 + k, on);
+                (k == 0 ? dispGame : k == 1 ? dispOwn : dispEye) = unlike(off, on);
+                DispRun& d = drun[k];
+                d.result = qvfr::displayredraw::Result(k == 2 ? 0 : 3, kDW, kDH, srv);
                 if (!d.result) continue;
                 std::vector<uint64_t> got, cov;
                 for (int i = 0; i < 2; ++i) {
@@ -2254,18 +2266,20 @@ int RunMvrForward() {
                  {1750, 1467, true}, {1024, 512, false}, {1024, 1024, false}, {512, 256, false}, {800, 480, false}};
     bool sizesOk = true;
     for (const auto& z : sizes) sizesOk = sizesOk && qvfr::displayredraw::IsViewTexture(z.w, z.h, views, 4) == z.view;
-    bool dispOk = dispWhy.empty() && sizesOk && dispGame == 0 && dispOwn == 0 && !dst.dead && dst.draws == 4 && dst.own == 2 && dst.untested == 0;
+    bool dispOk = dispWhy.empty() && sizesOk && dispGame == 0 && dispOwn == 0 && dispEye == 0 &&
+                  dispEyes && !dst.dead && dst.draws == 8 && dst.own == 6;
     for (const DispRun& d : drun)
         dispOk = dispOk && d.result && d.covered > (int)(kDW * kDH) / 10 && d.behind > 300 && d.coverOff * 100 <= d.covered &&
                  d.colorOff * 100 <= d.covered;
-    printf("  displays drawn again at the output size %ux%u: draws %llu (in focus's own pass %llu, without a depth test %llu), not drawn %llu%s%s, sizes %s; the "
-           "pass's targets with and without it: corner %d, own pass %d px differ (%s)\n",
-           kDW, kDH, dst.draws, dst.own, dst.untested, dst.skips, dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
-           sizesOk ? "ok" : "WRONG", dispGame, dispOwn,
+    printf("  displays drawn again at the output size %ux%u: draws %llu (without MVR %llu), not drawn %llu%s%s, sizes %s; the "
+           "pass's targets with and without it: corner %d, own pass %d, second eye %d px differ (%s)\n",
+           kDW, kDH, dst.draws, dst.own, dst.skips, dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
+           sizesOk ? "ok" : "WRONG", dispGame, dispOwn, dispEye,
            dispOk ? "OK" : "WRONG");
-    for (int k = 0; k < 2; ++k)
+    for (int k = 0; k < 3; ++k)
         printf("    %s: %s, %d px covered, %d behind the occluder, coverage %d px off, colour %d px off by > 0.03 (max %.4f)\n",
-               k ? "focus's own pass" : "outer's pass, view 1", drun[k].result ? "drawn" : "NO RESULT", drun[k].covered, drun[k].behind,
+               k == 0 ? "outer's pass, view 1" : k == 1 ? "focus's own pass" : "without quad views, the second eye",
+               drun[k].result ? "drawn" : "NO RESULT", drun[k].covered, drun[k].behind,
                drun[k].coverOff, drun[k].colorOff, drun[k].worst);
     // The corner pass with a draw into the 1/2 size targets by a PS without screen inputs (mvr_forward_other in the
     // corner layout, the game's particles with DLSS SR): their copies at half of the slices with outer's in the corner;

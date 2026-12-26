@@ -66,7 +66,6 @@ bool g_installed = false;
 std::atomic<DrawReplaceFn> g_drawReplace{nullptr};  // DLAA in quad mode (SetDrawReplace)
 std::atomic<DrawWatchFn> g_drawWatch{nullptr};      // frame generation inputs (SetDrawWatch)
 std::atomic<InsideFn> g_drawInside{nullptr};
-std::atomic<AfterFn> g_drawAfter{nullptr};
 
 // Effect shader objects: open addressing, written under g_tableM, read without a lock (kind before pointer). Entries
 // stay; a shader object made at a recorded address from other bytecode sets the entry's kind to none.
@@ -869,7 +868,6 @@ void DrawIndexedTail(void* p) {
     }
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
-    if (const AfterFn after = g_drawAfter.load(std::memory_order_relaxed)) after(c);
 }
 
 struct PlainArgs {
@@ -1026,9 +1024,8 @@ bool SetCreatePsFilter(CreatePsFilterFn create) {
     return true;
 }
 
-bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside, AfterFn after) {
+bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside) {
     if (!g_installed) return false;
-    g_drawAfter = after;
     g_drawInside = inside;
     g_drawReplace = replace;
     return true;

@@ -48,7 +48,7 @@ struct Test {
 Test g_test;
 uint64_t FrameNow() { return g_test.c ? g_test.frame : dlaa::Frame(); }
 ID3D11DeviceContext* Imm() { return g_test.c ? g_test.c : gpu::Context(); }
-int GroupNow() { return g_test.c ? g_test.group : samplers::AfterTaa() ? -1 : samplers::Group(); }
+int GroupNow() { return g_test.c ? g_test.group : samplers::Group(); }
 bool JitterNow(float out[2]) {
     if (!g_test.c) return dlaa::FrameJitter(out);
     memcpy(out, g_test.jitter, sizeof(g_test.jitter));
@@ -67,14 +67,14 @@ void Guard(const char* where, F&& f) {
     }
 }
 
-// The sizes of each view (0, 1 focus L, R, 2, 3 outer L, R), from its latest DLSS evaluation.
+// The sizes of each view (NoteOutput), from its latest DLSS evaluation.
 struct Output {
     UINT iw = 0, ih = 0, w = 0, h = 0;
     uint64_t frame = 0;
 };
-Output g_out[4];
+Output g_out[5];
 
-// The module's targets of a focus view: `slices` of w x h, the display in the last one (view 1 of the MVR pass; slice 0
+// The module's targets of a view: `slices` of w x h, the display in the last one (view 1 of the MVR pass; slice 0
 // takes view 0). Without MVR one slice.
 struct Target {
     UINT w = 0, h = 0, slices = 0;
@@ -87,12 +87,15 @@ struct Target {
     ID3D11Texture2D *depth = nullptr, *depthIn = nullptr;
     ID3D11DepthStencilView* depthDsv = nullptr;
     ID3D11UnorderedAccessView* depthUav = nullptr;
-    bool depthOk = false;  // it holds this frame's scene
     uint64_t frame = ~0ull;  // the frame of its content
-    bool own = false;    // drawn in the focus group itself
+    bool own = false;     // drawn in the view's own group
+    bool taken = false;   // Result gave it to the displays pass
     int draws = 0;
 };
-Target g_target[2];
+constexpr int kStereo = 2;
+Target g_target[3];  // focus L, focus R, the eyes without quad views
+const char* const kTargetName[3] = {"focus L", "focus R", "the eyes"};
+uint64_t g_eye = 0;  // evaluations without quad views: one more eye done
 
 // The display's texture with all mip levels.
 struct Mips {
@@ -100,7 +103,7 @@ struct Mips {
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
-    uint64_t frame = 0;
+    uint64_t frame = 0, eye = 0;
     int group = -1;
     UINT w = 0, h = 0;
 };
@@ -132,7 +135,7 @@ struct Seen {
 };
 Seen g_seen[256];
 
-uint64_t g_draws[2] = {}, g_frames[2] = {}, g_own = 0, g_untested = 0, g_used[2] = {};
+uint64_t g_draws[3] = {}, g_own = 0, g_used[3] = {};
 struct Skip {
     std::string why;
     uint64_t n = 0;
@@ -220,7 +223,7 @@ bool LooksLikeDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v) {
         d.Height > kMaxSide)
         return false;
     // The sizes of the views and of the bound viewport (the view that draws now).
-    UINT views[9][2] = {};
+    UINT views[11][2] = {};
     int n = 0;
     for (const Output& o : g_out) {
         views[n][0] = o.iw;
@@ -337,7 +340,7 @@ bool EnsureTarget(Target& t, int eye, UINT w, UINT h, UINT slices, DXGI_FORMAT f
     t.fmt = fmt;
     if (g_targetLogs < 8) {
         ++g_targetLogs;
-        Log("Displays: targets for focus %s: %ux%u, %u slice(s), format %d", eye ? "R" : "L", w, h, slices, (int)fmt);
+        Log("Displays: targets for %s: %ux%u, %u slice(s), format %d", kTargetName[eye], w, h, slices, (int)fmt);
     }
     return true;
 }
@@ -387,8 +390,9 @@ ID3D11ShaderResourceView* MipsFor(ID3D11DeviceContext* c, ID3D11ShaderResourceVi
         m = &g_mips.back();
     }
     Rel(src);
-    if (m->frame != FrameNow() || m->group != group) {
+    if (m->frame != FrameNow() || m->eye != g_eye || m->group != group) {
         m->frame = FrameNow();
+        m->eye = g_eye;
         m->group = group;
         c->CopySubresourceRegion(m->tex, 0, 0, 0, 0, m->src, 0, nullptr);
         c->GenerateMips(m->srv);
@@ -464,21 +468,19 @@ bool DepthFormats(DXGI_FORMAT f, DXGI_FORMAT& tex, DXGI_FORMAT& view) {
 }
 
 // The scene's target `src` (subresource `sub`) before the first display into the target's last slice, enlarged; its depth
-// `depth` (`depthSub`, null: none) the same way.
+// `depth` (`depthSub`) the same way.
 bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXGI_FORMAT fmt, ID3D11Texture2D* depth,
           UINT depthSub, UINT fw, UINT fh, const float shift[2]) {
-    if (!EnsureScene(g_scene, fw, fh, fmt, fmt)) return false;
+    D3D11_TEXTURE2D_DESC zd{};
+    depth->GetDesc(&zd);
+    DXGI_FORMAT tex{}, view{};
+    if (!DepthFormats(zd.Format, tex, view) || !EnsureScene(g_sceneDepth, zd.Width, zd.Height, tex, view) ||
+        !EnsureScene(g_scene, fw, fh, fmt, fmt))
+        return false;
     const D3D11_BOX box{0, 0, 0, fw, fh, 1};
     c->CopySubresourceRegion(g_scene.tex, 0, 0, 0, 0, src, sub, &box);
-    t.depthOk = false;
-    if (depth) {
-        D3D11_TEXTURE2D_DESC d{};
-        depth->GetDesc(&d);
-        DXGI_FORMAT tex{}, view{};
-        t.depthOk = DepthFormats(d.Format, tex, view) && EnsureScene(g_sceneDepth, d.Width, d.Height, tex, view);
-        if (t.depthOk)  // a depth target is copied as a whole subresource only
-            c->CopySubresourceRegion(g_sceneDepth.tex, 0, 0, 0, 0, depth, depthSub, nullptr);
-    }
+    // A depth target is copied as a whole subresource only.
+    c->CopySubresourceRegion(g_sceneDepth.tex, 0, 0, 0, 0, depth, depthSub, nullptr);
     struct {
         float toRender[2], shift[2];
         uint32_t renderSize[2], outSize[2], slice, pad[3];
@@ -498,12 +500,10 @@ bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXG
     c->CSSetShaderResources(0, 1, &g_scene.srv);
     c->CSSetUnorderedAccessViews(0, 1, &t.colorUav, nullptr);
     c->Dispatch((t.w + 7) / 8, (t.h + 7) / 8, 1);
-    if (t.depthOk) {
-        c->CSSetShader(g_depthCs, nullptr, 0);
-        c->CSSetShaderResources(0, 1, &g_sceneDepth.srv);
-        c->CSSetUnorderedAccessViews(0, 1, &t.depthUav, nullptr);
-        c->Dispatch((t.w + 7) / 8, (t.h + 7) / 8, 1);
-    }
+    c->CSSetShader(g_depthCs, nullptr, 0);
+    c->CSSetShaderResources(0, 1, &g_sceneDepth.srv);
+    c->CSSetUnorderedAccessViews(0, 1, &t.depthUav, nullptr);
+    c->Dispatch((t.w + 7) / 8, (t.h + 7) / 8, 1);
     c->CSSetUnorderedAccessViews(0, 1, &oldUav, nullptr);
     c->CSSetShaderResources(0, 1, &oldSrv);
     c->CSSetConstantBuffers(0, 1, &oldCb);
@@ -512,18 +512,16 @@ bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXG
     Rel(oldCb);
     Rel(oldSrv);
     Rel(oldUav);
-    if (t.depthOk) {
-        c->ClearDepthStencilView(t.depthDsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
-        c->CopySubresourceRegion(t.depth, t.slices - 1, 0, 0, 0, t.depthIn, 0, nullptr);
-    }
+    c->ClearDepthStencilView(t.depthDsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    c->CopySubresourceRegion(t.depth, t.slices - 1, 0, 0, 0, t.depthIn, 0, nullptr);
     return true;
 }
 
 void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display, DrawFn draw, void* arg) {
-    const bool own = group >= 2;
+    const bool stereo = group < 0, own = stereo || group >= 2;
     mvrpass::SecondView s;
     if (own) {
-        s.eye = group - 2;
+        s.eye = stereo ? kStereo : group - 2;
         s.slice = 0;
         float o[2] = {};
         s.jitterKnown = JitterNow(o);
@@ -535,18 +533,25 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             return;
         }
     }
-    const int eye = s.eye & 1;
-    const Output& out = g_out[eye];
+    const int eye = s.eye;
+    const Output& out = g_out[stereo ? 0 : 3 + eye];
     const uint64_t frame = FrameNow();
     if (own) {
         s.fw = out.iw;
         s.fh = out.ih;
     } else if (s.fw != out.iw || s.fh != out.ih) {
-        return Skipped("the focus view's render size differs from its latest DLSS input");
+        return Skipped("the view's render size differs from its latest DLSS input");
     }
     Target& t = g_target[eye];
-    const bool first = t.frame != frame || t.own != own;
+    const bool first = t.frame != frame || t.own != own || t.taken;
     if (!first && t.draws >= kMaxDrawsPerEye) return Skipped("more display draws than the limit in one frame");
+    {
+        // The targets are made on the game's device: another one, and everything is made again.
+        ID3D11Device* dev = nullptr;
+        c->GetDevice(&dev);
+        if (g_dev && dev != g_dev) ReleaseAll();
+        Rel(dev);
+    }
 
     ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* dsv = nullptr;
@@ -582,6 +587,8 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {}, big[2] = {};
         c->RSGetViewports(&nvp, vp);
         if (!nvp || nvp > 2) return Skipped("no viewport, or more than two");
+        if (own && (std::fabs(vp[0].Width - s.fw) > 1 || std::fabs(vp[0].Height - s.fh) > 1))
+            return Skipped("the view's render size differs from its latest DLSS input");
         const float kx = (float)out.w / s.fw, ky = (float)out.h / s.fh;
         const float shift[2] = {s.jitterKnown ? 0.5f * s.jitter[0] : 0.0f, s.jitterKnown ? -0.5f * s.jitter[1] : 0.0f};
         for (UINT i = 0; i < nvp; ++i)
@@ -596,10 +603,10 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         if (dss) dss->GetDesc(&dd);
         // The scene's depth for the test: the focus view's slice of the bound depth target.
         UINT depthSub = 0;
-        const bool tested = dsv && dss && dd.DepthEnable &&
-                            (dd.DepthFunc == D3D11_COMPARISON_LESS || dd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL ||
-                             dd.DepthFunc == D3D11_COMPARISON_EQUAL);
-        if (tested && (depth = TextureOf(dsv))) {
+        if (dsv && dss && dd.DepthEnable &&
+            (dd.DepthFunc == D3D11_COMPARISON_LESS || dd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL ||
+             dd.DepthFunc == D3D11_COMPARISON_EQUAL) &&
+            (depth = TextureOf(dsv))) {
             D3D11_TEXTURE2D_DESC zd{};
             depth->GetDesc(&zd);
             D3D11_DEPTH_STENCIL_VIEW_DESC zv{};
@@ -609,13 +616,13 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             if (zd.SampleDesc.Count != 1 || slice >= zd.ArraySize || zd.Width < s.fw || zd.Height < s.fh) Rel(depth);
             depthSub = D3D11CalcSubresource(0, slice, zd.MipLevels);
         }
+        if (!depth) return Skipped("it is drawn without a depth test");
         D3D11_RASTERIZER_DESC rsd{};
         if (rs) rs->GetDesc(&rsd);
         UINT nsc = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         D3D11_RECT sc[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
         c->RSGetScissorRects(&nsc, sc);
         ID3D11ShaderResourceView* mips = nullptr;
-        bool zTest = false;
         {
             mvrpass::OwnCalls mine;
             clones::RawScope raw;
@@ -628,17 +635,16 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
                     c->ClearRenderTargetView(t.coverRtv, zero);
                     t.frame = frame;
                     t.own = own;
+                    t.taken = false;
                     t.draws = 0;
-                    ++g_frames[eye];
                 } else {
                     mips = nullptr;
                 }
             }
             if (!own) mvrpass::SetTwoViews(c, true);
             if (mips) {
-                zTest = tested && t.depthOk;
-                c->OMSetRenderTargets(1, &t.colorRtv, zTest ? t.depthDsv : nullptr);
-                if (zTest) c->OMSetDepthStencilState(g_dss[dd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL], 0);
+                c->OMSetRenderTargets(1, &t.colorRtv, t.depthDsv);
+                c->OMSetDepthStencilState(g_dss[dd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL], 0);
                 c->RSSetViewports(nvp, big);
                 if (rs && rsd.ScissorEnable) {
                     const D3D11_RECT all[2] = {{0, 0, (LONG)t.w, (LONG)t.h}, {0, 0, (LONG)t.w, (LONG)t.h}};
@@ -648,12 +654,12 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
                 if (ID3D11SamplerState* plain = SamplerFor(sampler)) c->PSSetSamplers(0, 1, &plain);
             }
         }
-        if (!mips) return Skipped("the display's texture with mip levels could not be made");
+        if (!mips) return Skipped("the display's texture with mip levels or the scene under it could not be made");
         draw(arg);
         {
             mvrpass::OwnCalls mine;
             clones::RawScope raw;
-            c->OMSetRenderTargets(1, &t.coverRtv, zTest ? t.depthDsv : nullptr);
+            c->OMSetRenderTargets(1, &t.coverRtv, t.depthDsv);
             c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
             c->PSSetShader(g_coverPs, nullptr, 0);
         }
@@ -666,14 +672,13 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             c->PSSetShaderResources(0, 1, &display);
             c->PSSetSamplers(0, 1, &sampler);
             c->OMSetRenderTargets(1, rtv, dsv);
-            if (zTest) c->OMSetDepthStencilState(dss, stencilRef);
+            c->OMSetDepthStencilState(dss, stencilRef);
             c->RSSetViewports(nvp, vp);
             if (rs && rsd.ScissorEnable) c->RSSetScissorRects(nsc, sc);
         }
         ++t.draws;
         ++g_draws[eye];
         g_own += own;
-        g_untested += !zTest;
     }();
     for (auto*& v : rtv) Rel(v);
     Rel(dsv);
@@ -688,20 +693,28 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
 
 }  // namespace
 
-bool Wanted() { return (Cfg().dlaaDisplayRedraw || g_test.c) && !g_dead; }
+bool Wanted() { return !g_dead; }
 
 void OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
     if (g_dead || c != Imm()) return;
     const int group = GroupNow();
-    if (group < 0 || group > 3) return;
-    const Output& out = g_out[group & 1];
+    if (group > 3 || (group >= 0 && !g_test.c && samplers::AfterTaa())) return;
+    const Output& out = g_out[group < 0 ? 0 : 3 + (group & 1)];
     if (!out.w || out.frame + 3 < FrameNow()) return;  // DLSS does not run
-    ID3D11ShaderResourceView* v = clones::PsView(c, 0);
+    ID3D11ShaderResourceView* v = nullptr;
+    if (group >= 0) {
+        v = clones::PsView(c, 0);
+    } else {  // without the eye groups nothing keeps PsView's record up to date
+        c->PSGetShaderResources(0, 1, &v);
+        if (v) v->Release();  // the context keeps it bound
+    }
     if (!v || !IsDisplay(c, v)) return;
     Guard("a display's second draw", [&] { Redraw(c, group, v, draw, arg); });
 }
 
-void NoteOutput(int view, UINT iw, UINT ih, UINT w, UINT h) { g_out[view & 3] = {iw, ih, w, h, FrameNow()}; }
+void NoteOutput(int view, UINT iw, UINT ih, UINT w, UINT h) {
+    if (view >= 0 && view < 5) g_out[view] = {iw, ih, w, h, FrameNow()};
+}
 
 bool IsViewTexture(UINT w, UINT h, const UINT (*views)[2], int n) {
     auto pow2 = [](UINT v) { return v && !(v & (v - 1)); };
@@ -716,34 +729,38 @@ bool IsViewTexture(UINT w, UINT h, const UINT (*views)[2], int n) {
     return false;
 }
 
-bool Result(int eye, UINT w, UINT h, ID3D11ShaderResourceView* srv[2]) {
-    const Target& t = g_target[eye & 1];
-    if (!Wanted() || !t.draws || t.frame != FrameNow() || t.w != w || t.h != h) return false;
+bool Result(int view, UINT w, UINT h, ID3D11ShaderResourceView* srv[2]) {
+    const int eye = view ? view - 3 : kStereo;
+    Target& t = g_target[eye];
+    if (!view) ++g_eye;
+    if (g_dead || !t.draws || t.taken || t.frame != FrameNow()) return false;
+    t.taken = true;
+    if (t.w != w || t.h != h) return false;
     srv[0] = t.colorSrv;
     srv[1] = t.coverSrv;
-    ++g_used[eye & 1];
+    ++g_used[eye];
     return true;
 }
 
-void OnFrameStart() {
+void OnFrameStart(bool dlss) {
     const uint64_t frame = FrameNow();
     for (Target& t : g_target)
-        if (t.color && (!Wanted() || t.frame + kKeepFrames < frame)) ReleaseTarget(t);
+        if (t.color && (!dlss || g_dead || t.frame + kKeepFrames < frame)) ReleaseTarget(t);
 }
 
 void LogStats() {
-    if (!g_draws[0] && !g_draws[1] && g_skips.empty()) return;
+    if (!g_draws[0] && !g_draws[1] && !g_draws[2] && g_skips.empty()) return;
     std::string skips;
     for (const Skip& s : g_skips) {
         char b[192];
         snprintf(b, sizeof(b), "%s%s %llu", skips.empty() ? "" : "; ", s.why.c_str(), (unsigned long long)s.n);
         skips += b;
     }
-    Log("Displays drawn again after DLSS (session): draws L %llu / R %llu (in the focus groups %llu), frames L %llu / R "
-        "%llu, put over DLSS's result L %llu / R %llu; without a depth test %llu; not drawn again: %s%s",
-        (unsigned long long)g_draws[0], (unsigned long long)g_draws[1], (unsigned long long)g_own,
-        (unsigned long long)g_frames[0], (unsigned long long)g_frames[1], (unsigned long long)g_used[0],
-        (unsigned long long)g_used[1], (unsigned long long)g_untested, skips.empty() ? "none" : skips.c_str(), g_dead ? "; OFF after a fault" : "");
+    Log("Displays drawn again after DLSS (session): draws focus L %llu / R %llu (in the focus groups %llu), without quad "
+        "views %llu; put over DLSS's result focus L %llu / R %llu, without quad views %llu; not drawn again: %s%s",
+        (unsigned long long)g_draws[0], (unsigned long long)g_draws[1], (unsigned long long)(g_own - g_draws[2]),
+        (unsigned long long)g_draws[2], (unsigned long long)g_used[0], (unsigned long long)g_used[1],
+        (unsigned long long)g_used[2], skips.empty() ? "none" : skips.c_str(), g_dead ? "; OFF after a fault" : "");
 }
 
 void Shutdown() { ReleaseAll(); }
@@ -754,9 +771,8 @@ void TestSetup(ID3D11DeviceContext* c, int group, unsigned long long frame, cons
 }
 TestState TestGet() {
     TestState t;
-    t.draws = g_draws[0] + g_draws[1];
+    t.draws = g_draws[0] + g_draws[1] + g_draws[2];
     t.own = g_own;
-    t.untested = g_untested;
     for (const Skip& s : g_skips) t.skips += s.n;
     t.dead = g_dead;
     return t;

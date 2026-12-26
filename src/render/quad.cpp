@@ -20,7 +20,6 @@
 #include "clones.h"
 #include "common.h"
 #include "context_hooks.h"
-#include "display_redraw.h"
 #include "dlaa.h"
 #include "far_plane.h"
 #include "fixation_depth.h"
@@ -3655,7 +3654,6 @@ void OnFrameStart(const FrameInputs& in) {
         mvrpass::OnFrameStart(g_mvrOn);  // reports the comparison of the previous shot frame
         HandleShotLocked();
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
-        displayredraw::OnFrameStart();
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         srcb::OnFrameStart();
         TurnSrOnLocked();
@@ -3768,7 +3766,6 @@ namespace {
 
 void ReleaseDeviceObjectsLocked() {
     ReleaseCopies();
-    displayredraw::Shutdown();
     fixdepth::Release();
     if (g_composer.release) g_composer.release();
     shots::Cancel();
@@ -4089,7 +4086,6 @@ void LogStats(bool totals) {
         mvrpass::LogStats(totals);
         taaviews::LogStats(totals);
         windscreen::LogStats();
-        displayredraw::LogStats();
         imgcheck::LogStats(totals);
         if (g_fixSink.load(std::memory_order_relaxed)) {
             const FixStats n{g_fixReads.exchange(0), g_fixNoDepth.exchange(0), g_fixFailed.exchange(0)};
@@ -4427,7 +4423,6 @@ void Shutdown() {
         sunfx::Shutdown();
         taaviews::Shutdown();
         windscreen::Shutdown();
-        displayredraw::Shutdown();
         mvrpass::Shutdown();
         shots::Cancel();
         g_shotFrame = false;
