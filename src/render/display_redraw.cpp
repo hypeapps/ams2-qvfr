@@ -15,8 +15,7 @@
 
 #include "clones.h"
 #include "common.h"
-#include "display_redraw_cover_ps.h"  // kDisplayCoverPS (fxc from shaders/display_redraw.hlsl)
-#include "display_redraw_depth_ps.h"  // kDisplayDepthPS
+#include "display_redraw_depth_ps.h"  // kDisplayDepthPS (fxc from shaders/display_redraw.hlsl)
 #include "display_redraw_fill_cs.h"   // kDisplayFillCS
 #include "display_redraw_full_vs.h"   // kDisplayFullVS
 #include "dlaa.h"
@@ -80,12 +79,12 @@ Output g_out[5];
 struct Target {
     UINT w = 0, h = 0, slices = 0;
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
-    ID3D11Texture2D *color = nullptr, *cover = nullptr;
-    ID3D11RenderTargetView *colorRtv = nullptr, *coverRtv = nullptr;
+    ID3D11Texture2D* color = nullptr;
+    ID3D11RenderTargetView* colorRtv = nullptr;
     ID3D11UnorderedAccessView* colorUav = nullptr;
     ID3D11ShaderResourceView *colorSrv = nullptr, *coverSrv = nullptr;
     // The depth of the test: all slices, slice 0 of two (all in front: nothing of view 0 is drawn), the last one (the
-    // scene's).
+    // scene's). Its stencil is 1 where a display was drawn (coverSrv).
     ID3D11Texture2D* depth = nullptr;
     ID3D11DepthStencilView *depthDsv = nullptr, *firstDsv = nullptr, *lastDsv = nullptr;
     uint64_t frame = ~0ull;  // the frame of its content
@@ -121,11 +120,11 @@ struct Scene {
 Scene g_scene, g_sceneDepth;
 
 ID3D11Device* g_dev = nullptr;
-ID3D11PixelShader* g_coverPs = nullptr;
 ID3D11ComputeShader* g_fillCs = nullptr;
 ID3D11VertexShader* g_fullVs = nullptr;
 ID3D11PixelShader* g_depthPs = nullptr;
-// Depth test on (LESS_EQUAL), without and with writes; no test, writes on (the scene's depth going in).
+// Depth test on (LESS_EQUAL) and the stencil set where it passes, without and with depth writes; no test, writes on (the
+// scene's depth going in).
 ID3D11DepthStencilState* g_dss[3] = {};
 ID3D11Buffer *g_fillCb = nullptr, *g_depthBuf = nullptr;
 ID3D11ShaderResourceView* g_depthParams = nullptr;
@@ -139,6 +138,7 @@ constexpr uint32_t kSeen = 4096;
 uint64_t g_seen[kSeen];
 
 uint64_t g_draws[3] = {}, g_own = 0, g_used[3] = {};
+int g_most = 0;  // displays of one view in a frame
 struct Skip {
     std::string why;
     uint64_t n = 0;
@@ -167,9 +167,7 @@ void ReleaseTarget(Target& t) {
     Rel(t.coverSrv);
     Rel(t.colorUav);
     Rel(t.colorRtv);
-    Rel(t.coverRtv);
     Rel(t.color);
-    Rel(t.cover);
     t = Target{};
 }
 void ReleaseMips(Mips& m) {
@@ -188,7 +186,6 @@ void ReleaseAll() {
     g_mips.clear();
     ReleaseScene(g_scene);
     ReleaseScene(g_sceneDepth);
-    Rel(g_coverPs);
     Rel(g_fillCs);
     Rel(g_fullVs);
     Rel(g_depthPs);
@@ -259,15 +256,14 @@ bool IsDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v, uint64_t fra
 }
 
 bool EnsureShaders() {
-    if (g_coverPs && g_fillCs && g_fullVs && g_depthPs && g_fillCb && g_depthParams && g_dss[0] && g_dss[1] && g_dss[2])
+    if (g_fillCs && g_fullVs && g_depthPs && g_fillCb && g_depthParams && g_dss[0] && g_dss[1] && g_dss[2])
         return true;
     if (g_shadersFailed) return false;
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = 48;
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    if (FAILED(g_dev->CreatePixelShader(kDisplayCoverPS, sizeof(kDisplayCoverPS), nullptr, &g_coverPs)) ||
-        FAILED(g_dev->CreateComputeShader(kDisplayFillCS, sizeof(kDisplayFillCS), nullptr, &g_fillCs)) ||
+    if (FAILED(g_dev->CreateComputeShader(kDisplayFillCS, sizeof(kDisplayFillCS), nullptr, &g_fillCs)) ||
         FAILED(g_dev->CreateVertexShader(kDisplayFullVS, sizeof(kDisplayFullVS), nullptr, &g_fullVs)) ||
         FAILED(g_dev->CreatePixelShader(kDisplayDepthPS, sizeof(kDisplayDepthPS), nullptr, &g_depthPs)) ||
         FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fillCb))) {
@@ -289,7 +285,11 @@ bool EnsureShaders() {
     }
     D3D11_DEPTH_STENCIL_DESC dd{};
     dd.DepthEnable = TRUE;
+    dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
+    dd.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS};
+    dd.BackFace = dd.FrontFace;
     for (int i = 0; i < 3; ++i) {
+        dd.StencilEnable = i < 2;
         dd.DepthFunc = i == 2 ? D3D11_COMPARISON_ALWAYS : D3D11_COMPARISON_LESS_EQUAL;
         dd.DepthWriteMask = i ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
         if (FAILED(g_dev->CreateDepthStencilState(&dd, &g_dss[i]))) {
@@ -314,16 +314,11 @@ bool EnsureTarget(Target& t, int eye, UINT w, UINT h, UINT slices, DXGI_FORMAT f
     d.Usage = D3D11_USAGE_DEFAULT;
     d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     HRESULT hr = g_dev->CreateTexture2D(&d, nullptr, &t.color);
-    d.Format = DXGI_FORMAT_R8_UNORM;
-    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (SUCCEEDED(hr)) hr = g_dev->CreateTexture2D(&d, nullptr, &t.cover);
     D3D11_RENDER_TARGET_VIEW_DESC rd{};
     rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
     rd.Texture2DArray = {0, 0, slices};
     rd.Format = fmt;
     if (SUCCEEDED(hr)) hr = g_dev->CreateRenderTargetView(t.color, &rd, &t.colorRtv);
-    rd.Format = DXGI_FORMAT_R8_UNORM;
-    if (SUCCEEDED(hr)) hr = g_dev->CreateRenderTargetView(t.cover, &rd, &t.coverRtv);
     D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
     ud.Format = fmt;
     ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -334,13 +329,13 @@ bool EnsureTarget(Target& t, int eye, UINT w, UINT h, UINT slices, DXGI_FORMAT f
     sd.Texture2DArray = {0, 1, slices - 1, 1};
     sd.Format = fmt;
     if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.color, &sd, &t.colorSrv);
-    sd.Format = DXGI_FORMAT_R8_UNORM;
-    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.cover, &sd, &t.coverSrv);
-    d.Format = DXGI_FORMAT_D32_FLOAT;
-    d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    d.Format = DXGI_FORMAT_R24G8_TYPELESS;
+    d.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
     if (SUCCEEDED(hr)) hr = g_dev->CreateTexture2D(&d, nullptr, &t.depth);
+    sd.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+    if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.depth, &sd, &t.coverSrv);
     D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
-    dd.Format = DXGI_FORMAT_D32_FLOAT;
+    dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
     dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
     dd.Texture2DArray = {0, 0, slices};
     if (SUCCEEDED(hr)) hr = g_dev->CreateDepthStencilView(t.depth, &dd, &t.depthDsv);
@@ -549,7 +544,8 @@ bool FillDepth(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* depth, UINT s
     }
     const float params[8] = {(float)fw / t.w, (float)fh / t.h, shift[0], shift[1], (float)(fw - 1), (float)(fh - 1), 0, 0};
     c->UpdateSubresource(g_depthBuf, 0, nullptr, params, 0, 0);
-    if (t.firstDsv) c->ClearDepthStencilView(t.firstDsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    if (t.firstDsv) c->ClearDepthStencilView(t.firstDsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);
+    c->ClearDepthStencilView(t.lastDsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 
     ID3D11VertexShader* vs = nullptr;
     ID3D11PixelShader* ps = nullptr;
@@ -644,14 +640,11 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
     ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* dsv = nullptr;
     ID3D11BlendState* bs = nullptr;
-    float factor[4] = {};
-    UINT mask = 0;
     ID3D11RasterizerState* rs = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Texture2D *target = nullptr, *depth = nullptr;
     ID3D11DepthStencilState* dss = nullptr;
     UINT stencilRef = 0;
-    ID3D11PixelShader* ps = nullptr;
     [&] {
         c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtv, &dsv);
         for (int i = 1; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i)
@@ -682,10 +675,9 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         for (UINT i = 0; i < nvp; ++i)
             big[i] = {(vp[i].TopLeftX - shift[0]) * kx, (vp[i].TopLeftY - shift[1]) * ky, vp[i].Width * kx,
                       vp[i].Height * ky, vp[i].MinDepth, vp[i].MaxDepth};
-        c->OMGetBlendState(&bs, factor, &mask);
+        c->OMGetBlendState(&bs, nullptr, nullptr);
         c->RSGetState(&rs);
         c->PSGetSamplers(0, 1, &sampler);
-        c->PSGetShader(&ps, nullptr, nullptr);
         c->OMGetDepthStencilState(&dss, &stencilRef);
         D3D11_DEPTH_STENCIL_DESC dd{};
         if (dss) dss->GetDesc(&dd);
@@ -721,8 +713,6 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             mips = MipsFor(c, display, group);
             bool ready = mips != nullptr;
             if (ready && first && (ready = FillDepth(c, t, depth, depthSlice, s.fw, s.fh, shift))) {
-                const float zero[4] = {};
-                c->ClearRenderTargetView(t.coverRtv, zero);
                 t.frame = frame;
                 t.own = own;
                 t.taken = t.filled = false;
@@ -741,7 +731,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             if (!own) mvrpass::SetTwoViews(c, true);
             if (mips) {
                 c->OMSetRenderTargets(1, &t.colorRtv, t.depthDsv);
-                c->OMSetDepthStencilState(g_dss[dd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL], 0);
+                c->OMSetDepthStencilState(g_dss[dd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL], 1);
                 c->RSSetViewports(nvp, big);
                 if (rs && rsd.ScissorEnable) {
                     const D3D11_RECT all[2] = {{0, 0, (LONG)t.w, (LONG)t.h}, {0, 0, (LONG)t.w, (LONG)t.h}};
@@ -756,16 +746,6 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         {
             mvrpass::OwnCalls mine;
             clones::RawScope raw;
-            c->OMSetRenderTargets(1, &t.coverRtv, t.depthDsv);
-            c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-            c->PSSetShader(g_coverPs, nullptr, 0);
-        }
-        draw(arg);
-        {
-            mvrpass::OwnCalls mine;
-            clones::RawScope raw;
-            c->PSSetShader(ps, nullptr, 0);
-            c->OMSetBlendState(bs, factor, mask);
             c->PSSetShaderResources(0, 1, &display);
             c->PSSetSamplers(0, 1, &sampler);
             c->OMSetRenderTargets(1, rtv, dsv);
@@ -773,7 +753,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             c->RSSetViewports(nvp, vp);
             if (rs && rsd.ScissorEnable) c->RSSetScissorRects(nsc, sc);
         }
-        ++t.draws;
+        g_most = std::max(g_most, ++t.draws);
         ++g_draws[eye];
         g_own += own;
     }();
@@ -785,7 +765,6 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
     Rel(target);
     Rel(depth);
     Rel(dss);
-    Rel(ps);
 }
 
 }  // namespace
@@ -856,9 +835,9 @@ void LogStats() {
         skips += b;
     }
     Log("Displays drawn again after DLSS (session): draws focus L %llu / R %llu (in the focus groups %llu), without quad "
-        "views %llu; put over DLSS's result focus L %llu / R %llu, without quad views %llu; not drawn again: %s%s",
+        "views %llu, at most %d in a view; put over DLSS's result focus L %llu / R %llu, without quad views %llu; not drawn again: %s%s",
         (unsigned long long)g_draws[0], (unsigned long long)g_draws[1], (unsigned long long)(g_own - g_draws[2]),
-        (unsigned long long)g_draws[2], (unsigned long long)g_used[0], (unsigned long long)g_used[1],
+        (unsigned long long)g_draws[2], g_most, (unsigned long long)g_used[0], (unsigned long long)g_used[1],
         (unsigned long long)g_used[2], skips.empty() ? "none" : skips.c_str(), g_dead ? "; OFF after a fault" : "");
 }
 

@@ -2212,13 +2212,13 @@ int RunMvrForward() {
                     if (i == 0) {
                         got = Read(t.Get(), td.ArraySize - 1);
                     } else {
-                        ComPtr<ID3D11Texture2D> cpu = Tex(kDW, kDH, DXGI_FORMAT_R8_UNORM, 0);
+                        ComPtr<ID3D11Texture2D> cpu = Tex(kDW, kDH, DXGI_FORMAT_R24G8_TYPELESS, 0);
                         ctx->CopySubresourceRegion(cpu.Get(), 0, 0, 0, 0, t.Get(), td.ArraySize - 1, nullptr);
                         D3D11_MAPPED_SUBRESOURCE m{};
                         if (SUCCEEDED(ctx->Map(cpu.Get(), 0, D3D11_MAP_READ, 0, &m))) {
                             for (UINT y = 0; y < kDH; ++y)
                                 for (UINT x = 0; x < kDW; ++x)
-                                    cov.push_back(((const uint8_t*)m.pData)[(size_t)y * m.RowPitch + x]);
+                                    cov.push_back(((const uint8_t*)m.pData)[(size_t)y * m.RowPitch + x * 4 + 3]);  // the stencil
                             ctx->Unmap(cpu.Get(), 0);
                         }
                     }
@@ -2236,8 +2236,8 @@ int RunMvrForward() {
                         if (std::abs((int)x - (int)kDW / 2) <= 3 || std::abs((int)y - (int)kDH / 2) <= 3) continue;
                         d.covered += want;
                         d.behind += !want && open[i] != 0;
-                        d.coverOff += want != (cov[i] == 255);
-                        if (!want || cov[i] != 255) continue;
+                        d.coverOff += want != (cov[i] == 1);
+                        if (!want || cov[i] != 1) continue;
                         float bg[3] = {};
                         if (!isOpaque) background(x, y, bg);
                         float err = 0;

@@ -45,7 +45,7 @@ cbuffer DisplayParams : register(b2) {
 Texture2D<float3> dlssColor : register(t3);
 Texture2D<float3> curColor : register(t4);
 Texture2DArray<float3> redrawColor : register(t5);  // output size, one slice
-Texture2DArray<float> redrawCover : register(t6);
+Texture2DArray<uint2> redrawCover : register(t6);   // .g: not 0 where they cover
 RWTexture2D<float3> dispOut : register(u1);
 
 float3 CurAt(int2 p) { return curColor.Load(int3(clamp(p, int2(0, 0), int2(renderSize) - 1), 0)); }
@@ -99,7 +99,7 @@ void CSDisplays(uint3 id : SV_DispatchThreadID) {
         // The outline of the redrawn mesh has no anti-aliasing: it fades in over the first pixels inside.
         float cover = 0.0;
         for (int y = -1; y <= 1; ++y)
-            for (int x = -1; x <= 1; ++x) cover += redrawCover.Load(int4(int2(id.xy) + int2(x, y), 0, 0));
+            for (int x = -1; x <= 1; ++x) cover += redrawCover.Load(int4(int2(id.xy) + int2(x, y), 0, 0)).g ? 1.0 : 0.0;
         cover = saturate(cover * (2.0 / 9.0) - 1.0);
         if (cover > 0.0) cur = lerp(cur, redrawColor.Load(int4(id.xy, 0, 0)), cover);
     }

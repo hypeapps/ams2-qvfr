@@ -6,8 +6,8 @@
 // Right before such a draw (sun_fx's DrawIndexed detour) the same draw goes out into targets of the module at DLSS's
 // output size: the viewport scaled from the render size and moved against the jitter, the display's texture as a copy with
 // all mip levels, its sampler without the mip bias. The draw keeps the game's shaders, constants and blend state; under a
-// blended one lies what the scene's target held before it, enlarged. A second draw with a pixel shader of the module gives the
-// coverage. Both test against the scene's depth, enlarged too: a display behind the cockpit (another car's) stays out.
+// blended one lies what the scene's target held before it, enlarged. It writes the stencil of the module's depth target, which
+// gives the coverage, and tests against the scene's depth, enlarged too: a display behind the cockpit (another car's) stays out.
 // The stencil class 0x88 of the G-buffer then cuts the edge of what stands in front of the display to the pixel.
 // In outer's MVR forward pass the focus view is view 1 (mvrpass::SecondViewNow), else the focus group's own draw is
 // repeated. Without quad views each eye's scene ends with its own DLSS evaluation, so one set of targets serves both: what
@@ -32,7 +32,7 @@ void NoteOutput(int view, UINT iw, UINT ih, UINT w, UINT h);
 // A texture of w x h belongs to one of the `n` view sizes: that size or 1/2, 1/4, 1/8 of it, or its shape in a size that
 // is no power of two (a view at another render scale).
 bool IsViewTexture(UINT w, UINT h, const UINT (*views)[2], int n);
-// The colour and the coverage (R8) of the redrawn displays of `view` (0, 3 or 4), each a one-slice array view of w x h, once
+// The colour and the coverage (.g of a uint2 view, not 0: covered) of the redrawn displays of `view` (0, 3 or 4), each a one-slice array view of w x h, once
 // per evaluation. False: none were drawn. Not referenced, valid until the view's next draw.
 bool Result(int view, UINT w, UINT h, ID3D11ShaderResourceView* srv[2]);
 void OnFrameStart(bool dlss);  // DLSS or FSR runs; else the targets go

@@ -1,8 +1,5 @@
 // The displays' second draw (display_redraw.h).
 
-// The coverage of the draw: 1 where it covers a pixel.
-float PSCover() : SV_Target { return 1.0; }
-
 // The scene's target as it was before the first blended display, enlarged to DLSS's output size without the jitter: what
 // that display blends with. Only where no display was drawn yet.
 cbuffer FillParams : register(b0) {
@@ -14,14 +11,14 @@ cbuffer FillParams : register(b0) {
     uint3 pad;
 };
 Texture2D<float4> scene : register(t0);
-Texture2DArray<float> covered : register(t1);
+Texture2DArray<uint2> covered : register(t1);  // .g: the stencil, not 0 where a display was drawn
 RWTexture2DArray<float4> fill : register(u0);
 
 float4 At(int2 p) { return scene.Load(int3(clamp(p, int2(0, 0), int2(renderSize) - 1), 0)); }
 
 [numthreads(8, 8, 1)]
 void CSFill(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= outSize.x || id.y >= outSize.y || covered.Load(int4(id.xy, 0, 0)) > 0.0) return;
+    if (id.x >= outSize.x || id.y >= outSize.y || covered.Load(int4(id.xy, 0, 0)).g) return;
     const float2 p = (float2(id.xy) + 0.5) * toRender + shift - 0.5;
     const int2 b = int2(floor(p));
     const float2 f = p - float2(b);

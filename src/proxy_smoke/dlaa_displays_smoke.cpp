@@ -210,19 +210,19 @@ int RunDlaaDisplays() {
     ID3D11ShaderResourceView* redSrv[2] = {};
     {
         std::vector<uint32_t> rc((size_t)kOW * kOH, 0);
-        std::vector<uint8_t> rv((size_t)kOW * kOH, 0), empty((size_t)kOW * kOH * 4, 0);
+        std::vector<uint8_t> rv((size_t)kOW * kOH * 2, 0), empty((size_t)kOW * kOH * 4, 0);
         for (int y = kRedY0; y <= kRedY1; ++y)
             for (int x = kRedX0; x <= kRedX1; ++x) {
                 rc[(size_t)y * kOW + x] = Pack(kRedraw);
-                rv[(size_t)y * kOW + x] = 255;
+                rv[((size_t)y * kOW + x) * 2 + 1] = 1;
             }
         for (int i = 0; i < 2 && ok; ++i) {
             D3D11_TEXTURE2D_DESC td = cd;
             td.Width = kOW;
             td.Height = kOH;
             td.ArraySize = 2;
-            if (i) td.Format = DXGI_FORMAT_R8_UNORM;
-            const UINT pitch = kOW * (i ? 1 : 4);
+            if (i) td.Format = DXGI_FORMAT_R8G8_UINT;  // the coverage in .g, like the stencil of a depth target
+            const UINT pitch = kOW * (i ? 2 : 4);
             D3D11_SUBRESOURCE_DATA init[2] = {{empty.data(), pitch, 0}, {i ? (const void*)rv.data() : rc.data(), pitch, 0}};
             D3D11_SHADER_RESOURCE_VIEW_DESC vd{};
             vd.Format = td.Format;
