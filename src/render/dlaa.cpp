@@ -2097,9 +2097,9 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT start,
     if (n <= 6 && farplane::Wanted() && c == gpu::Context()) farplane::OnDraw(c);
     srcb::OnDraw(c);  // stereo DLSS SR: after the TAA resolve, the constants at the view size
     if (Replace(c, n)) return;
-    if (!t_inside && displayredraw::Wanted()) {
+    if (const uint32_t slot = displayredraw::MeshSlot(n, start, base); displayredraw::Look(slot) && !t_inside) {
         DrawArgs a{c, n, start, base};
-        displayredraw::OnDraw(c, DrawIndexedAgain, &a);
+        displayredraw::OnDraw(c, slot, DrawIndexedAgain, &a);
     }
     hookprof::Orig o;
     o_drawIndexed(c, n, start, base);

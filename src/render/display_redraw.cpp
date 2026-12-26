@@ -24,11 +24,18 @@
 #include "samplers.h"
 
 namespace qvfr::displayredraw {
+
+uint64_t g_meshes[kMeshes / 64] = {};
+uint32_t g_turn = kTurns;
+
 namespace {
 
 constexpr UINT kMinW = 256, kMinH = 128, kMaxSide = 4096;  // a display's texture
 constexpr int kMaxDrawsPerEye = 32;  // per frame: other cars with the same display draw it too
 constexpr uint64_t kKeepFrames = 600;  // without a display drawn the targets go after this many
+// More new meshes with a display than this within so many frames: the meshes change, every draw is looked at.
+constexpr int kMaxNewMeshes = 48;
+constexpr uint64_t kNewMeshFrames = 512;
 
 template <class T>
 void Rel(T*& p) {
@@ -131,9 +138,13 @@ ID3D11ShaderResourceView* g_depthParams = nullptr;
 bool g_shadersFailed = false;
 ID3D11SamplerState *g_samplerFor = nullptr, *g_sampler = nullptr;  // the game's (referenced) and it without the bias
 
-// The views seen in PS slot 0 that are no display's texture: every draw asks, a pass has thousands of draws and hundreds
-// of views. An entry is the view's address and the low bits of its slot's epoch. An address may be another view's later,
-// so each entry is forgotten within 128 frames, a few slots per frame.
+uint64_t g_newMeshFrame = 0;  // the first frame that counts in g_newMeshes
+int g_newMeshes = 0, g_meshCount = 0;
+bool g_allMeshes = false;
+
+// The views seen in PS slot 0 that are no display's texture: a pass has thousands of draws and hundreds of views. An
+// entry is the view's address and the low bits of its slot's epoch. An address may be another view's later, so each entry
+// is forgotten within 128 frames, a few slots per frame.
 constexpr uint32_t kSeen = 4096;
 uint64_t g_seen[kSeen];
 
@@ -253,6 +264,22 @@ bool IsDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v, uint64_t fra
     if (LooksLikeDisplay(c, v)) return true;
     g_seen[i] = key;
     return false;
+}
+
+// A display was drawn by a mesh that was looked at only because it was its turn.
+void NoteMesh(uint32_t slot, uint64_t frame) {
+    if (g_meshes[slot >> 6] >> (slot & 63) & 1) return;
+    g_meshes[slot >> 6] |= 1ull << (slot & 63);
+    ++g_meshCount;
+    if (frame >= g_newMeshFrame + kNewMeshFrames) {
+        g_newMeshFrame = frame;
+        g_newMeshes = 0;
+    }
+    if (++g_newMeshes <= kMaxNewMeshes) return;
+    memset(g_meshes, 0xFF, sizeof(g_meshes));
+    g_allMeshes = true;
+    Log("Displays: the displays' meshes keep changing (%d new ones within %llu frames): every draw is looked at from now on",
+        g_newMeshes, (unsigned long long)(frame - g_newMeshFrame + 1));
 }
 
 bool EnsureShaders() {
@@ -482,7 +509,7 @@ bool DepthFormats(DXGI_FORMAT f, DXGI_FORMAT& tex, DXGI_FORMAT& view) {
 }
 
 // The scene's target `src` (subresource `sub`) before the first blended display into the target's last slice, enlarged,
-// where no display lies yet.
+// where no display lies yet. Leaves the targets unbound (Redraw sets them).
 bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXGI_FORMAT fmt, UINT fw, UINT fh,
           const float shift[2]) {
     if (!EnsureScene(g_scene, fw, fh, fmt, fmt)) return false;
@@ -503,6 +530,7 @@ bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXG
     c->CSGetShaderResources(0, 2, oldSrv);
     c->CSGetUnorderedAccessViews(0, 1, &oldUav);
     ID3D11ShaderResourceView* in[2] = {g_scene.srv, t.coverSrv};
+    c->OMSetRenderTargets(0, nullptr, nullptr);  // FillDepth leaves the target's depth bound, its stencil is read here
     c->CSSetConstantBuffers(0, 1, &g_fillCb);
     c->CSSetShader(g_fillCs, nullptr, 0);
     c->CSSetShaderResources(0, 2, in);
@@ -769,9 +797,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
 
 }  // namespace
 
-bool Wanted() { return !g_dead; }
-
-void OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
+void OnDraw(ID3D11DeviceContext* c, uint32_t slot, DrawFn draw, void* arg) {
     if (g_dead || c != Imm()) return;
     const int group = GroupNow();
     if (group > 3 || (group >= 0 && !g_test.c && samplers::AfterTaa())) return;
@@ -787,6 +813,7 @@ void OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
         if (v) v->Release();  // the context keeps it bound
     }
     if (!v || !IsDisplay(c, v, frame)) return;
+    NoteMesh(slot, frame);
     Guard("a display's second draw", [&] { Redraw(c, group, v, draw, arg); });
 }
 
@@ -822,6 +849,7 @@ bool Result(int view, UINT w, UINT h, ID3D11ShaderResourceView* srv[2]) {
 
 void OnFrameStart(bool dlss) {
     const uint64_t frame = FrameNow();
+    g_turn = dlss && !g_dead ? (uint32_t)(frame % kTurns) : kTurns;
     for (Target& t : g_target)
         if (t.color && (!dlss || g_dead || t.frame + kKeepFrames < frame)) ReleaseTarget(t);
 }
@@ -835,10 +863,13 @@ void LogStats() {
         skips += b;
     }
     Log("Displays drawn again after DLSS (session): draws focus L %llu / R %llu (in the focus groups %llu), without quad "
-        "views %llu, at most %d in a view; put over DLSS's result focus L %llu / R %llu, without quad views %llu; not drawn again: %s%s",
+        "views %llu, at most %d in a view, by %d meshes%s; put over DLSS's result focus L %llu / R %llu, without quad "
+        "views %llu; not drawn again: %s%s",
         (unsigned long long)g_draws[0], (unsigned long long)g_draws[1], (unsigned long long)(g_own - g_draws[2]),
-        (unsigned long long)g_draws[2], g_most, (unsigned long long)g_used[0], (unsigned long long)g_used[1],
-        (unsigned long long)g_used[2], skips.empty() ? "none" : skips.c_str(), g_dead ? "; OFF after a fault" : "");
+        (unsigned long long)g_draws[2], g_most, g_meshCount,
+        g_allMeshes ? " (they keep changing: every draw is looked at)" : "", (unsigned long long)g_used[0],
+        (unsigned long long)g_used[1], (unsigned long long)g_used[2], skips.empty() ? "none" : skips.c_str(),
+        g_dead ? "; OFF after a fault" : "");
 }
 
 void Shutdown() { ReleaseAll(); }
@@ -846,6 +877,7 @@ void Shutdown() { ReleaseAll(); }
 void TestSetup(ID3D11DeviceContext* c, int group, unsigned long long frame, const float jitter[2]) {
     g_test = Test{c, group, frame, {}};
     if (jitter) memcpy(g_test.jitter, jitter, sizeof(g_test.jitter));
+    g_turn = c ? (uint32_t)(frame % kTurns) : kTurns;
 }
 TestState TestGet() {
     TestState t;
@@ -853,6 +885,7 @@ TestState TestGet() {
     t.own = g_own;
     for (const Skip& s : g_skips) t.skips += s.n;
     t.dead = g_dead;
+    t.all = g_allMeshes;
     return t;
 }
 

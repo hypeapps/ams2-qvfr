@@ -343,13 +343,17 @@ struct Displays {
 };
 Displays g_disp;
 bool g_dispDraw = false;
+int g_dispMesh = -1;  // not -1: the opaque quads by another part of the index buffer
 void DrawDisplays(ID3D11DeviceContext* c, ID3D11ShaderResourceView* srv, ID3D11SamplerState* sampler) {
     c->IASetIndexBuffer(g_disp.index.Get(), DXGI_FORMAT_R16_UINT, 0);
     c->PSSetShader(g_disp.ps.Get(), nullptr, 0);
     c->PSSetShaderResources(0, 1, &srv);
     c->PSSetSamplers(0, 1, &sampler);
     c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-    c->DrawIndexed(12 * 6, 12 * 6, 0);
+    if (g_dispMesh < 0)
+        c->DrawIndexed(12 * 6, 12 * 6, 0);
+    else
+        c->DrawIndexed((1 + g_dispMesh % 12) * 6, (UINT)(g_dispMesh / 12), 0);
     c->OMSetBlendState(g_s.add.Get(), nullptr, 0xFFFFFFFF);
     c->DrawIndexed(12 * 6, 18 * 6, 0);
     c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
@@ -2078,7 +2082,7 @@ int RunMvrForward() {
     int dispGame = -1, dispOwn = -1, dispEye = -1;
     bool dispEyes = false;  // without quad views: each eye takes its own displays once
     int dispGroup = 2;      // the eye group of a pass without MVR
-    qvfr::displayredraw::TestState dst{};
+    qvfr::displayredraw::TestState dst{}, dstFound{}, dstMany{};
     if (cornerMade) {
         ComPtr<ID3DBlob> dispCode = Compile("Disp", "ps_5_0");
         constexpr UINT kTW = 256, kTH = 128;
@@ -2242,6 +2246,9 @@ int RunMvrForward() {
                                         open = reference(true, false);
             g_dispDraw = true;
             std::vector<uint64_t> off[2], on[2];
+            // The displays' meshes are found within 8 frames; every later frame draws them again.
+            for (unsigned f = 0; f < qvfr::displayredraw::kTurns; ++f) run(false, 2 + f, nullptr);
+            dstFound = qvfr::displayredraw::TestGet();
             for (int k = 0; k < 3; ++k) {
                 qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
                 run(k == 0, 0, off);
@@ -2307,8 +2314,23 @@ int RunMvrForward() {
                         d.colorOff += err > 0.03f;
                     }
             }
-            g_dispDraw = false;
             dst = qvfr::displayredraw::TestGet();
+            // Another mesh in every frame: every draw is looked at in the end, also a mesh never seen.
+            dispGroup = 2;
+            unsigned f = 0;
+            for (; f < 600 && !qvfr::displayredraw::TestGet().all; ++f) {
+                g_dispMesh = (int)f;
+                run(false, 100 + f, nullptr);
+            }
+            const unsigned long long before = qvfr::displayredraw::TestGet().draws;
+            for (unsigned i = 0; i < qvfr::displayredraw::kTurns; ++i) {
+                g_dispMesh = (int)(f + i);
+                run(false, 100 + f + i, nullptr);
+            }
+            dstMany = qvfr::displayredraw::TestGet();
+            dstMany.draws -= before;
+            g_dispMesh = -1;
+            g_dispDraw = false;
             qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
             qvfr::displayredraw::Shutdown();
         } else {
@@ -2326,14 +2348,18 @@ int RunMvrForward() {
     bool sizesOk = true;
     for (const auto& z : sizes) sizesOk = sizesOk && qvfr::displayredraw::IsViewTexture(z.w, z.h, views, 4) == z.view;
     bool dispOk = dispWhy.empty() && sizesOk && dispGame == 0 && dispOwn == 0 && dispEye == 0 &&
-                  dispEyes && !dst.dead && dst.draws == 8 && dst.own == 6;
+                  dispEyes && !dst.dead && !dst.all && dst.draws - dstFound.draws == 8 && dst.own - dstFound.own == 6 &&
+                  dstFound.draws >= 2 && dstFound.draws <= 16 && dstMany.all && !dstMany.dead &&
+                  dstMany.draws == 2 * qvfr::displayredraw::kTurns;
     for (const DispRun& d : drun)
         dispOk = dispOk && d.result && d.covered > (int)(kDW * kDH) / 10 && d.behind > 300 && d.coverOff * 100 <= d.covered &&
                  d.colorOff * 100 <= d.covered;
     printf("  displays drawn again at the output size %ux%u: draws %llu (without MVR %llu), not drawn %llu%s%s, sizes %s; the "
-           "pass's targets with and without it: corner %d, own pass %d, second eye %d px differ (%s)\n",
-           kDW, kDH, dst.draws, dst.own, dst.skips, dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
-           sizesOk ? "ok" : "WRONG", dispGame, dispOwn, dispEye,
+           "pass's targets with and without it: corner %d, own pass %d, second eye %d px differ; meshes that keep changing "
+           "%s (%llu draws) (%s)\n",
+           kDW, kDH, dst.draws - dstFound.draws, dst.own - dstFound.own, dst.skips,
+           dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
+           sizesOk ? "ok" : "WRONG", dispGame, dispOwn, dispEye, dstMany.all ? "all drawn" : "NOT NOTICED", dstMany.draws,
            dispOk ? "OK" : "WRONG");
     for (int k = 0; k < 3; ++k)
         printf("    %s: %s, %d px covered, %d behind the occluder, coverage %d px off, colour %d px off by > 0.03 (max %.4f)\n",
