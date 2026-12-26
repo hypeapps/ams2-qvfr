@@ -579,6 +579,7 @@ struct ProfTask {
     int group = -1;
     int order = 0;  // build order (its add-task call)
     bool begin = false;  // the group's CBeginEye: its calls are the group's frames
+    bool end = false;    // the group's CEndEye
     bool fwdBuild = false;  // the group's CForwardBuildCommandThread (O2 steps 2 and 3)
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     char name[48] = "";
@@ -630,6 +631,17 @@ int g_vrEye = -1;                      // the focus eye armed for its forward re
 const char* g_vrWhy = "";              // the latest reason a focus group kept its velocity sub-passes
 std::atomic<DWORD> g_renderTid{0};  // the thread that runs CBeginEye
 thread_local int64_t t_lastEnd = 0;  // end of the latest task this thread ran (with the profile on)
+// Tasks the profile does not list, run on the render thread between an eye group's CBeginEye and CEndEye: by class, the
+// time from their last nested task's end (a task without nested ones: all of it, and the gap before it). With the listed
+// tasks and their gaps this makes up the group's CPU time.
+struct UnlistedTask {
+    std::atomic<uintptr_t> vt{0};
+    char name[48] = "";
+    std::atomic<uint64_t> own{0}, gap{0}, calls{0};
+};
+constexpr int kUnlisted = 48;
+UnlistedTask g_unlisted[4][kUnlisted];
+thread_local int t_profGroup = -1;  // the eye group running on this thread (with the profile on)
 int64_t g_qpcFreq = 0;
 
 const ProfTask* ProfFind(uint8_t* task) {
@@ -642,6 +654,24 @@ const ProfTask* ProfFind(uint8_t* task) {
 
 void EarlyFocus(int eye);
 void EarlyMap(int eye);
+bool TaskClassName(void* task, char* out, size_t n);
+
+void NoteUnlisted(int group, uint8_t* task, uint64_t own, uint64_t gap) {
+    uintptr_t vt = 0;
+    if (group < 0 || group >= 4 || !hooks::TryRead(task, &vt, 8) || !vt) return;
+    for (UnlistedTask& u : g_unlisted[group]) {
+        uintptr_t have = u.vt.load(std::memory_order_acquire);
+        if (!have) {
+            if (!TaskClassName(task, u.name, sizeof(u.name))) snprintf(u.name, sizeof(u.name), "vtable %llX", (unsigned long long)vt);
+            u.vt.store(have = vt, std::memory_order_release);
+        }
+        if (have != vt) continue;
+        u.own.fetch_add(own, std::memory_order_relaxed);
+        u.gap.fetch_add(gap, std::memory_order_relaxed);
+        u.calls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+}
 
 // GPU spans of an eye group's render task (gpu.h): its begin and end span, -1 for none.
 struct TaskSpans {
@@ -954,10 +984,14 @@ void __fastcall RunTask(uint8_t* task) {
     const ProfTask* lt = prof ? prof : ProfFind(task);
     const bool liveTrack = lt && lt->liveTrack;
     if (liveTrack) clones::LiveTrackTask(true);
+    const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
+                         GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (eyeTask) eyeconsts::TaskEnd();
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
     if (mvr) mvrpass::AfterTask(task);
@@ -974,6 +1008,12 @@ void __fastcall RunTask(uint8_t* task) {
                 const int64_t gap = t0.QuadPart - t_lastEnd;
                 if (gap > 0 && gap < g_qpcFreq / 50) prof->gapTicks.fetch_add((uint64_t)gap, std::memory_order_relaxed);
             }
+            if (prof->begin) t_profGroup = prof->group;
+            if (prof->end) t_profGroup = -1;
+        } else if (t_profGroup >= 0) {
+            const bool nested = t_lastEnd > t0.QuadPart;  // tasks ran inside it
+            NoteUnlisted(t_profGroup, task, (uint64_t)(t1.QuadPart - (nested ? t_lastEnd : t0.QuadPart)),
+                         nested || t_lastEnd <= 0 ? 0 : (uint64_t)(t0.QuadPart - t_lastEnd));
         }
         t_lastEnd = t1.QuadPart;  // nested tasks first, then their group: the group's end wins
     }
@@ -984,14 +1024,10 @@ const uint8_t kExecOrig[6] = {0x48, 0x8B, 0xCB, 0xFF, 0x50, 0x48};  // mov rcx, 
 uint8_t* g_thunk = nullptr;
 
 // The thunk is called with rbx = task and a 16-byte aligned stack minus the return address:
-    const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
-                         GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
-    if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
 //   sub rsp, 0x28; mov rcx, rbx; mov rax, RunTask; call rax; add rsp, 0x28; ret
 // It lives within rel32 reach of the exe, with unwind data, so exceptions and stack walks pass through it.
 uint8_t* MakeThunk(uintptr_t around) {
     SYSTEM_INFO si{};
-    if (eyeTask) eyeconsts::TaskEnd();
     GetSystemInfo(&si);
     const uintptr_t gran = si.dwAllocationGranularity;
     uint8_t* page = nullptr;
@@ -1175,6 +1211,7 @@ void BuildProfileLocked() {
         e.group = items[i].group;
         e.order = items[i].order;
         e.begin = items[i].task == g_graph.begin[e.group];
+        e.end = items[i].task == g_graph.end[e.group];
         if (!TaskClassName(items[i].task, e.name, sizeof(e.name)))
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
         e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
@@ -1245,6 +1282,17 @@ void LogProfileLocked(const Stats& s) {
         gaps[i] = p->entries[i].gapTicks.exchange(0, std::memory_order_relaxed);
         off[i] = p->entries[i].offThread.exchange(0, std::memory_order_relaxed);
     }
+    struct UnlistedTime {
+        const char* name;
+        double own, gap, calls;
+    };
+    std::vector<UnlistedTime> unlisted[kGroups];
+    for (int g = 0; g < kGroups; ++g)
+        for (UnlistedTask& u : g_unlisted[g]) {
+            if (!u.vt.load(std::memory_order_acquire)) break;
+            const double own = (double)u.own.exchange(0, std::memory_order_relaxed), gap = (double)u.gap.exchange(0, std::memory_order_relaxed);
+            unlisted[g].push_back({u.name, own * 1000.0 / freq, gap * 1000.0 / freq, (double)u.calls.exchange(0, std::memory_order_relaxed)});
+        }
     if (!g_profOn) return;
     for (int g = 0; g < kGroups; ++g) {
         uint64_t frames = 0;
@@ -1274,6 +1322,19 @@ void LogProfileLocked(const Stats& s) {
         Log("Quad task CPU per frame (%s, %llu frames; group %.3f ms = tasks %.3f + rest %.3f; gaps inside %.3f, tasks on "
             "other threads %.3f): %s", kGroupNames[g], (unsigned long long)frames, group, sum, group - sum, gapSum,
             offSum, line.c_str());
+        std::sort(unlisted[g].begin(), unlisted[g].end(),
+                  [](const UnlistedTime& a, const UnlistedTime& b) { return a.own + a.gap > b.own + b.gap; });
+        std::string more;
+        double all = 0;
+        for (const UnlistedTime& u : unlisted[g]) {
+            all += (u.own + u.gap) / frames;
+            if ((u.own + u.gap) / frames < 0.0005) continue;
+            char item[128];
+            snprintf(item, sizeof(item), "%s%s %.3f+%.3f x%.2f", more.empty() ? "" : ", ", u.name, u.own / frames, u.gap / frames, u.calls / frames);
+            more += item;
+        }
+        if (!more.empty())
+            Log("Quad task CPU per frame (%s), tasks not listed above and the ends of task groups %.3f ms: %s", kGroupNames[g], all, more.c_str());
     }
 }
 
@@ -3734,6 +3795,7 @@ void OnFrameStart(const FrameInputs& in) {
         HandleShotLocked();
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
+        eyeconsts::OnFrameStart(gpu::Context());
         srcb::OnFrameStart();
         TurnSrOnLocked();
         if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
@@ -3795,7 +3857,6 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             if (g_gazeOk) {
                 ndc = g_gaze;
                 src = SrcLive;
-        eyeconsts::OnFrameStart(gpu::Context());
             } else if (g_haveGood && now - g_goodMs <= c.gazeHoldS * 1000.0) {
                 ndc = g_good;
                 src = SrcHeld;
@@ -4497,6 +4558,7 @@ void Shutdown() {
     if (!g_installed) return;
     g_on = false;
     srprobe::Shutdown();
+    eyeconsts::Shutdown();
     srcb::Shutdown();
     // The patch goes first: a builder call without the ctor hooks must not see the patched loop.
     Guard("Shutdown", [&] {
@@ -4550,4 +4612,3 @@ void Shutdown() {
 }
 
 }  // namespace qvfr::quad
-    eyeconsts::Shutdown();
