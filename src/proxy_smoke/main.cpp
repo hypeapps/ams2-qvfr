@@ -76,6 +76,8 @@
 //                                     (far_plane_smoke.cpp)
 //   --resolve-match                   without SteamVR and without the proxy DLL: a build of another SHA256 takes a
 //                                     known build's table when the scan finds its values (resolve_match_smoke.cpp)
+//   --vectorxr-switch                 without SteamVR and without the proxy DLL: VectorXR's own on and off switch from
+//                                     its settings file (vectorxr_switch_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
@@ -163,6 +165,7 @@ int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
+int RunVectorXrSwitch(const std::filesystem::path& home);  // vectorxr_switch_smoke.cpp
 int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
@@ -3025,6 +3028,7 @@ int main(int argc, char** argv) {
     bool passthroughTest = false;
     const char* passthroughCase = "";
     bool xrGazeLayersTest = false;
+    bool vectorXrSwitchTest = false;
     bool openxr = false;
     bool noLayer = false;
     bool hookProfile = false;
@@ -3104,6 +3108,7 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') passthroughCase = argv[++i];
         }
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
+        else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
         else if (!strcmp(argv[i], "--center") && i + 2 < argc) {
@@ -3121,6 +3126,7 @@ int main(int argc, char** argv) {
     if (shotsTest) return RunShots(home);
     if (composeTest) return RunCompose();
     if (imageCheckTest) return RunImageCheck(home);
+    if (vectorXrSwitchTest) return RunVectorXrSwitch(home);
     if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.
@@ -3158,7 +3164,7 @@ int main(int argc, char** argv) {
     if (openVrArgs) return RunFramegenOpenVr(argc - openVrArgs, argv + openVrArgs);
     if (framegenTest) {
         const int r = RunFramegen();
-        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", home) | r;
+        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", ExeDir() / L"smoke_fake" / L"openvr_api.dll", home) | r;
     }
     if (xrLayerTest) return RunXrLayer(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (openxrPathTest) return RunOpenXrPath(ExeDir() / L"proxy" / L"openvr_api.dll", home);

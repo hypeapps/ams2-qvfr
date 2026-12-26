@@ -256,8 +256,10 @@ and saves the logs as a zip for you to attach.
   at all.
 - **VectorXR.** On the OpenXR path, the picture can stutter with VectorXR on, even when the frame rate is fine. If it
   does, disable VectorXR and restart the game. The mod does not change VectorXR. It only shows a message box at the game
-  start and a warning on the **Status** page of the settings app. **Don't show this again** in the message box stops the
-  box; `[runtime] vectorxr_alert=1` in `qvfr.ini` brings it back. On the OpenVR path, VectorXR does not work at all.
+  start and a warning on the **Status** page of the settings app. Both stay away when **VectorXR Enabled** is off in
+  VectorXR's settings. Its OpenXR layer then still loads into the game, but only passes the game's calls on. If the
+  stutter stays, disable the VectorXR layer in VectorXR's **OpenXR Layers** settings and restart the game. **Don't show
+  this again** in the message box stops the box; `[runtime] vectorxr_alert=1` in `qvfr.ini` brings it back.
 - **Meta Link and Air Link.** AMS2 tries its Oculus mode before OpenVR. With the Meta software installed, the game can
   start in Oculus mode, where the mod does not load. A community workaround is a dummy `LibOVRRT64_1.dll` in the folder
   with `AMS2.exe`, from https://github.com/rodolZ80/bypass-oculus-detector. We have not tested it with this mod. The mod

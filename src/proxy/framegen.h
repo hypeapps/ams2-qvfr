@@ -58,7 +58,7 @@ struct Presenting {
 enum class Block {
     None,
     Off,          // [framegen] mode=off
-    VectorXr,     // VectorXR's layer is in the process (its own frame generation)
+    VectorXr,     // VectorXR is on in this game (its own frame generation)
     SimQvfr,      // Sim-QVFR runs in this game (its own frame generation)
     Stopped,      // the mod's diagnostics stopped after a fault
     Restart,      // the session started without it

@@ -82,6 +82,7 @@ add_library(qvfr_proxy SHARED
   modern_vr.cpp
   runtime.cpp
   vectorxr_alert.cpp
+  vectorxr_switch.cpp
   xr_layer.cpp
   xr_layer_order.cpp
   fps_hud.cpp
@@ -100,6 +101,7 @@ add_library(qvfr_proxy SHARED
   panel_ui.cpp
   panel_input.cpp
   ${PROJECT_SOURCE_DIR}/src/config/ini_file.cpp
+  ${PROJECT_SOURCE_DIR}/src/config/json.cpp
   ${QVFR_RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   panel.rc
 )
