@@ -192,10 +192,6 @@ overlay opened, the clock, and a GPU and a CPU column with the frame times and a
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
-On the **Performance overlay** page of the settings app, choose where it sits: click **Bottom**, **Top**, **Left** or
-**Right**, or drag it on the picture of your view. Sliders set the same place, its size and its distance. The headset
-follows in about a second.
-
 ## Sim-QVFR mod (0.8.0 beta only)
 
 The same quad views also come as a mod for [Sim-QVFR](https://github.com/Williem3/Sim-QVFR). Sim-QVFR then does the rest:
