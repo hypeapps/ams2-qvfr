@@ -388,7 +388,60 @@ input.numin {
     text-align: right;
     border-radius: 6dp;
 }
-input.numin:focus { border-color: #e2231a; }
+input.textin {
+    width: 220dp;
+    padding: 7dp 10dp;
+    border: 1dp #ffffff24;
+    background-color: #101011;
+    color: #ffffff;
+    border-radius: 6dp;
+}
+/* The profile card: the list with New profile, then one line for its actions, a name or a question. */
+.profile { display: flex; flex-direction: row; align-items: center; padding: 0; }
+.profile button { margin-left: 10dp; flex-shrink: 0; }
+.pline { display: flex; flex-direction: row; align-items: center; min-height: 35dp; padding: 8dp 0 4dp 0; }
+.pline button { margin-left: 10dp; flex-shrink: 0; }
+.pline button.act {
+    margin: 0 20dp 0 0;
+    padding: 4dp 0;
+    font-size: 13dp;
+    color: #a3a7b0;
+    cursor: pointer;
+}
+.pline button.act:hover { color: #ffffff; }
+.ptext { display: block; flex: 1; margin-left: 12dp; font-size: 13dp; line-height: 18dp; color: #a3a7b0; }
+.ptext.ask { margin-left: 0; font-size: 14dp; color: #f0f1f3; }
+.ptext.bad { color: #f0a39d; }
+.pline button.act ~ .ptext { text-align: right; }
+select {
+    display: block;
+    flex: 1;
+    height: 34dp;
+    border: 1dp #ffffff24;
+    border-radius: 6dp;
+    background-color: #101011;
+    cursor: pointer;
+}
+select:hover { border-color: #ffffff4d; }
+select:focus-visible, select:checked { border-color: #e2231a; }
+selectvalue { width: auto; height: 34dp; margin-right: 34dp; padding-left: 12dp; line-height: 34dp; white-space: nowrap; }
+selectarrow { width: 34dp; height: 34dp; decorator: text("" #a3a7b0); font-family: "Tabler Icons"; font-size: 18dp; }
+selectbox {
+    margin-top: 4dp;
+    margin-bottom: 4dp;
+    max-height: 330dp;
+    padding: 4dp;
+    border: 1dp #ffffff2e;
+    border-radius: 6dp;
+    background-color: #1c1b20;
+}
+selectbox option { display: block; padding: 8dp; border-radius: 4dp; line-height: 18dp; white-space: nowrap; overflow: hidden; cursor: pointer; }
+selectbox option:hover { background-color: #ffffff14; }
+selectbox option:checked { background-color: #e2231a; }
+.pname { font-size: 14.5dp; color: #ffffff; }
+.psum { margin-left: 12dp; font-size: 13dp; color: #a3a7b0; }
+selectbox option:checked .psum { color: #ffe3e0; }
+input.textin:focus, input.numin:focus { border-color: #e2231a; }
 .times { display: block; margin: 0 8dp; color: #a3a7b0; }
 
 /* ---------------------------------------------------------------- Status page */

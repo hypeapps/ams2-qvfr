@@ -4,7 +4,7 @@
 # (proxy/qvfr/qvfr_config.exe).
 set(RML_BACKENDS ${CMAKE_SOURCE_DIR}/third_party/rmlui-6.3/Backends)
 add_executable(qvfr_config WIN32
-  main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp game_settings.cpp selftest.cpp update.cpp json.cpp
+  main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp game_settings.cpp selftest.cpp update.cpp json.cpp profiles.cpp
   ${RML_BACKENDS}/RmlUi_Platform_Win32.cpp
   ${RML_BACKENDS}/RmlUi_Renderer_DX11.cpp
   ${RML_BACKENDS}/RmlUi_Backend_Win32_DX11.cpp
@@ -18,7 +18,7 @@ target_compile_definitions(qvfr_config PRIVATE QVFR_VERSION_MAJOR=${PROJECT_VERS
 if(QVFR_DIAG_BUILD)
   target_compile_definitions(qvfr_config PRIVATE QVFR_DIAG_BUILD)
 endif()
-foreach(src main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp game_settings.cpp selftest.cpp update.cpp json.cpp)
+foreach(src main.cpp settings.cpp ini_file.cpp log_reader.cpp files.cpp game_settings.cpp selftest.cpp update.cpp json.cpp profiles.cpp)
   set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS /W4)
 endforeach()
 # The backend's own Windows header defines UNICODE and WIN32_LEAN_AND_MEAN again (C4005).

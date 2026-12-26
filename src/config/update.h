@@ -7,7 +7,7 @@
 // 3. Windows' own tar.exe unpacks it into update\staged; every file must lie under x64\ and the proxy and the GUI must
 //    be there.
 // 4. Each file of the zip replaces the game folder's; the one it replaces moves into update\backup-<old version>\ first
-//    (the running GUI too: a running exe can be moved). qvfr.ini, logs\, backup\ and update\ are never touched. If a
+//    (the running GUI too: a running exe can be moved). qvfr.ini, profiles\, logs\, backup\ and update\ are never touched. If a
 //    step fails, every file goes back as it was.
 // 5. The GUI starts again as the new one; its next start clears update\ but the newest backup.
 // 6. Go back puts the backup in place the same way, the release in place into its own backup, so it can be undone too.

@@ -327,12 +327,17 @@ std::vector<std::string> ChangedRestartKeys(const IniFile& before, const IniFile
     // With the DLSS modes live, only turning DLSS off waits for a restart.
     const bool liveModes = LiveDlssModes(Read(before));
     const bool dlssOn = Read(now).dlss;
+    IniFile defaults;
+    defaults.LoadText(DefaultIniText());
     for (const KeyRef& k : RestartKeys()) {
         if (!strcmp(k.section, "framegen") && !framegenWaits) continue;
         if (liveModes && !strcmp(k.section, "dlaa") && (strcmp(k.key, "mode") || dlssOn)) continue;
-        std::string a, b;
-        before.Get(k.section, k.key, a);
-        now.Get(k.section, k.key, b);
+        // A missing key (an ini or a profile of an older version) is the default, but for a view's scale: that one
+        // follows render_scale.
+        std::string def, a, b;
+        if (strcmp(k.key, "outer_render_scale") && strcmp(k.key, "focus_render_scale")) defaults.Get(k.section, k.key, def);
+        if (!before.Get(k.section, k.key, a)) a = def;
+        if (!now.Get(k.section, k.key, b)) b = def;
         if (a != b) out.push_back(k.label);
     }
     return out;
