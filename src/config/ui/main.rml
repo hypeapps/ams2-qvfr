@@ -155,13 +155,8 @@
 
         <!-- ============================================================ Settings -->
         <div data-if="page == 0">
-            <div class="phead"><h1>Settings</h1><button class="ghost" data-event-click="reset_defaults()">Reset to defaults</button></div>
+            <h1>Settings</h1>
             <p class="lead">Changes save automatically and most take effect within a second, even while you drive.</p>
-            <div class="confirm" data-if="ask_reset">
-                <span class="ctext">Reset all settings to defaults? The VR API stays as it is.</span>
-                <button class="primary" data-event-click="confirm_reset()">Yes, reset</button>
-                <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
-            </div>
 
             <div class="card">
                 <div class="chead"><span class="ctitle">Mode</span><span class="icon"></span></div>
@@ -410,6 +405,42 @@
                     <div class="note"><span class="note-quiet">Everything else is in qvfr.ini; its comments explain each key</span></div>
                 </div>
             </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Settings profiles</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="cintro">Save different settings and switch between them.</div>
+                    <div class="profile">
+                        <select id="profile_list"></select>
+                        <button class="ghost" data-event-click="profile_new()">New profile</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'actions'">
+                        <button class="act" data-event-click="profile_rename()">Rename</button>
+                        <button class="act" data-event-click="reset_defaults()">Reset to defaults</button>
+                        <button class="act" data-if="profile_next != ''" data-event-click="profile_delete()">Delete</button>
+                        <span class="ptext bad" data-if="profile_error != ''">{{ profile_error }}</span>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'new' || profile_mode == 'rename'">
+                        <input type="text" id="profile_name" class="textin" maxlength="40" data-value="profile_name" data-event-change="profile_enter()" data-event-keydown="profile_key()"/>
+                        <span class="ptext bad" data-if="name_error != ''">{{ name_error }}</span>
+                        <span class="ptext" data-if="name_error == '' &amp;&amp; profile_mode == 'new'">Starts as a copy of {{ profile }}</span>
+                        <span class="ptext" data-if="name_error == '' &amp;&amp; profile_mode == 'rename'">The new name of {{ profile }}</span>
+                        <button class="primary" data-if="profile_mode == 'new'" data-event-click="profile_apply()">Create</button>
+                        <button class="primary" data-if="profile_mode == 'rename'" data-event-click="profile_apply()">Save</button>
+                        <button class="ghost" data-event-click="profile_cancel()">Cancel</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'delete'">
+                        <span class="ptext ask">Delete {{ profile }}? {{ profile_next }} will be in use.</span>
+                        <button class="primary" data-event-click="profile_apply()">Delete</button>
+                        <button class="ghost" data-event-click="profile_cancel()">Cancel</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'reset'">
+                        <span class="ptext ask">Reset {{ profile }} to the default settings? The VR API stays as it is.</span>
+                        <button class="primary" data-event-click="confirm_reset()">Reset</button>
+                        <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ============================================================ Resolution -->
@@ -417,7 +448,7 @@
             <div class="phead"><h1>Resolution</h1><button class="ghost" data-event-click="reset_defaults()">Reset to defaults</button></div>
             <p class="lead">How much the game renders, per eye. Sizes apply at the next game start.</p>
             <div class="confirm" data-if="ask_reset">
-                <span class="ctext">Reset all settings to defaults? The VR API stays as it is.</span>
+                <span class="ctext">Reset all settings of {{ profile }} to defaults? The VR API stays as it is.</span>
                 <button class="primary" data-event-click="confirm_reset()">Yes, reset</button>
                 <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
             </div>

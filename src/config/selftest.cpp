@@ -12,6 +12,7 @@
 #include "game_settings.h"
 #include "ini_file.h"
 #include "log_reader.h"
+#include "profiles.h"
 #include "settings.h"
 #include "update.h"
 
@@ -136,6 +137,7 @@ void TestUpdates(const fs::path& dir, const fs::path& mod) {
     const fs::path x64 = dir / L"x64";
     Write(mod / L"qvfr_config.exe", "gui 1");
     Write(mod / L"qvfr.ini", "[quad]\npreset=quality\n");
+    Write(mod / L"profiles" / L"Default.ini", "[quad]\npreset=quality\n");
     Write(mod / L"nvngx_dlssnr.dll", "player's model");
     const std::string proxy1 = Read(x64 / L"openvr_api.dll");
     // Version 2: another proxy and GUI, a new file, an ini (never installed).
@@ -144,6 +146,7 @@ void TestUpdates(const fs::path& dir, const fs::path& mod) {
     Write(pkg / L"x64" / L"qvfr" / L"qvfr_config.exe", "gui 2");
     Write(pkg / L"x64" / L"qvfr" / L"new" / L"added.txt", "added");
     Write(pkg / L"x64" / L"qvfr" / L"qvfr.ini", "[quad]\npreset=performance\n");
+    Write(pkg / L"x64" / L"qvfr" / L"profiles" / L"Default.ini", "[quad]\npreset=performance\n");
     if (!Expect(Zip(pkg, zip), "update: a test zip from tar.exe")) return;
 
     InstallResult res = InstallZip(mod, zip, "0.6.0");
@@ -151,6 +154,7 @@ void TestUpdates(const fs::path& dir, const fs::path& mod) {
     Expect(Read(x64 / L"openvr_api.dll") == "MZ...ams2-qvfr openvr_api.dll proxy, build 2" && Read(mod / L"qvfr_config.exe") == "gui 2" &&
                Read(mod / L"new" / L"added.txt") == "added",
            "update: the zip's files in place");
+    Expect(Read(mod / L"profiles" / L"Default.ini") == "[quad]\npreset=quality\n", "update: the player's profiles stay");
     Expect(Read(mod / L"qvfr.ini") == "[quad]\npreset=quality\n" && Read(mod / L"nvngx_dlssnr.dll") == "player's model",
            "update: the player's ini and files stay");
     Backup b;
@@ -230,6 +234,67 @@ void TestGameSettings(const fs::path& dir) {
     Expect(!error.empty() && Read(file) == "<Reflection></Reflection>", ("Switch to TAA: a file without the values stays (" + error + ")").c_str());
     error = SetGameTaa(dir / L"missing.xml", backup);
     Expect(!error.empty() && !ReadGameAa(dir / L"missing.xml").found, ("Switch to TAA: no file (" + error + ")").c_str());
+}
+
+void TestProfiles(const fs::path& dir) {
+    const fs::path folder = dir / L"profiles";
+    Expect(ListProfiles(folder).empty() && FreeProfileName(folder) == "Default", "profiles: none without the folder");
+
+    Expect(ProfileNameProblem("Wy\xC5\x9B" "cig 24h, 60 aut").empty() && !ProfileNameProblem("").empty() &&
+               !ProfileNameProblem("..\\qvfr").empty() && !ProfileNameProblem("a/b").empty() && !ProfileNameProblem("..").empty() &&
+               !ProfileNameProblem("nul").empty() && !ProfileNameProblem("Com1.old").empty() &&
+               !ProfileNameProblem("bad \xFF").empty() && !ProfileNameProblem(std::string(41, 'a')).empty(),
+           "profiles: names that cannot be files are refused");
+    Expect(TrimName("  a b ") == "a b" && TrimName("  ").empty() && SameProfile("\xC5\x9A" "A", "\xC5\x9B" "a"),
+           "profiles: names trimmed, case does not matter");
+
+    IniFile ini;
+    ini.LoadText(DefaultIniText());
+    Expect(ActiveProfile(ini).empty(), "profiles: the default ini has none");
+    ini.Set("profile", "name", "..\\..\\x");
+    Expect(ActiveProfile(ini).empty(), "profiles: a path in the ini is no name");
+    ini.Set("profile", "name", "Default");
+    Expect(StoreProfile(folder, "Default", ini).empty() && FreeProfileName(folder) == "Default 2", "profiles: stored");
+
+    // A second one from other settings; the VR API and the update choices change after it was stored.
+    const std::string race = "Wy\xC5\x9B" "cig";
+    IniFile other = ini;
+    WritePreset(other, 2);
+    WriteDlss(other, true);
+    other.Set("panel", "key", "0x72");
+    Expect(StoreProfile(folder, race, other).empty() && ListProfiles(folder) == std::vector<std::string>({"Default", race}),
+           "profiles: listed by name");
+    ini.Set("runtime", "path", "openvr");
+    ini.Set("runtime", "vectorxr_alert", "0");
+    ini.Set("update", "skip", "9.9.9");
+    Expect(UseProfile(folder, race, ini).empty() && ActiveProfile(ini) == race && Read(ini).preset == 2 && Read(ini).dlss &&
+               Read(ini).panelKey == 0x72,
+           "profiles: use takes every setting");
+    Expect(ini.GetOr("runtime", "path", "") == "openvr" && ini.GetOr("runtime", "vectorxr_alert", "") == "0" &&
+               ini.GetOr("update", "skip", "") == "9.9.9",
+           "profiles: use keeps [runtime] and the update choices");
+    Expect(ProfileSummary(ini) == "Quad views performance, DLSS", "profiles: summary");
+    Expect(StoreProfile(folder, race, ini).empty() && UseProfile(folder, "Default", ini).empty() && Read(ini).preset == 1 &&
+               !Read(ini).dlss && ini.GetOr("runtime", "path", "") == "openvr",
+           "profiles: back to the first");
+
+    // An install without a skipped version does not take the one stored in a profile.
+    IniFile bare;
+    bare.LoadText("[quad]\nmode=quad\n");
+    Expect(UseProfile(folder, race, bare).empty() && bare.GetOr("update", "skip", "?").empty() && Read(bare).openxr,
+           "profiles: keys the ini lacks go to their defaults");
+
+    const std::string text = ini.Text();
+    Expect(!UseProfile(folder, "Missing", ini).empty() && ini.Text() == text, "profiles: a missing one changes nothing");
+    Write(folder / L"Empty.ini", "\n");
+    Expect(!UseProfile(folder, "Empty", ini).empty() && ini.Text() == text, "profiles: an empty one changes nothing");
+
+    Expect(!RenameProfile(folder, race, "default").empty() && ListProfiles(folder).size() == 3, "profiles: rename replaces none");
+    Expect(RenameProfile(folder, "Default", "default").empty() && RenameProfile(folder, race, "Race").empty() &&
+               ListProfiles(folder) == std::vector<std::string>({"default", "Empty", "Race"}),
+           "profiles: renamed");
+    Expect(DeleteProfile(folder, "Empty").empty() && DeleteProfile(folder, "Empty").empty() && ListProfiles(folder).size() == 2,
+           "profiles: deleted");
 }
 
 }  // namespace
@@ -519,6 +584,12 @@ int RunSelfTest(const fs::path& dir) {
     const auto changed = ChangedRestartKeys(before, ini);
     Expect(changed.size() == 1 && changed[0] == "focus resolution", "focus resolution needs a restart");
 
+    IniFile sparse, full;
+    sparse.LoadText("[quad]\nmode=quad\n[dlaa]\nouter_render_scale=1.0\nfocus_render_scale=1.0\n");
+    full.LoadText(DefaultIniText());
+    Expect(ChangedRestartKeys(sparse, full).empty() && ChangedRestartKeys(full, sparse).empty(),
+           "a missing key is the default: no restart");
+
     ini.Set("quad", "new_key", "1");
     ini.Set("newsection", "a", "b");
     std::string v;
@@ -605,6 +676,7 @@ int RunSelfTest(const fs::path& dir) {
     }
     TestUpdates(dir, mod);
     TestGameSettings(dir);
+    TestProfiles(dir);
     printf("%s (%d failures)\n", g_fail ? "qvfr_config self-test FAILED" : "qvfr_config self-test OK", g_fail);
     return g_fail ? 1 : 0;
 }

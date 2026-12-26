@@ -225,7 +225,7 @@ std::wstring Lower(std::wstring s) {
 bool Protected(const std::wstring& rel) {
     const std::wstring l = Lower(rel);
     return l == L"x64\\qvfr\\qvfr.ini" || l.rfind(L"x64\\qvfr\\logs\\", 0) == 0 || l.rfind(L"x64\\qvfr\\update\\", 0) == 0 ||
-           l.rfind(L"x64\\qvfr\\backup\\", 0) == 0;
+           l.rfind(L"x64\\qvfr\\backup\\", 0) == 0 || l.rfind(L"x64\\qvfr\\profiles\\", 0) == 0;
 }
 
 std::string FolderName(const std::string& version) {

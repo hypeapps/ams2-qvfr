@@ -25,6 +25,8 @@
 
 #include <RmlUi/Core.h>
 #include <RmlUi/Core/Elements/ElementFormControl.h>
+#include <RmlUi/Core/Elements/ElementFormControlInput.h>
+#include <RmlUi/Core/Elements/ElementFormControlSelect.h>
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +49,7 @@
 #include "ini_file.h"
 #include "log_reader.h"
 #include "presets.h"
+#include "profiles.h"
 #include "settings.h"
 #include "shortcut_keys.h"
 #include "update.h"
@@ -195,6 +198,14 @@ struct DlssModeRow {
     int pct = 0;
 };
 
+// A profile in the list on the Settings page (profiles.h).
+struct ProfileRow {
+    std::string name, summary;
+    bool operator==(const ProfileRow&) const = default;
+};
+// What the profile card shows under the list: its actions, a name to type, or the question before Delete.
+enum class ProfileMode { Actions, New, Rename, Delete };
+
 constexpr size_t kLogLines = 400;  // the Log page shows the end of the log
 // Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Performance overlay, 6 DLSS.
 constexpr int kPages = 7;
@@ -224,13 +235,25 @@ struct Recording {
 };
 
 struct App {
-    fs::path home, iniPath, logDir;
+    fs::path home, iniPath, logDir, profileDir;
     IniFile ini;
     unsigned long long iniTime = 0;
     bool dirty = false;
     double lastSave = 0, lastPoll = -10;
     std::string saveError;
     Settings s;
+    // Profiles. The one in use has its name in the ini once there are any; until then qvfr.ini alone shows as "Default".
+    std::string profile;
+    bool storeProfile = false;  // its file does not have the last changes yet
+    std::vector<ProfileRow> profiles;
+    unsigned long long profilesTime = 0;  // the folder's, when the list was read
+    bool profilesChanged = false;         // the page's list is to be filled again
+    std::string listedProfile;            // the list's value as last filled; another one is the player's choice
+    ProfileMode profileMode = ProfileMode::Actions;
+    Rml::String profileName;              // the field
+    bool focusProfileName = false;
+    double holdListUntil = 0;             // until then the list keeps its place in the window
+    std::string nameError, profileError, storeError;
     // The game and the restart note: the ini as it was when the game was first seen running.
     bool game = false, haveStart = false;
     IniFile atStart;
@@ -300,7 +323,7 @@ void FollowSetting() {
 void Changed() {
     g.s = Read(g.ini);
     FollowSetting();
-    g.dirty = true;
+    g.dirty = g.storeProfile = true;
     g.askReset = false;
     Dirty();
 }
@@ -410,11 +433,150 @@ void PollRecording() {
 }
 
 void Reload() {
-    g.ini.Load(g.iniPath);
+    const bool loaded = g.ini.Load(g.iniPath);
     g.iniTime = FileTime(g.iniPath);
+    // An ini without a name (a new default one) becomes a profile of its own, so it replaces none of the others.
+    g.profile = ActiveProfile(g.ini);
+    if (g.profile.empty()) {
+        std::error_code ec;
+        g.profile = FreeProfileName(g.profileDir);
+        if (loaded && fs::exists(g.profileDir, ec) && g.ini.Set("profile", "name", g.profile)) g.dirty = true;
+    }
+    g.storeProfile = loaded;
     g.s = Read(g.ini);
     FollowSetting();
     Dirty();
+}
+
+// ---------------------------------------------------------------- profiles (profiles.h)
+
+bool ProfilesOn() { return !ActiveProfile(g.ini).empty(); }
+
+// The settings into the file of the profile in use, when there are profiles.
+bool StoreActive() {
+    std::string error;
+    if (ProfilesOn()) error = StoreProfile(g.profileDir, g.profile, g.ini);
+    g.storeProfile = !error.empty();
+    if (error != g.storeError) {
+        g.storeError = error;
+        Dirty();
+    }
+    return error.empty();
+}
+
+void RefreshProfiles() {
+    g.profilesTime = FileTime(g.profileDir);
+    std::vector<std::string> names = ListProfiles(g.profileDir);
+    if (std::none_of(names.begin(), names.end(), [](const std::string& n) { return SameProfile(n, g.profile); }))
+        names.insert(names.begin(), g.profile);
+    std::vector<ProfileRow> rows;
+    for (const std::string& name : names) {
+        IniFile ini = g.ini;
+        const bool read = SameProfile(name, g.profile) || ini.Load(ProfileFile(g.profileDir, name));
+        rows.push_back({name, read ? ProfileSummary(ini) : "Could not be read"});
+    }
+    if (rows == g.profiles) return;
+    g.profiles = std::move(rows);
+    g.profilesChanged = true;
+    Dirty();
+}
+
+// Before an action on the page: the newest settings (the headset panel may just have saved) are in the profile's file.
+bool BeginProfileAction() {
+    if (!g.dirty && FileTime(g.iniPath) != g.iniTime) Reload();
+    g.profileError.clear();
+    if (!ProfilesOn() && g.ini.Set("profile", "name", g.profile)) Changed();
+    return StoreActive();
+}
+
+void SetProfileMode(ProfileMode mode) {
+    g.profileMode = mode;
+    g.askReset = false;
+    g.nameError.clear();
+    g.focusProfileName = mode == ProfileMode::New || mode == ProfileMode::Rename;
+    Dirty();
+}
+
+bool HaveProfile(const std::string& name) {
+    return std::any_of(g.profiles.begin(), g.profiles.end(), [&](const ProfileRow& p) { return SameProfile(p.name, name); });
+}
+
+// The profile that Delete puts in use: the first of the others, "" when there is none.
+std::string NextProfile() {
+    for (const ProfileRow& p : g.profiles)
+        if (!SameProfile(p.name, g.profile)) return p.name;
+    return {};
+}
+
+// Other settings show or hide rows above the list, and the restart note comes with the next poll of the game.
+void HoldProfileList() { g.holdListUntil = Now() + 2.5; }
+
+bool SwitchProfile(const std::string& name) {
+    bool done = false;
+    if (BeginProfileAction()) {
+        g.profileError = UseProfile(g.profileDir, name, g.ini);
+        done = g.profileError.empty();
+        if (done) {
+            g.profile = name;
+            Changed();
+            HoldProfileList();
+        }
+    }
+    SetProfileMode(ProfileMode::Actions);
+    RefreshProfiles();
+    return done;
+}
+
+// Goes on in the profile the question named; the deleted one stays when that one cannot be read.
+void DeleteActive() {
+    const std::string old = g.profile, next = NextProfile();
+    if (next.empty() || !SwitchProfile(next)) return;
+    g.profileError = DeleteProfile(g.profileDir, old);
+    RefreshProfiles();
+    Dirty();
+}
+
+// The name in the field: for a copy of the settings in use, which is then in use, or for the profile in use.
+void ApplyProfileName() {
+    const std::string name = TrimName(g.profileName), old = g.profile;
+    const bool rename = g.profileMode == ProfileMode::Rename;
+    if (!rename && g.profileMode != ProfileMode::New) return;
+    RefreshProfiles();
+    g.nameError = ProfileNameProblem(name);
+    if (g.nameError.empty() && !(rename && SameProfile(name, old)))
+        for (const ProfileRow& p : g.profiles)
+            if (SameProfile(p.name, name)) g.nameError = "There is already a profile " + p.name;
+    if (g.nameError.empty() && BeginProfileAction()) {
+        g.nameError = rename ? RenameProfile(g.profileDir, old, name) : StoreProfile(g.profileDir, name, g.ini);
+        if (g.nameError.empty()) {
+            g.profile = name;
+            g.ini.Set("profile", "name", name);
+            Changed();
+            SetProfileMode(ProfileMode::Actions);
+        }
+    }
+    RefreshProfiles();
+    Dirty();
+}
+
+// The page's list. A choice counts once the list is closed, so the arrow keys pass over profiles without using them.
+void SyncProfileList(Rml::ElementDocument* doc) {
+    auto* list = rmlui_dynamic_cast<Rml::ElementFormControlSelect*>(doc->GetElementById("profile_list"));
+    if (!list || list->IsSelectBoxVisible()) return;
+    const std::string chosen = list->GetValue();
+    if (!g.listedProfile.empty() && chosen != g.listedProfile) {
+        if (HaveProfile(chosen) && !SameProfile(chosen, g.profile)) SwitchProfile(chosen);
+        g.profilesChanged = true;  // also when it failed: the list goes back
+    }
+    if (!g.profilesChanged) return;
+    g.profilesChanged = false;
+    list->RemoveAll();
+    for (const ProfileRow& p : g.profiles)
+        list->Add("<span class=\"pname\">" + Rml::StringUtilities::EncodeRml(p.name) + "</span><span class=\"psum\">" +
+                      Rml::StringUtilities::EncodeRml(p.summary) + "</span>",
+                  p.name);
+    for (const ProfileRow& p : g.profiles)
+        if (SameProfile(p.name, g.profile)) list->SetValue(g.listedProfile = p.name);
 }
 
 void LoadLog() {
@@ -646,6 +808,8 @@ void Poll() {
         Dirty();
     }
     if (!g.dirty && FileTime(g.iniPath) != g.iniTime) Reload();  // edited outside the GUI
+    if (g.storeProfile) StoreActive();
+    if (g.page == 0 && FileTime(g.profileDir) != g.profilesTime) RefreshProfiles();
     LoadGameAa();
     unsigned long long lt = 0;
     std::error_code ec;
@@ -1190,7 +1354,7 @@ void BindModel(Rml::Context* ctx) {
     c.Bind("page", &g.page);
     c.BindFunc("game", [](Rml::Variant& v) { v = g.game; });
     c.BindFunc("restart", [](Rml::Variant& v) { v = Rml::String(g.restart); });
-    c.BindFunc("save_error", [](Rml::Variant& v) { v = Rml::String(g.saveError); });
+    c.BindFunc("save_error", [](Rml::Variant& v) { v = Rml::String(g.saveError.empty() ? g.storeError : g.saveError); });
     c.BindEventCallback("open_url", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& args) {
         if (args.empty()) return;
         const Rml::String which = args[0].Get<Rml::String>();
@@ -1202,12 +1366,56 @@ void BindModel(Rml::Context* ctx) {
         if (url) ShellExecuteW(nullptr, L"open", url, nullptr, nullptr, SW_SHOWNORMAL);
     });
 
+    // --- Profiles.
+    c.Bind("profile_name", &g.profileName);
+    c.BindFunc("profile", [](Rml::Variant& v) { v = Rml::String(g.profile); });
+    c.BindFunc("profile_next", [](Rml::Variant& v) { v = Rml::String(NextProfile()); });
+    c.BindFunc("profile_mode", [](Rml::Variant& v) {
+        v = Rml::String(g.profileMode == ProfileMode::New      ? "new"
+                        : g.profileMode == ProfileMode::Rename ? "rename"
+                        : g.profileMode == ProfileMode::Delete ? "delete"
+                        : g.askReset                           ? "reset"
+                                                               : "actions");
+    });
+    c.BindFunc("name_error", [](Rml::Variant& v) { v = Rml::String(g.nameError); });
+    c.BindFunc("profile_error", [](Rml::Variant& v) { v = Rml::String(g.profileError.empty() ? g.storeError : g.profileError); });
+    c.BindEventCallback("profile_new", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        size_t n = g.profiles.size() + 1;
+        while (HaveProfile("Profile " + std::to_string(n))) ++n;
+        g.profileName = "Profile " + std::to_string(n);
+        SetProfileMode(ProfileMode::New);
+    });
+    c.BindEventCallback("profile_rename", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        g.profileName = g.profile;
+        SetProfileMode(ProfileMode::Rename);
+    });
+    c.BindEventCallback("profile_delete", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        RefreshProfiles();
+        if (!NextProfile().empty()) SetProfileMode(ProfileMode::Delete);
+    });
+    c.BindEventCallback("profile_cancel", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        SetProfileMode(ProfileMode::Actions);
+    });
+    c.BindEventCallback("profile_apply", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        if (g.profileMode == ProfileMode::Delete) DeleteActive();
+        else ApplyProfileName();
+    });
+    // The field: Enter (a change event with "linebreak") applies the name, Escape cancels.
+    c.BindEventCallback("profile_enter", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        if (!e.GetParameter<bool>("linebreak", false)) return;
+        if (auto* f = rmlui_dynamic_cast<Rml::ElementFormControl*>(e.GetCurrentElement())) g.profileName = f->GetValue();
+        ApplyProfileName();
+    });
+    c.BindEventCallback("profile_key", [](Rml::DataModelHandle, Rml::Event& e, const Rml::VariantList&) {
+        if (e.GetParameter<int>("key_identifier", 0) == Rml::Input::KI_ESCAPE) SetProfileMode(ProfileMode::Actions);
+    });
+
     // --- Reset to the defaults (asked first): the default qvfr.ini, keeping the VR API (part of the install, not a
-    // preference).
+    // preference) and which profile it is.
     c.BindFunc("ask_reset", [](Rml::Variant& v) { v = g.askReset; });
     c.BindEventCallback("reset_defaults", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
+        SetProfileMode(ProfileMode::Actions);
         g.askReset = true;
-        Dirty();
     });
     c.BindEventCallback("cancel_reset", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         g.askReset = false;
@@ -1216,7 +1424,7 @@ void BindModel(Rml::Context* ctx) {
     c.BindEventCallback("confirm_reset", [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
         if (!g.askReset) return;
         const std::string path = g.ini.GetOr("runtime", "path", "openxr");
-        const bool check = CheckOn(), pre = PreReleasesOn();
+        const bool check = CheckOn(), pre = PreReleasesOn(), profiles = ProfilesOn();
         const std::string skip = g.ini.GetOr("update", "skip", "");
         g.ini.LoadText(DefaultIniText());
         g.ini.Set("runtime", "path", path);
@@ -1224,7 +1432,9 @@ void BindModel(Rml::Context* ctx) {
         if (!check) g.ini.Set("update", "check", "0");
         if (pre) g.ini.Set("update", "prereleases", "1");
         if (!skip.empty()) g.ini.Set("update", "skip", skip);
+        if (profiles) g.ini.Set("profile", "name", g.profile);
         Changed();
+        HoldProfileList();
     });
 
     // --- Updates (update.h): the banner on every page and the Updates card on the Files page.
@@ -1542,6 +1752,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     g.iniPath = g.home / L"qvfr.ini";
     g.logDir = g.home / L"logs";
+    g.profileDir = g.home / L"profiles";
     std::error_code ec;
     if (!fs::exists(g.iniPath, ec)) {
         IniFile d;
@@ -1554,6 +1765,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LoadGameAa(true);
     LoadLog();
     CheckNow();
+    RefreshProfiles();
 
     (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);  // PngToTga
     if (!Backend::Initialize(kTitle, 1160, 840, true)) {
@@ -1601,9 +1813,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         onLog = g.page == 4;
         const bool switched = g.page != shownPage && main;
         if (switched) pageScroll[shownPage] = main->GetScrollTop();  // still the old page's layout
+        if (switched && g.page == 0) RefreshProfiles();
+        SyncProfileList(doc);
+        Rml::Element* held = main && !switched && g.page == 0 && Now() < g.holdListUntil ? doc->GetElementById("profile_list") : nullptr;
+        const float heldTop = held ? held->GetAbsoluteTop() : 0, heldScroll = held ? main->GetScrollTop() : 0;
         ctx->Update();
         if (switched) main->SetScrollTop(pageScroll[g.page]);
+        // Only when the rows above it changed: the player may be scrolling.
+        if (held && std::fabs(held->GetAbsoluteTop() + main->GetScrollTop() - heldTop - heldScroll) > 0.5f)
+            main->SetScrollTop(main->GetScrollTop() + held->GetAbsoluteTop() - heldTop);
         shownPage = g.page;
+        if (g.focusProfileName) {  // the field that just appeared takes the keys, its text selected
+            if (auto* f = rmlui_dynamic_cast<Rml::ElementFormControlInput*>(doc->GetElementById("profile_name"))) {
+                f->Focus();
+                f->Select();
+            }
+            g.focusProfileName = false;
+        }
         if (g.scrollLog && g.page == 4) {  // after the layout of the new lines: show the end of the log
             if (Rml::Element* box = doc->GetElementById("logbox")) box->SetScrollTop(box->GetScrollHeight());
             g.scrollLog = false;
@@ -1616,6 +1842,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // files mixed.
     while (g.job && g.job->kind != UpdateJob::Kind::Check && !g.job->done) Sleep(50);
     if (g.dirty) g.ini.Save(g.iniPath);
+    if (g.storeProfile) StoreActive();
     if (trace.f) fclose(trace.f);
     Rml::Shutdown();
     Backend::Shutdown();
