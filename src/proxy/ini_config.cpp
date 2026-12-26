@@ -234,6 +234,11 @@ Config ReadConfig(const fs::path& ini) {
         Log("Settings: [quad] gaze_hold_s=%.2f outside 0..10, using 0.6", c.gazeHoldS);
         c.gazeHoldS = 0.6f;
     }
+    c.mirrorsEvery = IniInt(ini, L"quad", L"mirrors_every", c.mirrorsEvery);
+    if (c.mirrorsEvery < 1 || c.mirrorsEvery > 4) {
+        Log("Settings: [quad] mirrors_every=%d outside 1..4, using 1", c.mirrorsEvery);
+        c.mirrorsEvery = 1;
+    }
     c.quadCompose = IniInt(ini, L"quad", L"compose", 1) != 0;
     c.quadMarginPx = IniInt(ini, L"quad", L"margin_px", c.quadMarginPx);
     if (c.quadMarginPx < 0 || c.quadMarginPx > 512) {
@@ -243,13 +248,13 @@ Config ReadConfig(const fs::path& ini) {
     if (c.quadMode != QuadMode::Off)
         Log("Settings: [quad] mode=%s preset=%s peripheral_multiplier=%.3f focus_multiplier=%.3f focus_section=%.3f x %.3f "
             "fixed_section=%.3f x %.3f focus_offset=(%.3f, %.3f) fixed_offset=(%.3f, %.3f) "
-            "smoothen_focus_view_edges=%.3f%s follow_gaze=%d gaze_hold_s=%.2f compose=%d margin_px=%d probe_frames=%d "
+            "smoothen_focus_view_edges=%.3f%s follow_gaze=%d gaze_hold_s=%.2f mirrors_every=%d compose=%d margin_px=%d probe_frames=%d "
             "probe_engine=%d probe_d3d=%d shot_modifier=0x%X shot_key=0x%X shot_auto_s=%.1f shot_full=%d "
             "shot_bench_s=%.1f",
             QuadModeName(c.quadMode), c.preset.c_str(), c.peripheralMultiplier, c.focusMultiplier, c.focusSectionX, c.focusSectionY,
             c.fixedSectionX, c.fixedSectionY, c.focusOffsetX, c.focusOffsetY, c.fixedOffsetX, c.fixedOffsetY,
             c.smoothen, c.legacyEdge ? " (overridden by the pre-M7 feather_px)" : "", c.followGaze, c.gazeHoldS,
-            c.quadCompose, c.quadMarginPx, c.probeFrames, c.probeEngine, c.probeD3D, c.shotKeyMod, c.shotKey,
+            c.mirrorsEvery, c.quadCompose, c.quadMarginPx, c.probeFrames, c.probeEngine, c.probeD3D, c.shotKeyMod, c.shotKey,
             c.shotAutoS, c.shotFull, c.shotBenchS);
     if (c.quadMode == QuadMode::Quad && c.expMode != ExpMode::Off) {
         Log("Settings: [experiment] mode=%s ignored: [quad] mode=quad sets the size and projection itself",
@@ -752,6 +757,7 @@ bool ReloadConfig(bool force) {
     c.quadFeatherPx = n.quadFeatherPx;
     c.followGaze = n.followGaze;
     c.gazeHoldS = n.gazeHoldS;
+    c.mirrorsEvery = n.mirrorsEvery;
     c.quadCompose = n.quadCompose;
     c.quadMarginPx = n.quadMarginPx;
     c.shotKeyMod = n.shotKeyMod;
@@ -842,13 +848,13 @@ bool ReloadConfig(bool force) {
     c.mvrVelocityRecordSkip = n.mvrVelocityRecordSkip;
     Log("Settings reloaded (live): stats_interval_s=%d | benchmark modifier=0x%X key=0x%X delay_s=%.1f duration_s=%.1f "
         "freeze_pose=%d beep=%d | gaze read=%d | quad focus_offset=(%.3f, %.3f) fixed_offset=(%.3f, %.3f) "
-        "smoothen_focus_view_edges=%.3f%s follow_gaze=%d gaze_hold_s=%.2f compose=%d margin_px=%d shot_modifier=0x%X "
+        "smoothen_focus_view_edges=%.3f%s follow_gaze=%d gaze_hold_s=%.2f mirrors_every=%d compose=%d margin_px=%d shot_modifier=0x%X "
         "shot_key=0x%X shot_auto_s=%.1f | debug overlay=%d clones=%d clones_viewport_fix=%d clones_bind_fix=%d "
         "shot_clones=%d focus_cull=%d sun_effects=%d taa_views=%d task_profile=%d hook_profile=%d mvr_jitter_fix=%d mvr_early=%d mvr_shot_compare=%d mvr_forward_test=%d mvr_forward=%d keys 0x%X+0x%X, "
         "0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X%s%s",
         c.statsIntervalS, c.benchKeyMod, c.benchKey, c.benchDelayS, c.benchDurationS, c.benchFreezePose, c.benchBeep,
         c.gazeRead, c.focusOffsetX, c.focusOffsetY, c.fixedOffsetX, c.fixedOffsetY, c.smoothen,
-        c.legacyEdge ? " (pre-M7 feather_px instead)" : "", c.followGaze, c.gazeHoldS, c.quadCompose, c.quadMarginPx,
+        c.legacyEdge ? " (pre-M7 feather_px instead)" : "", c.followGaze, c.gazeHoldS, c.mirrorsEvery, c.quadCompose, c.quadMarginPx,
         c.shotKeyMod, c.shotKey, c.shotAutoS, c.overlay, c.clones, c.clonesViewportFix, c.clonesBindFix, c.shotClones,
         c.focusCull, c.sunEffects, c.taaViews, c.taskProfile, c.hookProfile, c.mvrJitterFix, c.mvrEarly, c.mvrShotCompare, c.mvrForwardTest, c.mvrForward, c.overlayKeyMod, c.overlayKey,
         c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey, c.gazeKeyMod, c.gazeKey, c.clonesKeyMod, c.clonesKey,

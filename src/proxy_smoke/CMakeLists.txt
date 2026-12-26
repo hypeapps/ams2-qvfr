@@ -8,7 +8,7 @@ add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp xr_order_smoke.cpp framege
                ../proxy/modern_vr.cpp ../proxy/framegen_share.cpp ../proxy/xr_layer_order.cpp sun_fx_smoke.cpp
                mvr_vs_smoke.cpp mvr_ps_smoke.cpp mvr_pass_smoke.cpp mvr_forward_smoke.cpp mvr_motion_smoke.cpp
                framegen_inputs_smoke.cpp framegen_warp_smoke.cpp ../proxy/framegen_warp.cpp
-               ../proxy/framegen_capture.cpp ../proxy/framegen_flow.cpp framegen_replay.cpp far_plane_smoke.cpp
+               ../proxy/framegen_capture.cpp ../proxy/framegen_flow.cpp framegen_replay.cpp far_plane_smoke.cpp mirror_rate_smoke.cpp
                dlaa_displays_smoke.cpp windscreen_smoke.cpp fixation_smoke.cpp sr_carry_smoke.cpp taa_fix_smoke.cpp jitter_seq_smoke.cpp
                nr_bridge_smoke.cpp samplers_smoke.cpp context_hooks_smoke.cpp ../proxy/compose.cpp ../proxy/ini_config.cpp ../proxy/live_cfg.cpp
                live_track_mesh_smoke.cpp panel_smoke.cpp ../proxy/panel_ui.cpp
