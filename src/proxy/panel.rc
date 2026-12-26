@@ -4,3 +4,6 @@ PANEL_FONT_BODY_400 RCDATA "../../third_party/fonts/inter/Inter-Regular.ttf"
 PANEL_FONT_BODY_600 RCDATA "../../third_party/fonts/inter/Inter-SemiBold.ttf"
 PANEL_FONT_HEAD_600 RCDATA "../../third_party/fonts/barlowcondensed/BarlowCondensed-SemiBold.ttf"
 PANEL_FONT_HEAD_700 RCDATA "../../third_party/fonts/barlowcondensed/BarlowCondensed-Bold.ttf"
+// Version 6 of the common controls for the VectorXR alert (vectorxr_alert.cpp). Windows applies only manifest 2 of a DLL
+// on its own, so this one changes nothing until the alert activates it.
+3 24 "common_controls.manifest"

@@ -3,6 +3,7 @@
 #include "common.h"
 #include "diag.h"
 #include "framegen.h"
+#include "vectorxr_alert.h"
 #include "xr_layer.h"
 #include "xr_layer_order.h"
 
@@ -18,6 +19,7 @@ namespace {
 bool g_openxr = false;
 bool g_passthrough = false;
 std::wstring g_backend;
+HMODULE g_self = nullptr;
 
 std::wstring GetEnv(const wchar_t* name) {
     wchar_t buf[4096];
@@ -98,6 +100,16 @@ void CheckToolkit() {
                  extra.c_str());
 }
 
+void CheckVectorXr() {
+    diag::Set("VectorXR", "on");
+    diag::Report(diag::Level::Warning, "vectorxr",
+                 "VectorXR is on. On some PCs the picture in the headset stutters with it. If it does on yours, disable "
+                 "VectorXR and restart the game.");
+    static bool shown = false;  // the layer can be in both registry roots
+    if (!shown && !g_passthrough && Cfg().vectorXrAlert && Cfg().warningBox) vectorxr::ShowAlert(g_self);
+    shown = true;
+}
+
 void LogImplicitLayers(HKEY root, const char* rootName) {
     HKEY key = nullptr;
     if (RegOpenKeyExW(root, L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit", 0, KEY_READ, &key) != ERROR_SUCCESS) {
@@ -120,6 +132,7 @@ void LogImplicitLayers(HKEY root, const char* rootName) {
         list += (list.empty() ? "" : ", ") + shortName;
         if (!on) continue;
         const std::wstring lower = Lower(name);
+        if (lower.find(L"xr_apilayer_dienertech_vectorxr") != std::wstring::npos) CheckVectorXr();
         if (lower.find(L"xr_apilayer_mbucchia_toolkit") != std::wstring::npos) CheckToolkit();
         if (lower.find(L"quad-views-foveated") != std::wstring::npos)
             diag::Report(diag::Level::Info, "mbucchia-quad-views",
@@ -253,6 +266,7 @@ void LogActiveRuntime() {
 // x64\qvfr\opencomposite\ = OpenComposite, x64\qvfr\XR_APILAYER_AMS2QVFR_eye_gaze.json = the layer manifest (shipped,
 // library_path "..\openvr_api.dll" relative to it). The mod never chooses the OpenXR runtime.
 std::wstring Prepare(HMODULE self) {
+    g_self = self;
     wchar_t selfPath[MAX_PATH] = {};
     DWORD n = GetModuleFileNameW(self, selfPath, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return {};

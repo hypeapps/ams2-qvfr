@@ -67,7 +67,8 @@ set(QVFR_RML_BACKENDS ${PROJECT_SOURCE_DIR}/third_party/rmlui-6.3/Backends)
 set_source_files_properties(${QVFR_RML_BACKENDS}/RmlUi_Renderer_DX11.cpp PROPERTIES COMPILE_OPTIONS "/wd4005")
 file(GLOB QVFR_PANEL_FONTS "${PROJECT_SOURCE_DIR}/third_party/fonts/inter/*.ttf"
      "${PROJECT_SOURCE_DIR}/third_party/fonts/barlowcondensed/*.ttf")
-set_source_files_properties(panel.rc PROPERTIES OBJECT_DEPENDS "${QVFR_PANEL_FONTS}")
+set_source_files_properties(panel.rc PROPERTIES OBJECT_DEPENDS
+  "${QVFR_PANEL_FONTS};${CMAKE_CURRENT_SOURCE_DIR}/common_controls.manifest")
 
 add_library(qvfr_proxy SHARED
   exports.cpp
@@ -80,6 +81,7 @@ add_library(qvfr_proxy SHARED
   callers.cpp
   modern_vr.cpp
   runtime.cpp
+  vectorxr_alert.cpp
   xr_layer.cpp
   xr_layer_order.cpp
   fps_hud.cpp
