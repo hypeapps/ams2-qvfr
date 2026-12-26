@@ -133,14 +133,16 @@ add_custom_command(
 set(QVFR_DISPLAYREDRAW_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/display_redraw.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h
-         ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h
+         ${QVFR_SHADER_OUT}/display_redraw_full_vs.h ${QVFR_SHADER_OUT}/display_redraw_depth_ps.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSCover /Vn kDisplayCoverPS
           /Fh ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h ${QVFR_DISPLAYREDRAW_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFill /Vn kDisplayFillCS
           /Fh ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_DISPLAYREDRAW_HLSL}
-  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSDepth /Vn kDisplayDepthCS
-          /Fh ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h ${QVFR_DISPLAYREDRAW_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSFull /Vn kDisplayFullVS
+          /Fh ${QVFR_SHADER_OUT}/display_redraw_full_vs.h ${QVFR_DISPLAYREDRAW_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSDepth /Vn kDisplayDepthPS
+          /Fh ${QVFR_SHADER_OUT}/display_redraw_depth_ps.h ${QVFR_DISPLAYREDRAW_HLSL}
   DEPENDS ${QVFR_DISPLAYREDRAW_HLSL}
   COMMENT "fxc display_redraw.hlsl"
   VERBATIM)
@@ -181,7 +183,8 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
             ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h
             ${QVFR_SHADER_OUT}/fixation_depth_cs.h ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h
-            ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h)
+            ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_SHADER_OUT}/display_redraw_full_vs.h
+            ${QVFR_SHADER_OUT}/display_redraw_depth_ps.h)
 target_include_directories(qvfr_render_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 add_library(qvfr_render STATIC

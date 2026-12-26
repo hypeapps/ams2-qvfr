@@ -16,8 +16,9 @@
 #include "clones.h"
 #include "common.h"
 #include "display_redraw_cover_ps.h"  // kDisplayCoverPS (fxc from shaders/display_redraw.hlsl)
-#include "display_redraw_depth_cs.h"  // kDisplayDepthCS
+#include "display_redraw_depth_ps.h"  // kDisplayDepthPS
 #include "display_redraw_fill_cs.h"   // kDisplayFillCS
+#include "display_redraw_full_vs.h"   // kDisplayFullVS
 #include "dlaa.h"
 #include "gpu.h"
 #include "mvr_pass.h"
@@ -83,13 +84,14 @@ struct Target {
     ID3D11RenderTargetView *colorRtv = nullptr, *coverRtv = nullptr;
     ID3D11UnorderedAccessView* colorUav = nullptr;
     ID3D11ShaderResourceView *colorSrv = nullptr, *coverSrv = nullptr;
-    // The depth of the test (slice 0 all in front: nothing of view 0 is drawn) and the texture its last slice comes from.
-    ID3D11Texture2D *depth = nullptr, *depthIn = nullptr;
-    ID3D11DepthStencilView* depthDsv = nullptr;
-    ID3D11UnorderedAccessView* depthUav = nullptr;
+    // The depth of the test: all slices, slice 0 of two (all in front: nothing of view 0 is drawn), the last one (the
+    // scene's).
+    ID3D11Texture2D* depth = nullptr;
+    ID3D11DepthStencilView *depthDsv = nullptr, *firstDsv = nullptr, *lastDsv = nullptr;
     uint64_t frame = ~0ull;  // the frame of its content
     bool own = false;     // drawn in the view's own group
     bool taken = false;   // Result gave it to the displays pass
+    bool filled = false;  // the scene lies under the displays (Fill)
     int draws = 0;
 };
 constexpr int kStereo = 2;
@@ -109,7 +111,7 @@ struct Mips {
 };
 std::vector<Mips> g_mips;
 
-// The scene's target before the first display (render size), and its depth.
+// The scene's target before the first blended display (render size), and its depth when the game's cannot be read in place.
 struct Scene {
     UINT w = 0, h = 0;
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
@@ -120,20 +122,21 @@ Scene g_scene, g_sceneDepth;
 
 ID3D11Device* g_dev = nullptr;
 ID3D11PixelShader* g_coverPs = nullptr;
-ID3D11ComputeShader *g_fillCs = nullptr, *g_depthCs = nullptr;
-ID3D11DepthStencilState* g_dss[2] = {};  // depth test on (LESS_EQUAL), without and with writes
-ID3D11Buffer* g_fillCb = nullptr;
+ID3D11ComputeShader* g_fillCs = nullptr;
+ID3D11VertexShader* g_fullVs = nullptr;
+ID3D11PixelShader* g_depthPs = nullptr;
+// Depth test on (LESS_EQUAL), without and with writes; no test, writes on (the scene's depth going in).
+ID3D11DepthStencilState* g_dss[3] = {};
+ID3D11Buffer *g_fillCb = nullptr, *g_depthBuf = nullptr;
+ID3D11ShaderResourceView* g_depthParams = nullptr;
 bool g_shadersFailed = false;
 ID3D11SamplerState *g_samplerFor = nullptr, *g_sampler = nullptr;  // the game's (referenced) and it without the bias
 
-// The latest views in PS slot 0 and whether each may be a display's texture. A view's address may be another one's
-// later: the entries are forgotten every 64 frames, and a hit is checked again.
-struct Seen {
-    ID3D11ShaderResourceView* v = nullptr;
-    uint32_t epoch = 0;
-    bool display = false;
-};
-Seen g_seen[256];
+// The views seen in PS slot 0 that are no display's texture: every draw asks, a pass has thousands of draws and hundreds
+// of views. An entry is the view's address and the low bits of its slot's epoch. An address may be another view's later,
+// so each entry is forgotten within 128 frames, a few slots per frame.
+constexpr uint32_t kSeen = 4096;
+uint64_t g_seen[kSeen];
 
 uint64_t g_draws[3] = {}, g_own = 0, g_used[3] = {};
 struct Skip {
@@ -156,9 +159,9 @@ void Skipped(const char* why) {
 }
 
 void ReleaseTarget(Target& t) {
-    Rel(t.depthUav);
     Rel(t.depthDsv);
-    Rel(t.depthIn);
+    Rel(t.firstDsv);
+    Rel(t.lastDsv);
     Rel(t.depth);
     Rel(t.colorSrv);
     Rel(t.coverSrv);
@@ -187,13 +190,16 @@ void ReleaseAll() {
     ReleaseScene(g_sceneDepth);
     Rel(g_coverPs);
     Rel(g_fillCs);
-    Rel(g_depthCs);
+    Rel(g_fullVs);
+    Rel(g_depthPs);
+    Rel(g_depthParams);
+    Rel(g_depthBuf);
     for (auto*& d : g_dss) Rel(d);
     Rel(g_fillCb);
     Rel(g_samplerFor);
     Rel(g_sampler);
     Rel(g_dev);
-    for (Seen& s : g_seen) s = Seen{};
+    memset(g_seen, 0, sizeof(g_seen));
     g_shadersFailed = false;
 }
 
@@ -241,16 +247,20 @@ bool LooksLikeDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v) {
     return !IsViewTexture(d.Width, d.Height, views, n);
 }
 
-bool IsDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v) {
-    const uint32_t epoch = (uint32_t)(FrameNow() / 64) + 1;
-    Seen& s = g_seen[((uintptr_t)v >> 5) % 256];
-    if (s.v == v && s.epoch == epoch && !s.display) return false;
-    s = {v, epoch, LooksLikeDisplay(c, v)};
-    return s.display;
+bool IsDisplay(ID3D11DeviceContext* c, ID3D11ShaderResourceView* v, uint64_t frame) {
+    const uint64_t a = (uintptr_t)v;
+    const uint32_t i = (uint32_t)((a >> 4) * 0x9E3779B1u) >> 20;
+    static_assert(kSeen == 1u << 12);
+    const uint64_t key = (a << 16) | ((((frame + (i & 127)) >> 7) + 1) & 0xFFFF);
+    if (g_seen[i] == key) return false;
+    if (LooksLikeDisplay(c, v)) return true;
+    g_seen[i] = key;
+    return false;
 }
 
 bool EnsureShaders() {
-    if (g_coverPs && g_fillCs && g_depthCs && g_fillCb && g_dss[0] && g_dss[1]) return true;
+    if (g_coverPs && g_fillCs && g_fullVs && g_depthPs && g_fillCb && g_depthParams && g_dss[0] && g_dss[1] && g_dss[2])
+        return true;
     if (g_shadersFailed) return false;
     D3D11_BUFFER_DESC bd{};
     bd.ByteWidth = 48;
@@ -258,16 +268,29 @@ bool EnsureShaders() {
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(g_dev->CreatePixelShader(kDisplayCoverPS, sizeof(kDisplayCoverPS), nullptr, &g_coverPs)) ||
         FAILED(g_dev->CreateComputeShader(kDisplayFillCS, sizeof(kDisplayFillCS), nullptr, &g_fillCs)) ||
-        FAILED(g_dev->CreateComputeShader(kDisplayDepthCS, sizeof(kDisplayDepthCS), nullptr, &g_depthCs)) ||
+        FAILED(g_dev->CreateVertexShader(kDisplayFullVS, sizeof(kDisplayFullVS), nullptr, &g_fullVs)) ||
+        FAILED(g_dev->CreatePixelShader(kDisplayDepthPS, sizeof(kDisplayDepthPS), nullptr, &g_depthPs)) ||
         FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fillCb))) {
         g_shadersFailed = true;
         Log("Displays: ERROR: the shaders of the second draw could not be made");
         return false;
     }
+    bd.ByteWidth = 32;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.NumElements = 2;
+    if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_depthBuf)) ||
+        FAILED(g_dev->CreateShaderResourceView(g_depthBuf, &sd, &g_depthParams))) {
+        g_shadersFailed = true;
+        Log("Displays: ERROR: the constants of the second draw could not be made");
+        return false;
+    }
     D3D11_DEPTH_STENCIL_DESC dd{};
     dd.DepthEnable = TRUE;
-    dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
+        dd.DepthFunc = i == 2 ? D3D11_COMPARISON_ALWAYS : D3D11_COMPARISON_LESS_EQUAL;
         dd.DepthWriteMask = i ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
         if (FAILED(g_dev->CreateDepthStencilState(&dd, &g_dss[i]))) {
             g_shadersFailed = true;
@@ -313,22 +336,18 @@ bool EnsureTarget(Target& t, int eye, UINT w, UINT h, UINT slices, DXGI_FORMAT f
     if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.color, &sd, &t.colorSrv);
     sd.Format = DXGI_FORMAT_R8_UNORM;
     if (SUCCEEDED(hr)) hr = g_dev->CreateShaderResourceView(t.cover, &sd, &t.coverSrv);
-    // A depth target cannot be written by a compute shader: a second texture of the same family takes its result.
-    d.Format = DXGI_FORMAT_R32_TYPELESS;
+    d.Format = DXGI_FORMAT_D32_FLOAT;
     d.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     if (SUCCEEDED(hr)) hr = g_dev->CreateTexture2D(&d, nullptr, &t.depth);
-    d.ArraySize = 1;
-    d.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    if (SUCCEEDED(hr)) hr = g_dev->CreateTexture2D(&d, nullptr, &t.depthIn);
     D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
     dd.Format = DXGI_FORMAT_D32_FLOAT;
     dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
     dd.Texture2DArray = {0, 0, slices};
     if (SUCCEEDED(hr)) hr = g_dev->CreateDepthStencilView(t.depth, &dd, &t.depthDsv);
-    ud.Format = DXGI_FORMAT_R32_FLOAT;
-    ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-    ud.Texture2D.MipSlice = 0;
-    if (SUCCEEDED(hr)) hr = g_dev->CreateUnorderedAccessView(t.depthIn, &ud, &t.depthUav);
+    dd.Texture2DArray = {0, slices - 1, 1};
+    if (SUCCEEDED(hr)) hr = g_dev->CreateDepthStencilView(t.depth, &dd, &t.lastDsv);
+    dd.Texture2DArray = {0, 0, 1};
+    if (SUCCEEDED(hr) && slices > 1) hr = g_dev->CreateDepthStencilView(t.depth, &dd, &t.firstDsv);
     if (FAILED(hr)) {
         ReleaseTarget(t);
         Log("Displays: ERROR: targets %ux%u x%u format %d failed (0x%08lX)", w, h, slices, (int)fmt, (unsigned long)hr);
@@ -467,20 +486,13 @@ bool DepthFormats(DXGI_FORMAT f, DXGI_FORMAT& tex, DXGI_FORMAT& view) {
     }
 }
 
-// The scene's target `src` (subresource `sub`) before the first display into the target's last slice, enlarged; its depth
-// `depth` (`depthSub`) the same way.
-bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXGI_FORMAT fmt, ID3D11Texture2D* depth,
-          UINT depthSub, UINT fw, UINT fh, const float shift[2]) {
-    D3D11_TEXTURE2D_DESC zd{};
-    depth->GetDesc(&zd);
-    DXGI_FORMAT tex{}, view{};
-    if (!DepthFormats(zd.Format, tex, view) || !EnsureScene(g_sceneDepth, zd.Width, zd.Height, tex, view) ||
-        !EnsureScene(g_scene, fw, fh, fmt, fmt))
-        return false;
+// The scene's target `src` (subresource `sub`) before the first blended display into the target's last slice, enlarged,
+// where no display lies yet.
+bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXGI_FORMAT fmt, UINT fw, UINT fh,
+          const float shift[2]) {
+    if (!EnsureScene(g_scene, fw, fh, fmt, fmt)) return false;
     const D3D11_BOX box{0, 0, 0, fw, fh, 1};
     c->CopySubresourceRegion(g_scene.tex, 0, 0, 0, 0, src, sub, &box);
-    // A depth target is copied as a whole subresource only.
-    c->CopySubresourceRegion(g_sceneDepth.tex, 0, 0, 0, 0, depth, depthSub, nullptr);
     struct {
         float toRender[2], shift[2];
         uint32_t renderSize[2], outSize[2], slice, pad[3];
@@ -489,31 +501,107 @@ bool Fill(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* src, UINT sub, DXG
     c->UpdateSubresource(g_fillCb, 0, nullptr, &cb, 0, 0);
     ID3D11ComputeShader* cs = nullptr;
     ID3D11Buffer* oldCb = nullptr;
-    ID3D11ShaderResourceView* oldSrv = nullptr;
+    ID3D11ShaderResourceView* oldSrv[2] = {};
     ID3D11UnorderedAccessView* oldUav = nullptr;
     c->CSGetShader(&cs, nullptr, nullptr);
     c->CSGetConstantBuffers(0, 1, &oldCb);
-    c->CSGetShaderResources(0, 1, &oldSrv);
+    c->CSGetShaderResources(0, 2, oldSrv);
     c->CSGetUnorderedAccessViews(0, 1, &oldUav);
+    ID3D11ShaderResourceView* in[2] = {g_scene.srv, t.coverSrv};
     c->CSSetConstantBuffers(0, 1, &g_fillCb);
     c->CSSetShader(g_fillCs, nullptr, 0);
-    c->CSSetShaderResources(0, 1, &g_scene.srv);
+    c->CSSetShaderResources(0, 2, in);
     c->CSSetUnorderedAccessViews(0, 1, &t.colorUav, nullptr);
     c->Dispatch((t.w + 7) / 8, (t.h + 7) / 8, 1);
-    c->CSSetShader(g_depthCs, nullptr, 0);
-    c->CSSetShaderResources(0, 1, &g_sceneDepth.srv);
-    c->CSSetUnorderedAccessViews(0, 1, &t.depthUav, nullptr);
-    c->Dispatch((t.w + 7) / 8, (t.h + 7) / 8, 1);
     c->CSSetUnorderedAccessViews(0, 1, &oldUav, nullptr);
-    c->CSSetShaderResources(0, 1, &oldSrv);
+    c->CSSetShaderResources(0, 2, oldSrv);
     c->CSSetConstantBuffers(0, 1, &oldCb);
     c->CSSetShader(cs, nullptr, 0);
     Rel(cs);
     Rel(oldCb);
-    Rel(oldSrv);
+    for (auto*& v : oldSrv) Rel(v);
     Rel(oldUav);
-    c->ClearDepthStencilView(t.depthDsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
-    c->CopySubresourceRegion(t.depth, t.slices - 1, 0, 0, 0, t.depthIn, 0, nullptr);
+    return true;
+}
+
+// The scene's depth `depth` (array slice `slice`) into the target's last slice, enlarged; slice 0 of two all in front. Leaves
+// the pass's targets unbound, the viewport, the depth state and PS slot 0 changed (Redraw sets them), the rest as it was.
+bool FillDepth(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* depth, UINT slice, UINT fw, UINT fh,
+               const float shift[2]) {
+    D3D11_TEXTURE2D_DESC zd{};
+    depth->GetDesc(&zd);
+    DXGI_FORMAT tex{}, view{};
+    if (!DepthFormats(zd.Format, tex, view)) return false;
+    c->OMSetRenderTargets(0, nullptr, nullptr);  // the depth is read
+    ID3D11ShaderResourceView* in[2] = {nullptr, g_depthParams};
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = view;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Texture2DArray = {0, 1, slice, 1};
+    if ((zd.BindFlags & D3D11_BIND_SHADER_RESOURCE) && zd.Format == tex) {
+        if (FAILED(g_dev->CreateShaderResourceView(depth, &sd, &in[0]))) return false;
+    } else {
+        if (!EnsureScene(g_sceneDepth, zd.Width, zd.Height, tex, view)) return false;
+        // A depth target is copied as a whole subresource only.
+        c->CopySubresourceRegion(g_sceneDepth.tex, 0, 0, 0, 0, depth, D3D11CalcSubresource(0, slice, zd.MipLevels), nullptr);
+        sd.Texture2DArray.FirstArraySlice = 0;
+        if (FAILED(g_dev->CreateShaderResourceView(g_sceneDepth.tex, &sd, &in[0]))) return false;
+    }
+    const float params[8] = {(float)fw / t.w, (float)fh / t.h, shift[0], shift[1], (float)(fw - 1), (float)(fh - 1), 0, 0};
+    c->UpdateSubresource(g_depthBuf, 0, nullptr, params, 0, 0);
+    if (t.firstDsv) c->ClearDepthStencilView(t.firstDsv, D3D11_CLEAR_DEPTH, 0.0f, 0);
+
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11HullShader* hs = nullptr;
+    ID3D11DomainShader* ds = nullptr;
+    ID3D11GeometryShader* gs = nullptr;
+    ID3D11InputLayout* layout = nullptr;
+    D3D11_PRIMITIVE_TOPOLOGY topology{};
+    ID3D11RasterizerState* rs = nullptr;
+    ID3D11ShaderResourceView* old1 = nullptr;
+    c->VSGetShader(&vs, nullptr, nullptr);
+    c->PSGetShader(&ps, nullptr, nullptr);
+    c->HSGetShader(&hs, nullptr, nullptr);
+    c->DSGetShader(&ds, nullptr, nullptr);
+    c->GSGetShader(&gs, nullptr, nullptr);
+    c->IAGetInputLayout(&layout);
+    c->IAGetPrimitiveTopology(&topology);
+    c->RSGetState(&rs);
+    c->PSGetShaderResources(1, 1, &old1);
+    if (hs) c->HSSetShader(nullptr, nullptr, 0);
+    if (ds) c->DSSetShader(nullptr, nullptr, 0);
+    if (gs) c->GSSetShader(nullptr, nullptr, 0);
+    c->IASetInputLayout(nullptr);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(g_fullVs, nullptr, 0);
+    c->PSSetShader(g_depthPs, nullptr, 0);
+    c->RSSetState(nullptr);
+    const D3D11_VIEWPORT vp{0, 0, (float)t.w, (float)t.h, 0, 1};
+    c->RSSetViewports(1, &vp);
+    c->OMSetDepthStencilState(g_dss[2], 0);
+    c->OMSetRenderTargets(0, nullptr, t.lastDsv);
+    c->PSSetShaderResources(0, 2, in);
+    c->Draw(3, 0);
+    ID3D11ShaderResourceView* back[2] = {nullptr, old1};
+    c->PSSetShaderResources(0, 2, back);  // the game's depth is free to be bound again
+    c->RSSetState(rs);
+    c->PSSetShader(ps, nullptr, 0);
+    c->VSSetShader(vs, nullptr, 0);
+    c->IASetPrimitiveTopology(topology);
+    c->IASetInputLayout(layout);
+    if (hs) c->HSSetShader(hs, nullptr, 0);
+    if (ds) c->DSSetShader(ds, nullptr, 0);
+    if (gs) c->GSSetShader(gs, nullptr, 0);
+    Rel(in[0]);
+    Rel(vs);
+    Rel(ps);
+    Rel(hs);
+    Rel(ds);
+    Rel(gs);
+    Rel(layout);
+    Rel(rs);
+    Rel(old1);
     return true;
 }
 
@@ -602,7 +690,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         D3D11_DEPTH_STENCIL_DESC dd{};
         if (dss) dss->GetDesc(&dd);
         // The scene's depth for the test: the focus view's slice of the bound depth target.
-        UINT depthSub = 0;
+        UINT depthSlice = 0;
         if (dsv && dss && dd.DepthEnable &&
             (dd.DepthFunc == D3D11_COMPARISON_LESS || dd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL ||
              dd.DepthFunc == D3D11_COMPARISON_EQUAL) &&
@@ -614,7 +702,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             const UINT slice =
                 s.slice + (zv.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY ? zv.Texture2DArray.FirstArraySlice : 0);
             if (zd.SampleDesc.Count != 1 || slice >= zd.ArraySize || zd.Width < s.fw || zd.Height < s.fh) Rel(depth);
-            depthSub = D3D11CalcSubresource(0, slice, zd.MipLevels);
+            depthSlice = slice;
         }
         if (!depth) return Skipped("it is drawn without a depth test");
         D3D11_RASTERIZER_DESC rsd{};
@@ -622,24 +710,33 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         UINT nsc = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         D3D11_RECT sc[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
         c->RSGetScissorRects(&nsc, sc);
+        D3D11_BLEND_DESC bd{};
+        if (bs) bs->GetDesc(&bd);
+        const bool blends = bd.RenderTarget[0].BlendEnable != FALSE;
         ID3D11ShaderResourceView* mips = nullptr;
         {
             mvrpass::OwnCalls mine;
             clones::RawScope raw;
             if (!own) mvrpass::SetTwoViews(c, false);
             mips = MipsFor(c, display, group);
-            if (mips && first) {
-                if (Fill(c, t, target, D3D11CalcSubresource(0, base + s.slice, td.MipLevels), rd.Format, depth, depthSub,
-                         s.fw, s.fh, shift)) {
-                    const float zero[4] = {};
-                    c->ClearRenderTargetView(t.coverRtv, zero);
-                    t.frame = frame;
-                    t.own = own;
-                    t.taken = false;
-                    t.draws = 0;
-                } else {
-                    mips = nullptr;
-                }
+            bool ready = mips != nullptr;
+            if (ready && first && (ready = FillDepth(c, t, depth, depthSlice, s.fw, s.fh, shift))) {
+                const float zero[4] = {};
+                c->ClearRenderTargetView(t.coverRtv, zero);
+                t.frame = frame;
+                t.own = own;
+                t.taken = t.filled = false;
+                t.draws = 0;
+            }
+            if (ready && blends && !t.filled)
+                ready = t.filled = Fill(c, t, target, D3D11CalcSubresource(0, base + s.slice, td.MipLevels), rd.Format, s.fw,
+                                        s.fh, shift);
+            if (!ready) {
+                mips = nullptr;
+                c->PSSetShaderResources(0, 1, &display);
+                c->OMSetRenderTargets(1, rtv, dsv);
+                c->OMSetDepthStencilState(dss, stencilRef);
+                c->RSSetViewports(nvp, vp);
             }
             if (!own) mvrpass::SetTwoViews(c, true);
             if (mips) {
@@ -700,7 +797,9 @@ void OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
     const int group = GroupNow();
     if (group > 3 || (group >= 0 && !g_test.c && samplers::AfterTaa())) return;
     const Output& out = g_out[group < 0 ? 0 : 3 + (group & 1)];
-    if (!out.w || out.frame + 3 < FrameNow()) return;  // DLSS does not run
+    const uint64_t frame = FrameNow();
+    if (!out.w || out.frame + 3 < frame) return;  // DLSS does not run
+    if ((group == 0 || group == 1) && !g_test.c && !mvrpass::InLiveForward()) return;  // the displays are drawn there
     ID3D11ShaderResourceView* v = nullptr;
     if (group >= 0) {
         v = clones::PsView(c, 0);
@@ -708,7 +807,7 @@ void OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
         c->PSGetShaderResources(0, 1, &v);
         if (v) v->Release();  // the context keeps it bound
     }
-    if (!v || !IsDisplay(c, v)) return;
+    if (!v || !IsDisplay(c, v, frame)) return;
     Guard("a display's second draw", [&] { Redraw(c, group, v, draw, arg); });
 }
 

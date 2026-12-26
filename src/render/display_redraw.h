@@ -5,8 +5,8 @@
 // its thin strokes fall between the pixels and shimmer with the TAA jitter, and DLSS leaves trails of changing digits.
 // Right before such a draw (sun_fx's DrawIndexed detour) the same draw goes out into targets of the module at DLSS's
 // output size: the viewport scaled from the render size and moved against the jitter, the display's texture as a copy with
-// all mip levels, its sampler without the mip bias. The draw keeps the game's shaders, constants and blend state; what the
-// scene's target held before it lies under it, enlarged. A second draw with a pixel shader of the module gives the
+// all mip levels, its sampler without the mip bias. The draw keeps the game's shaders, constants and blend state; under a
+// blended one lies what the scene's target held before it, enlarged. A second draw with a pixel shader of the module gives the
 // coverage. Both test against the scene's depth, enlarged too: a display behind the cockpit (another car's) stays out.
 // The stencil class 0x88 of the G-buffer then cuts the edge of what stands in front of the display to the pixel.
 // In outer's MVR forward pass the focus view is view 1 (mvrpass::SecondViewNow), else the focus group's own draw is

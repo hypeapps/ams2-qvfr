@@ -6647,6 +6647,7 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
 
 void AfterDraw(ID3D11DeviceContext*) {}
 
+bool InLiveForward() { return t_pass && g_p.forward && g_p.live; }
 bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
     const Pass& p = g_p;
     if (!t_pass || t_internal || c != Imm() || !p.forward || !p.live || p.paused || p.other) return false;
@@ -6664,7 +6665,12 @@ bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
     return true;
 }
 void SetTwoViews(ID3D11DeviceContext* c, bool on) {
-    if (!g_p.inst) SetViews(c, on ? 2 : 1);
+    if (g_p.inst) return;
+    if (CornerKeyBound()) {  // as in FullScreen: a VS of the module is patched too, and slot 3 moves it into the corner
+        ID3D11Buffer* cb = on ? g_g.rowsCb.Get() : nullptr;
+        c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);
+    }
+    SetViews(c, on ? 2 : 1);
 }
 OwnCalls::OwnCalls() : prev_(t_internal) { t_internal = true; }
 OwnCalls::~OwnCalls() { t_internal = prev_; }
