@@ -2931,6 +2931,41 @@ int RunDlssModes(const fs::path& home) {
     lc::Clear(LK::FramegenFlow);
     expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Off && qvfr::Cfg().framegenFlow && !lc::AnySet(),
            "... and put back to the ini");
+    // The performance overlay's place and the panel's size.
+    namespace hud = qvfr::hud;
+    auto place = [](int position, float right, float up) {
+        const hud::Settings& s = qvfr::Cfg().fpsHud;
+        return s.position == position && hud::AnglesOf(s).right == right && hud::AnglesOf(s).up == up;
+    };
+    lc::PlaceHud(-21, -6);
+    expect(place(hud::Custom, -21, -6) && lc::IsSet(LK::HudPosition) && lc::IsSet(LK::HudHorizontal) &&
+               lc::IsSet(LK::HudVertical) && lc::IniText(LK::HudPosition, lc::Get(LK::HudPosition)) == "custom" &&
+               lc::IniText(LK::HudHorizontal, lc::Get(LK::HudHorizontal)) == "-21" &&
+               !strcmp(lc::IniKey(LK::HudVertical), "vertical_deg"),
+           "overlay moved in the panel: a custom place");
+    lc::PlaceHud(-22, -6);
+    expect(place(hud::Left, -22, -6) && lc::IsSet(LK::HudPosition) && !lc::IsSet(LK::HudHorizontal) &&
+               !lc::IsSet(LK::HudVertical),
+           "... onto a named place: that place, no angles to save");
+    lc::PlaceHud(0, -18);
+    expect(place(hud::Bottom, 0, -18) && !lc::AnySet(), "... back to the ini's place: nothing to save");
+    lc::PlaceHud(12, 7);
+    lc::Set(LK::HudDistance, 80);
+    lc::Set(LK::PanelSize, 55);
+    expect(fabsf(qvfr::Cfg().fpsHud.distanceM - 0.8f) < 0.001f && fabsf(qvfr::Cfg().panelWidthM - 0.57f * 0.55f) < 0.001f &&
+               lc::IniText(LK::PanelSize, 55) == "0.314" && !strcmp(lc::Section(LK::PanelSize), "panel") &&
+               !strcmp(lc::IniKey(LK::PanelSize), "width_m") && lc::IniText(LK::HudDistance, 80) == "0.80",
+           "the overlay's distance and the panel's size picked in the panel");
+    write("quad", "mode=dlss\nupscaler=fsr\nfsr_sharpness=0.35\nouter_render_scale=1.00\nfocus_render_scale=0.67\n"
+                  "[fps_hud]\nposition=custom\nhorizontal_deg=12\nvertical_deg=7\ndistance_m=0.80\n[panel]\nwidth_m=0.314\n");
+    qvfr::ReloadConfig(true);
+    expect(place(hud::Custom, 12, 7) && lc::Get(LK::PanelSize) == 55 && !lc::AnySet(), "saved: the ini has all of them");
+    lc::PlaceHud(0, 16);
+    expect(place(hud::Top, 0, 16) && !lc::IsSet(LK::HudHorizontal), "a named place over a custom one in the ini");
+    lc::ClearAll();
+    expect(place(hud::Custom, 12, 7), "restore: the ini's custom place");
+    write("quad", "mode=dlss\nupscaler=fsr\nfsr_sharpness=0.35\nouter_render_scale=1.00\nfocus_render_scale=0.67\n");
+    qvfr::ReloadConfig(true);
     lc::Set(LK::FocusRenderScale, 100);
     expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
     lc::ClearAll();

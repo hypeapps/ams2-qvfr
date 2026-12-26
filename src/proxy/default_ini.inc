@@ -51,6 +51,8 @@
     "; 0x71 = F2; modifier=0 = the key alone, key=0 = no hotkey). Live.\n"
     "modifier=0xA3\n"
     "key=0x71\n"
+    "; Its width in metres, 0.1..2, 0.55 m ahead of you. Live.\n"
+    "width_m=0.57\n"
     "\n"
     "[quad]\n"
     "; quad = quad views: the game renders the whole field of view at a lower density (outer) and a smaller area at\n"

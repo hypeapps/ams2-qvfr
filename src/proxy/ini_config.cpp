@@ -509,7 +509,7 @@ Config ReadConfig(const fs::path& ini) {
             c.nrLocalTone, c.nrLocalStructure, c.nrSkinStructure, c.nrLiveTuning);
     c.panelKeyMod = IniInt(ini, L"panel", L"modifier", c.panelKeyMod);
     c.panelKey = IniInt(ini, L"panel", L"key", c.panelKey);
-    c.panelWidthM = std::clamp(IniFloat(ini, L"panel", L"width_m", c.panelWidthM), 0.1f, 2.0f);
+    c.panelWidthM = std::clamp(IniFloat(ini, L"panel", L"width_m", presets::kPanelWidthM), 0.1f, 2.0f);
     c.panelDistanceM = std::clamp(IniFloat(ini, L"panel", L"distance_m", c.panelDistanceM), 0.2f, 3.0f);
     c.panelDownM = std::clamp(IniFloat(ini, L"panel", L"down_m", c.panelDownM), -1.0f, 1.0f);
     c.panelTiltDeg = std::clamp(IniFloat(ini, L"panel", L"tilt_deg", c.panelTiltDeg), -60.0f, 60.0f);

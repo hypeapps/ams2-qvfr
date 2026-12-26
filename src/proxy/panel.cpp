@@ -28,6 +28,7 @@
 #include "panel_input.h"
 #include "panel_ui.h"
 #include "perf.h"
+#include "presets.h"
 #include "quad.h"
 #include "runtime.h"
 #include "shortcut_keys.h"
@@ -51,7 +52,7 @@ using R = panelui::Row;
 using V = panelui::View;
 
 enum class Tab { Rendering, EyeTracking, Dlss5, Framegen, Hud, Count };
-const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Performance overlay"};
+const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Overlays"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
 // DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
@@ -318,15 +319,29 @@ std::vector<Item> MakeItems() {
                              NeedFgPath | NeedQuad | NeedFramegen),
                        "Frame generation's optical flow"));
 
-    // The performance overlay.
+    // The performance overlay and this panel, as the settings app's Overlays page.
+    v.push_back(Head(hu, "Performance overlay"));
     v.push_back({hu, R::Toggle, "Show", nullptr, Src::HudShow});
     v.push_back(WithOptions(LiveItem(hu, R::Choice, "Layout", nullptr, L::HudDetails), kLayouts, kLayoutValues));
     v.push_back(WithOptions(LiveItem(hu, R::Choice, "Position", nullptr, L::HudPosition), kPositions));
+    v.push_back(Logged(WithRange(LiveItem(hu, R::Value, "Horizontal", nullptr, L::HudHorizontal),
+                                 -(int)hud::kMaxHorizontalDeg, (int)hud::kMaxHorizontalDeg, 1, "%.0f", 1),
+                       "Performance overlay, horizontal"));
+    v.push_back(Logged(WithRange(LiveItem(hu, R::Value, "Vertical", nullptr, L::HudVertical),
+                                 -(int)hud::kMaxVerticalDeg, (int)hud::kMaxVerticalDeg, 1, "%.0f", 1),
+                       "Performance overlay, vertical"));
+    v.push_back(Logged(WithRange(LiveItem(hu, R::Value, "Distance", nullptr, L::HudDistance), 30, 150, 1, "%.2f m", 100),
+                       "Performance overlay, distance"));
+    v.push_back(Logged(WithRange(LiveItem(hu, R::Value, "Size", nullptr, L::HudScale), 50, 200, 5, "%.0f%%", 1),
+                       "Performance overlay, size"));
     v.push_back(LiveItem(hu, R::Toggle, "Fade when not looking",
                          "With eye tracking, the overlay fades to 10% while you look elsewhere and comes back when you "
                          "look at it. Without a gaze it stays fully visible.",
                          L::HudGazeFade));
-    v.push_back(WithRange(LiveItem(hu, R::Value, "Size", nullptr, L::HudScale), 50, 200, 5, "%.0f%%", 1));
+    v.push_back(Head(hu, "Settings panel (this panel)"));
+    v.push_back(Logged(WithRange(LiveItem(hu, R::Value, "Size", nullptr, L::PanelSize), presets::kPanelSizeMin,
+                                 presets::kPanelSizeMax, 5, "%.0f%%", 1),
+                       "Panel size"));
     return v;
 }
 
@@ -501,7 +516,11 @@ bool NrIni() { return IniCfg().nrMode != 0; }
 int ValueOf(const Item& it) {
     switch (it.src) {
         case Src::Knob: return nr::GetKnob(it.knob);
-        case Src::Live: return livecfg::Get(it.live);
+        case Src::Live:
+            // Where the overlay is, also at a named place, whose angles are not the ini's.
+            if (it.live == L::HudHorizontal) return (int)std::lround(hud::AnglesOf(Cfg().fpsHud).right);
+            if (it.live == L::HudVertical) return (int)std::lround(hud::AnglesOf(Cfg().fpsHud).up);
+            return livecfg::Get(it.live);
         case Src::Switch: return SwitchValue(it.sw);
         case Src::NrOn: return nr::FinalOn() ? 1 : 0;
         case Src::HudShow: return hud::Current().enabled ? 1 : 0;
@@ -531,7 +550,18 @@ void SetValue(const Item& it, int v) {
             nr::ClearKnob(it.knob);  // back at the ini's value: nothing over the ini
             if (nr::GetKnob(it.knob) != v) nr::SetKnob(it.knob, v);
             break;
-        case Src::Live: livecfg::Set(it.live, v); break;
+        case Src::Live: {
+            const hud::Angles at = hud::AnglesOf(Cfg().fpsHud);
+            if (it.live == L::HudHorizontal)
+                livecfg::PlaceHud(v, (int)std::lround(at.up));
+            else if (it.live == L::HudVertical)
+                livecfg::PlaceHud((int)std::lround(at.right), v);
+            else if (it.live == L::HudPosition && v >= 0 && v < hud::Custom)
+                livecfg::PlaceHud((int)hud::kPlaces[v].right, (int)hud::kPlaces[v].up);
+            else
+                livecfg::Set(it.live, v);
+            break;
+        }
         case Src::Switch: quad::SetSwitch(it.sw, v); break;
         case Src::HudShow: hud::SetEnabled(v != 0); break;
         case Src::NrOn: nr::SetFinal(v != 0); break;
@@ -595,7 +625,8 @@ IniEntry IniOf(const Item& it) {
                 if (k.knob == it.knob) return {k.section, k.key, KnobText(it.knob, v)};
             return {};
         }
-        case Src::Live: return {livecfg::Section(it.live), livecfg::IniKey(it.live), livecfg::IniText(it.live, v)};
+        case Src::Live: return {livecfg::Section(it.live), livecfg::IniKey(it.live),
+                                livecfg::IniText(it.live, livecfg::Get(it.live))};
         case Src::Switch: {
             const SwitchIni* s = SwitchOf(it.sw);
             // A tester's mode=instancing stays with the switch (Cfg: a change waits for a restart).
@@ -642,7 +673,7 @@ std::string OtherText(const Item& it, int v) {
     if (it.live == L::Preset || it.live == L::OuterPreset || it.live == L::FocusPreset)
         return v <= 0 ? "Default" : std::string(1, (char)('A' + v - 1));
     if (IsScale(it)) return Fmt("%.0f%%", v);
-    if (it.live == L::HudPosition) return "Custom, set in the settings app";
+    if (it.live == L::HudPosition) return "Custom";
     return std::to_string(v);
 }
 
@@ -711,6 +742,10 @@ void Restore() {
 std::string TextOf(const Item& it, int v) {
     if (it.kind == R::Toggle) return v ? "ON" : "OFF";
     if (it.kind == R::Choice) return OptionOf(it, v) < 0 ? OtherText(it, v) : "";
+    if (it.live == L::HudHorizontal || it.live == L::HudVertical) {
+        const bool h = it.live == L::HudHorizontal;
+        return v ? std::to_string(std::abs(v)) + "\xC2\xB0 " + (v < 0 ? (h ? "left" : "down") : (h ? "right" : "up")) : "Centre";
+    }
     return Fmt(it.fmt ? it.fmt : "%.0f", (double)v / (double)it.div);
 }
 
@@ -1013,6 +1048,17 @@ void UpdateStats() {
 
 panelui::Preview Preview();
 
+// The performance overlay in the view, as the settings app shows it: the full one is 880 x 390 px, the minimal one
+// 748 x 60 px.
+panelui::Place OverlayPlace() {
+    const hud::Settings& s = Cfg().fpsHud;
+    const hud::Angles at = hud::AnglesOf(s);
+    auto degrees = [&](uint32_t px) {
+        return 2 * std::atan(hud::QuadWidthM(s, px) / 2 / s.distanceM) * 180 / 3.14159265f;
+    };
+    return {"Position in your view", at.right, at.up, degrees(s.details ? 880 : 748), degrees(s.details ? 390 : 60)};
+}
+
 // The column right of the rows: label and value rows, one large figure, a hotkey as keys, a note, the preview.
 void Side(V& v) {
     const Config& c = Cfg();
@@ -1079,10 +1125,11 @@ void Side(V& v) {
             break;
         }
         case Tab::Hud:
+            v.place = OverlayPlace();
             v.sideHead = "Hotkey";
             if (c.fpsHud.hotkey && c.fpsHud.key) {
                 v.keys = keys::Caps(c.fpsHud.modifier, c.fpsHud.key);
-                v.sideNote = "Shows or hides the overlay at any time";
+                v.sideNote = "Shows or hides the performance overlay at any time";
             } else {
                 v.sideNote = "No hotkey: [fps_hud] hotkey=0";
             }
@@ -1227,7 +1274,7 @@ void Place(vr::IVROverlay* ov, unsigned h) {
     const Config& c = Cfg();
     const float want[5] = {c.panelWidthM, c.panelDistanceM, c.panelDownM, c.panelTiltDeg, (float)h};
     if (std::equal(want, want + 5, g.placed)) return;
-    const bool moved = !std::equal(want, want + 4, g.placed);
+    const bool moved = !std::equal(want + 1, want + 4, g.placed + 1);  // a new size has its own line (Apply)
     std::copy(want, want + 5, g.placed);
     const float tilt = runtime::OpenXrPath() ? 0.0f : c.panelTiltDeg;
     const float a = tilt * 3.14159265f / 180.0f, ca = std::cos(a), sa = std::sin(a);

@@ -92,6 +92,7 @@ Settings Read(const IniFile& ini) {
     s.fpsHud = hud::Sanitize(s.fpsHud);
     s.panelMod = ParseInt(ini.GetOr("panel", "modifier", ""), s.panelMod);
     s.panelKey = ParseInt(ini.GetOr("panel", "key", ""), s.panelKey);
+    s.panelWidthM = Clamp(ParseFloat(ini.GetOr("panel", "width_m", ""), kPanelWidthM), 0.1f, 2.0f);  // the proxy's range
     s.modeText = ini.GetOr("quad", "mode", "off");
     s.quad = s.modeText == "quad";
     s.presetText = ini.GetOr("quad", "preset", "balanced");

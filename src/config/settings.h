@@ -8,15 +8,18 @@
 
 #include "ini_file.h"
 #include "fps_hud_data.h"
+#include "presets.h"
 
 namespace qvfr::config {
 
 // Hotkeys with right Ctrl (VK codes): eye tracking F1, screenshot F4, benchmark F5.
 constexpr int kGazeHotkey = 0x70, kShotHotkey = 0x73, kBenchHotkey = 0x74;
+using presets::kPanelWidthM;
 
 struct Settings {
     hud::Settings fpsHud;
     int panelMod = 0xA3, panelKey = 0x71;  // [panel]: the settings in the headset, right Ctrl + F2
+    float panelWidthM = kPanelWidthM;      // its width_m; live
     bool openxrLayer = true;
     bool openxr = false;          // [runtime] path
     bool quad = true;             // [quad] mode=quad (anything else: off for the GUI)

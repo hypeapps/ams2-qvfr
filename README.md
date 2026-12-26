@@ -72,8 +72,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
-- **Performance overlay** sets up the performance overlay in the headset (right Ctrl + F3, see
-  [below](#performance-overlay)).
+- **Overlays** sets up the [performance overlay](#performance-overlay) in the headset (right Ctrl + F3), the size of
+  the [settings panel](#mod-settings-overlay) (right Ctrl + F2) and the shortcuts of both.
 - **Status** lists the problems found at the last game start and what the mod detected, such as the headset, the
   runtime and eye tracking.
 - **Files** checks the mod's files, repairs the mod or turns it off.
@@ -181,9 +181,11 @@ hotkeys do nothing.
 
 #### Mod settings overlay
 **Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. To use other
-keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Settings**
+keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Overlays**
 page of the settings app and press them, for example left Ctrl + F2. The arrow keys
 choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
+**Size** under **Settings panel (this panel)** on its **Overlays** tab makes the panel smaller or bigger, from 50% to
+150%. The settings app has the same slider on its **Overlays** page, under **Settings in the headset**.
 
 #### Performance overlay
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against

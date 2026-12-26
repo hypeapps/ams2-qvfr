@@ -256,6 +256,22 @@ int RunSelfTest(const fs::path& dir) {
     Expect(s.mvr, "default ini: Multi-View Rendering on");
     {
         IniFile d = ini;
+        Expect(Near(s.panelWidthM, kPanelWidthM) && d.GetOr("panel", "width_m", "") == Num(kPanelWidthM),
+               "default ini: the settings panel at 100%");
+        bool steps = true;
+        for (int n = 50; n <= 150; n += 5) {
+            d.Set("panel", "width_m", Num(kPanelWidthM * n / 100));
+            steps = steps && std::lround(Read(d).panelWidthM / kPanelWidthM * 100) == n;
+        }
+        Expect(steps && ChangedRestartKeys(ini, d).empty(), "settings panel: every size reads back as written, live");
+        d.Set("panel", "width_m", "9");
+        IniFile old;
+        old.LoadText("[quad]\nmode=quad\n");
+        Expect(Near(Read(d).panelWidthM, 2.0f) && Near(Read(old).panelWidthM, kPanelWidthM),
+               "settings panel: clamped, 100% without the key");
+    }
+    {
+        IniFile d = ini;
         d.Set("mvr", "mode", "off");
         const auto ch = ChangedRestartKeys(ini, d);
         Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "Multi-View Rendering (MVR) on/off",
