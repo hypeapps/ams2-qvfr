@@ -61,8 +61,8 @@ waits for it to end.
 ## Settings
 
 **The mod makes its own quad views inside the game.** It does not ask the VR runtime for quad views. Runtime quad views,
-such as mbucchia's Quad-Views-Foveated layer, Pimax quad views or VectorXR, have no effect on AMS2, and you do not need
-to change them.
+such as mbucchia's Quad-Views-Foveated layer, Pimax quad views or the ones of VectorXR, have no effect on AMS2, and you
+do not need to change them. VectorXR's other functions do reach AMS2, see [Compatibility notes](#compatibility-notes).
 
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
@@ -256,6 +256,10 @@ and saves the logs as a zip for you to attach.
   AMS2. If the game still closes at start with the OpenComposite error `XR_ERROR_ACTIONSETS_ALREADY_ATTACHED`, disable
   the Toolkit for AMS2. We have seen this error with some Toolkit forks. On the OpenVR path, the Toolkit does not work
   at all.
+- **VectorXR.** On the OpenXR path, the picture can stutter with VectorXR on, even when the frame rate is fine. If it
+  does, disable VectorXR and restart the game. The mod does not change VectorXR. It only shows a message box at the game
+  start and a warning on the **Status** page of the settings app. **Don't show this again** in the message box stops the
+  box; `[runtime] vectorxr_alert=1` in `qvfr.ini` brings it back. On the OpenVR path, VectorXR does not work at all.
 - **Meta Link and Air Link.** AMS2 tries its Oculus mode before OpenVR. With the Meta software installed, the game can
   start in Oculus mode, where the mod does not load. A community workaround is a dummy `LibOVRRT64_1.dll` in the folder
   with `AMS2.exe`, from https://github.com/rodolZ80/bypass-oculus-detector. We have not tested it with this mod. The mod

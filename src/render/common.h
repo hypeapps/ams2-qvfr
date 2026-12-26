@@ -56,6 +56,7 @@ struct Config {
     std::wstring openComposite;       // opencomposite=: OpenComposite DLL (empty = the default in x64\qvfr\opencomposite)
     bool openxrLayer = true;          // openxr_layer=: our OpenXR API layer for the gaze on the OpenXR path
     std::wstring openxrGazeLayers;    // openxr_gaze_layers=: empty = automatic, off, or more layer names (xr_layer_order.h)
+    bool vectorXrAlert = true;        // vectorxr_alert=: the message box at the start while VectorXR is on
     // [proxy]
     bool wrap = true;                 // 0 = the game gets the real interfaces, the proxy only logs startup
     // [log]

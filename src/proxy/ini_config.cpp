@@ -141,6 +141,7 @@ Config ReadConfig(const fs::path& ini) {
     c.openComposite = IniPathValue(ini, L"runtime", L"opencomposite");
     c.openxrLayer = IniInt(ini, L"runtime", L"openxr_layer", 1) != 0;
     c.openxrGazeLayers = IniPathValue(ini, L"runtime", L"openxr_gaze_layers");
+    c.vectorXrAlert = IniInt(ini, L"runtime", L"vectorxr_alert", 1) != 0;
     c.fpsHud.enabled = IniInt(ini, L"fps_hud", L"enabled", 0) != 0;
     c.fpsHud.details = IniInt(ini, L"fps_hud", L"details", 1) != 0;
     c.fpsHud.hotkey = IniInt(ini, L"fps_hud", L"hotkey", 1) != 0;
@@ -596,8 +597,8 @@ void LoadConfig() {
     WritableCfg() = c;
     g_iniCfg = c;
     hud::Configure(c.fpsHud);
-    Log("Settings %s: [runtime] path=%s opencomposite=\"%s\" openxr_layer=%d", Narrow(ini.wstring()).c_str(),
-        c.pathOpenXr ? "openxr" : "openvr", Narrow(c.openComposite).c_str(), c.openxrLayer);
+    Log("Settings %s: [runtime] path=%s opencomposite=\"%s\" openxr_layer=%d vectorxr_alert=%d", Narrow(ini.wstring()).c_str(),
+        c.pathOpenXr ? "openxr" : "openvr", Narrow(c.openComposite).c_str(), c.openxrLayer, c.vectorXrAlert);
     Log("Settings %s: wrap=%d first_calls=%d stats_interval_s=%d csv_always=%d gpu=%d | benchmark: modifier=0x%X key=0x%X "
         "delay_s=%.1f duration_s=%.1f freeze_pose=%d pose_file=%d beep=%d auto_start_s=%.1f settle_s=%.1f sequence=\"%s\" | "
         "gaze read=%d | experiment: mode=%s "
