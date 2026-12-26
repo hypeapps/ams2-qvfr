@@ -846,7 +846,8 @@ void DrawIndexedTail(void* p) {
         taaFix = taaviews::OnDraw(c, true, count);
     }
     const bool mvr = mvrpass::BeforeDraw(c);
-    if (displayredraw::Wanted()) displayredraw::OnDraw(c, DrawIndexedAgain, p);
+    if (const uint32_t slot = displayredraw::MeshSlot(count, start, base); displayredraw::Look(slot))
+        displayredraw::OnDraw(c, slot, DrawIndexedAgain, p);
     int g = -1;
     Action a = Forward;
     if (Active(c, g)) {
