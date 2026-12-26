@@ -85,6 +85,10 @@
 //   --samplers                        without SteamVR and without the proxy DLL: the sampler log's CreateSamplerState
 //                                     hook on a WARP device (distinct descriptions, negative bias; samplers_smoke.cpp)
 //                                     and the mip bias test's PSSetSamplers hook (variants per setting and eye group)
+//   --context-hooks                   without SteamVR: the D3D11 context hooks on a WARP device while its multithread
+//                                     protection goes on and off (each call seen once; context_hooks_smoke.cpp)
+//   --protect                         before --clones, --sun-fx, --taa-fix, --samplers, --mvr-ps, --mvr-pass or
+//                                     --mvr-forward: the test runs with that protection on
 //   --ngx-log                         without SteamVR: the NGX log filter on lines from a game session (ngx_log.h)
 //   --jitter-seq                      without SteamVR: the DLSS jitter sequences (jitter_seq.h) against the engine's
 //                                     table and NVIDIA's phase counts (jitter_seq_smoke.cpp)
@@ -132,6 +136,7 @@
 #include <utility>
 #include <vector>
 
+#include "smoke_device.h"
 #include "clones.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
@@ -141,6 +146,7 @@
 
 int RunSunFx();  // sun_fx_smoke.cpp
 bool g_smokeInstancing = false;  // smoke_device.h
+bool g_smokeProtect = false;     // smoke_device.h
 UINT g_smokeVendor = 0;
 int RunMvrVs();  // mvr_vs_smoke.cpp
 int RunMvrPs();  // mvr_ps_smoke.cpp
@@ -166,6 +172,7 @@ int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
 int RunNrBridge();   // nr_bridge_smoke.cpp
 int RunSamplers();   // samplers_smoke.cpp
+int RunContextHooks();  // context_hooks_smoke.cpp
 int RunNgxLog();     // samplers_smoke.cpp
 int RunPanel();      // panel_smoke.cpp
 int RunPerfOverlay();  // perf_overlay_smoke.cpp
@@ -1274,6 +1281,7 @@ int RunClones() {
     }
     qvfr::hooks::Init();
     cl::InstallD3DHooks(ctx);
+    if (!SmokeProtect(ctx)) return 1;
     // Fake engine device: context k's render target size at +0x9b18 + k * 0xe60, its dirty flag at +0xe448 + k.
     std::vector<uint8_t> engineDev(0xe448 + 8);
     auto devSize = [&](int k) { return reinterpret_cast<float*>(engineDev.data() + 0x9b18 + k * 0xe60); };
@@ -3011,6 +3019,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--clones")) clonesTest = true;
         else if (!strcmp(argv[i], "--dlss-modes")) dlssModesTest = true;
         else if (!strcmp(argv[i], "--sun-fx")) sunFxTest = true;
+        else if (!strcmp(argv[i], "--context-hooks")) return RunContextHooks();
+        else if (!strcmp(argv[i], "--protect")) g_smokeProtect = true;
         else if (!strcmp(argv[i], "--taa-fix")) return RunTaaFix();
         else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
