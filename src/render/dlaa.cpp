@@ -16,6 +16,7 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "diag.h"
+#include "display_redraw.h"
 #include "far_plane.h"
 #include "framegen_source.h"
 #include "fsr.h"
@@ -729,7 +730,7 @@ bool EnsureDisplaysShader() {
     if (g_dispCs && g_dispCb) return true;
     if (g_dispFailed) return false;
     D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = 32;
+    bd.ByteWidth = 48;
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(g_dev->CreateComputeShader(kDlaaDisplaysCS, sizeof(kDlaaDisplaysCS), nullptr, &g_dispCs)) ||
@@ -1763,6 +1764,15 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
         if (!out) return;
         stencil = TexOf(srv[4]);
 
+        // Displays pass after DLSS: the displays from the current frame (DisplaysFor) and those drawn again at the
+        // output size (display_redraw.h, focus views).
+        const bool dispCurrent = DisplaysFor(view, (double)iw / w);
+        ID3D11ShaderResourceView* redrawn[2] = {};
+        const bool redraw = view >= 1 && displayredraw::Wanted() && !CockpitTaaNow();
+        const bool dispRedrawn = redraw && view >= 3 && displayredraw::Result(view - 3, w, h, redrawn);
+        const bool dispOn = dispCurrent || dispRedrawn;
+        if (redraw) displayredraw::NoteOutput(view >= 3 ? view - 3 : view + 1, iw, ih, w, h);
+
         // Bias-current-color mask on the displays (stencil 0x88, MaskValueNow), at the render size like DLSS's color
         // input: with DLSS SR the stencil is the scene's, at the render size (or larger: the corner of its slice).
         const float maskValue = MaskValueNow();
@@ -1787,13 +1797,11 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                     (int)vd.Format, stencilSlice,
                     vd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? vd.Texture2DArray.ArraySize : 1, iw, ih);
             }
-            if ((maskValue > 0 || DisplaysFor(view, (double)iw / w)) && sd.SampleDesc.Count == 1 && sd.Width >= iw &&
-                sd.Height >= ih)
+            if ((maskValue > 0 || dispOn) && sd.SampleDesc.Count == 1 && sd.Width >= iw && sd.Height >= ih)
                 maskStencil = StencilViewFor(stencil, stencilSlice, vd.Format);
         }
         // Displays pass after DLSS (DisplaysNow): DLSS's result (out, read) into a second texture (dispTex), the
         // displays from the current frame's color (curSrv) at the render size.
-        const bool dispOn = DisplaysFor(view, (double)iw / w);
         bool dispDone = false;  // the pass ran: dispTex holds the result
         ID3D11Texture2D* dispTex = nullptr;
         ID3D11UnorderedAccessView* dispUav = nullptr;
@@ -1983,13 +1991,20 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
             // Displays pass (S2.4): the result goes to dispTex, which then replaces out as the copy into the target.
             if (NVSDK_NGX_SUCCEED(r) && dispTex) {
                 ViewSpanBegin(gpu::DlssDispOuterL, view);
+                // The engine moves the projection by the offset DLSS gets, so the image moves by as much: the scene
+                // point of a render position lies at that position plus the jitter.
+                const float jx = e.InJitterOffsetX, jy = e.InJitterOffsetY;
                 struct {
                     uint32_t bits, edge;
-                    float jitter[2], toRender[2];
+                    float shift[2], toRender[2];
                     uint32_t renderSize[2];
-                } cb{MaskBitsNow(), (uint32_t)Cfg().dlaaDisplayEdge, {e.InJitterOffsetX, e.InJitterOffsetY},
-                     {(float)iw / (float)w, (float)ih / (float)h}, {iw, ih}};
-                static_assert(sizeof(cb) == 32, "DisplayParams in shaders/dlaa.hlsl");
+                    float stencilShift[2];
+                    uint32_t current, redrawn;
+                } cb{MaskBitsNow(), (uint32_t)Cfg().dlaaDisplayEdge, {jx, jy},
+                     {(float)iw / (float)w, (float)ih / (float)h}, {iw, ih}, {jx, jy},
+                     dispCurrent ? 1u : 0u, dispRedrawn ? 1u : 0u};
+                static_assert(sizeof(cb) == 48, "DisplayParams in shaders/dlaa.hlsl");
+                if (dispRedrawn) c->CSSetShaderResources(5, 2, redrawn);
                 c->UpdateSubresource(g_dispCb, 0, nullptr, &cb, 0, 0);
                 c->CSSetShader(g_dispCs, nullptr, 0);
                 c->CSSetConstantBuffers(2, 1, &g_dispCb);
@@ -1997,9 +2012,9 @@ int Evaluate(ID3D11DeviceContext* c, bool afterDraw, bool countEarly = false) {
                 c->CSSetShaderResources(3, 2, dispIn);
                 c->CSSetUnorderedAccessViews(1, 1, &dispUav, nullptr);
                 c->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
-                ID3D11ShaderResourceView* noSrv[3] = {};
+                ID3D11ShaderResourceView* noSrv[5] = {};
                 ID3D11UnorderedAccessView* noUav = nullptr;
-                c->CSSetShaderResources(2, 3, noSrv);
+                c->CSSetShaderResources(2, 5, noSrv);
                 c->CSSetUnorderedAccessViews(1, 1, &noUav, nullptr);
                 c->CSSetShader(nullptr, nullptr, 0);
                 ++g_dispEvals;

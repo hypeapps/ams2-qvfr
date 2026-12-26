@@ -404,6 +404,9 @@ struct Config {
     // keep DLSS's result in the displays pass, with a one-pixel blend into the current frame inside. The current frame
     // has no anti-aliasing, so a hard switch at the stencil outline shows stair steps. 0 = the hard switch; 0..2.
     int dlaaDisplayEdge = 1;
+    // [dlaa] display_redraw (live): quad views, the dashboard displays of the focus views drawn a second time at the
+    // output size and put over DLSS's result (display_redraw.h), at any render scale and whatever cockpit_taa says.
+    bool dlaaDisplayRedraw = true;
     // [dlaa] windscreen_depth (live, not in the default ini; quad mode, also with the game's TAA): the windscreen glass
     // tests a copy of the scene's depth made farther within this radius in render pixels (windscreen.h); 0 = the game's
     // depth (with DLSS SR its copy made at the sharpen); 0..3.

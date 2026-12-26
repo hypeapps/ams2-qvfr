@@ -506,6 +506,8 @@ void SetViewBias(bool dlss, bool ini, float outer, float focus) {
 }
 
 int GetSwitch() { return g_switch.load(); }
+int Group() { return g_group.load(std::memory_order_relaxed); }
+bool AfterTaa() { return g_post.load(std::memory_order_relaxed); }
 
 // The next frame start's SetViewBias applies it.
 void SetSwitch(int v) { g_switch = std::clamp(v, -1, 1); }

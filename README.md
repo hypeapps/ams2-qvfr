@@ -117,6 +117,8 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
   trails behind changing digits. `[dlaa] cockpit_taa` in `qvfr.ini` sets where this applies. The default, 1, covers the
   displays and mirrors, 0 uses DLSS everywhere, and 2 also covers the rest of your car. `[dlaa] display_pass=0` gives
   the displays and mirrors the game's TAA instead.
+  In quad views the mod also draws the dashboard displays in the focus area a second time at the full output size after
+  DLSS or FSR, so digits stay sharp and leave no trails at every quality level. `[dlaa] display_redraw=0` turns that off.
 - **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.

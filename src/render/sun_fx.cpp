@@ -13,6 +13,7 @@
 #include "clones.h"
 #include "common.h"
 #include "context_hooks.h"
+#include "display_redraw.h"
 #include "dxbc.h"
 #include "far_plane.h"
 #include "gpu.h"
@@ -822,6 +823,13 @@ void NoteFarPlane(ID3D11DeviceContext* c, UINT count) {
         farplane::OnDraw(c);
 }
 
+// The draw alone, with the state bound now (display_redraw.h).
+void DrawIndexedAgain(void* p) {
+    const IndexedArgs& a = *static_cast<IndexedArgs*>(p);
+    hookprof::Orig o;
+    if (!mvrpass::DrawViews(a.c, true, a.count, a.start, a.base)) o_drawIndexed(a.c, a.count, a.start, a.base);
+}
+
 void DrawIndexedTail(void* p) {
     const IndexedArgs& args = *static_cast<IndexedArgs*>(p);
     ID3D11DeviceContext* c = args.c;
@@ -839,6 +847,7 @@ void DrawIndexedTail(void* p) {
         taaFix = taaviews::OnDraw(c, true, count);
     }
     const bool mvr = mvrpass::BeforeDraw(c);
+    if (displayredraw::Wanted()) displayredraw::OnDraw(c, DrawIndexedAgain, p);
     int g = -1;
     Action a = Forward;
     if (Active(c, g)) {

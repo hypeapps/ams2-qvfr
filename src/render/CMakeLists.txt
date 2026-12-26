@@ -132,6 +132,20 @@ add_custom_command(
   DEPENDS ${QVFR_WINDSCREEN_HLSL}
   COMMENT "fxc windscreen.hlsl"
   VERBATIM)
+set(QVFR_DISPLAYREDRAW_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/display_redraw.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h
+         ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSCover /Vn kDisplayCoverPS
+          /Fh ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h ${QVFR_DISPLAYREDRAW_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSFill /Vn kDisplayFillCS
+          /Fh ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_DISPLAYREDRAW_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSDepth /Vn kDisplayDepthCS
+          /Fh ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h ${QVFR_DISPLAYREDRAW_HLSL}
+  DEPENDS ${QVFR_DISPLAYREDRAW_HLSL}
+  COMMENT "fxc display_redraw.hlsl"
+  VERBATIM)
 set(QVFR_FIXATION_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/fixation_depth.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/fixation_depth_cs.h
@@ -168,7 +182,8 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
             ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h
-            ${QVFR_SHADER_OUT}/fixation_depth_cs.h)
+            ${QVFR_SHADER_OUT}/fixation_depth_cs.h ${QVFR_SHADER_OUT}/display_redraw_cover_ps.h
+            ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_SHADER_OUT}/display_redraw_depth_cs.h)
 target_include_directories(qvfr_render_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 add_library(qvfr_render STATIC
@@ -188,6 +203,7 @@ add_library(qvfr_render STATIC
   fsr.cpp
   sr.cpp
   sr_probe.cpp
+  display_redraw.cpp
   sr_cb.cpp
   nr.cpp
   nr_bridge.cpp

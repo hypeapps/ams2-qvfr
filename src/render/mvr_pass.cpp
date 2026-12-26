@@ -6647,6 +6647,28 @@ bool BeforeDraw(ID3D11DeviceContext* c) {
 
 void AfterDraw(ID3D11DeviceContext*) {}
 
+bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
+    const Pass& p = g_p;
+    if (!t_pass || t_internal || c != Imm() || !p.forward || !p.live || p.paused || p.other) return false;
+    if (p.views != 2 || !p.mFilled) {
+        *why = "its shaders draw one view only";
+        return false;
+    }
+    out.eye = p.eye;
+    out.slice = p.viewSlice;
+    out.fw = p.fw;
+    out.fh = p.fh;
+    out.jitterKnown = p.jitterKnown;
+    memcpy(out.jitter, p.jit, sizeof(out.jitter));
+    out.instanced = p.inst;
+    return true;
+}
+void SetTwoViews(ID3D11DeviceContext* c, bool on) {
+    if (!g_p.inst) SetViews(c, on ? 2 : 1);
+}
+OwnCalls::OwnCalls() : prev_(t_internal) { t_internal = true; }
+OwnCalls::~OwnCalls() { t_internal = prev_; }
+
 bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base) {
     if (!InstPass(c) || g_p.views != 2) return false;
     WithTwoViews(c, [&] {
