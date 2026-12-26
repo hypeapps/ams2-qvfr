@@ -224,6 +224,7 @@ add_library(qvfr_render STATIC
   framegen_source.cpp
   framegen_check.cpp
   common.cpp
+  old_logs.cpp
   gpu.cpp
   diag.cpp
   sysinfo.cpp

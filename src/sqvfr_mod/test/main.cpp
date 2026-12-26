@@ -15,9 +15,9 @@
 // the size offered, the atlas places, the image check window in the atlas, box centres, the eyes' turn, frame records.
 // The cards: settings.json's entries to the render library's settings (settings.cpp, compiled in), its defaults the same
 // as the mod's, and the start's log line with the stand-in host's values. The status lines' texts, the overlay badge's
-// answer and the library logs kept (status.cpp, compiled in). Each case runs a copy of the mod's DLL in a folder of its
-// own, so that the status.json it writes there can be read: the line at instance_created at once, the start's a second
-// later (the mod's thread writes it). The render library's warnings reach the core's log.
+// answer (status.cpp, compiled in) and the library logs kept (old_logs.cpp, compiled in). Each case runs a copy of the
+// mod's DLL in a folder of its own, so that the status.json it writes there can be read: the line at instance_created at
+// once, the start's a second later (the mod's thread writes it). The render library's warnings reach the core's log.
 // --mod <dll> tests another build of the mod (the Debug one) than the DLL of this build's configuration.
 // Exit code 0 when every case passes.
 #include <windows.h>
@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "mod_api.h"
+#include "old_logs.h"
 #include "settings.h"
 #include "status.h"
 #include "views.h"
@@ -889,20 +890,39 @@ int RunStatus() {
           "badge: NVIDIA's MVR, instancing, stopped");
     Check(MultiViewAnswer(true, 1, true) == SQVFR_MULTI_VIEW_EYES_ONLY, "badge: outer alone: the eyes only");
 
-    std::vector<std::string> names;
+    std::vector<std::wstring> names;
     for (int i = 0; i < 33; ++i) {
-        char n[64];
-        std::snprintf(n, sizeof n, "qvfr_202612%02d_120000_AMS2AVX.log", i);
+        wchar_t n[64];
+        std::swprintf(n, std::size(n), L"qvfr_202612%02d_120000_AMS2AVX.log", i);
         names.push_back(n);
     }
-    names.push_back("notes.txt");
-    names.push_back("qvfr.log");
-    const std::vector<std::string> old = OldLogs(names, 30);
-    Check(old.size() == 4 && old.front() == "qvfr_20261200_120000_AMS2AVX.log" &&
-              old.back() == "qvfr_20261203_120000_AMS2AVX.log",
+    const std::vector<std::wstring> others = {L"notes.txt", L"qvfr.log", L"qvfr_mine.log", L"qvfr_1_before_the_update.log",
+                                              L"qvfr_20261101_120000_AMS2AVX.txt"};
+    names.insert(names.end(), others.begin(), others.end());
+    const std::vector<std::wstring> old = qvfr::OldLogs(names, 30);
+    Check(old.size() == 4 && old.front() == L"qvfr_20261200_120000_AMS2AVX.log" &&
+              old.back() == L"qvfr_20261203_120000_AMS2AVX.log",
           "logs: 33 kept to 29 before this start's, the oldest first, other files left");
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / L"qvfr_old_logs_test";
+    fs::remove_all(dir, ec);
+    qvfr::RemoveOldLogs(dir);
+    Check(!fs::exists(dir), "logs: no folder yet: nothing done");
+    fs::create_directories(dir, ec);
+    for (const std::wstring& n : names) std::ofstream(dir / n) << "x";
+    qvfr::RemoveOldLogs(dir);
+    size_t left = 0;
+    for (const std::wstring& n : names) left += fs::exists(dir / n);
+    bool othersLeft = true;
+    for (const std::wstring& n : others) othersLeft = othersLeft && fs::exists(dir / n);
+    Check(left == 29 + others.size() && othersLeft && !fs::exists(dir / old.back()) && fs::exists(dir / names[4]),
+          "logs: the folder keeps the newest 29 and every other file");
+    fs::remove_all(dir, ec);
+
     names.resize(29);
-    Check(OldLogs(names, 30).empty(), "logs: 29 and this start's: none removed");
+    Check(qvfr::OldLogs(names, 30).empty(), "logs: 29 and this start's: none removed");
     return g_failures != failuresBefore ? 1 : 0;
 }
 

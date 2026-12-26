@@ -1,4 +1,5 @@
 #include "common.h"
+#include "old_logs.h"
 
 
 #include <algorithm>
@@ -32,6 +33,7 @@ void OpenLogLocked() {
     g_logTried = true;
     std::error_code ec;
     fs::create_directories(LogDir(), ec);
+    RemoveOldLogs(LogDir());
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring name = L"qvfr_" + Widen(LocalTimeStamp()) + L"_" + fs::path(exe).stem().wstring() + L".log";
