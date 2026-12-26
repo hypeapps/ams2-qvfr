@@ -5,6 +5,7 @@
 // pass adds outer's accumulation instead), focus R draws none (the pass runs at the anchor). Checks the outputs pixel by
 // pixel, the module's counters and the debug layer; then a frame with the module off (the focus draws its own effects),
 // and two frames with outer in the corner of a target twice its size (as outer smaller than the game's size draws).
+// Screen dirt: the focus groups' draws read the focus window's part of outer's sun mask of the eye.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -44,6 +45,14 @@ cbuffer COMMON_BUFFER2 : register(b12) { float4 pad0[43]; float4 bonnetReflectio
 Texture2D<float4> motionBlurMap_tex : register(t1);
 float4 Paint(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * bonnetReflectionAndClamp.x; }
 float4 Decoy(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * pad0[0].x; }
+)";
+
+// The screen dirt's read of the sun mask, as the game's shader: godRayMaskMap_tex in t1 at the pixel's screen UV.
+const char kDirtHlsl[] = R"(
+cbuffer P : register(b0) { float2 invSize; float2 pad; };
+Texture2D godRayMaskMap_tex : register(t1);
+SamplerState s : register(s0);
+float4 Dirt(float4 p : SV_Position) : SV_Target { return godRayMaskMap_tex.Sample(s, p.xy * invSize).x * float4(1, 0.5, 0.25, 0); }
 )";
 
 // The sky dome's dither as the game's shader writes it (Sky), and a shader with its strength but another pattern (Other).
@@ -555,6 +564,104 @@ int RunSunFx() {
             if (img[i]) img[i]->Release();
         }
     }
+    // Screen dirt: one mask texture that every group writes before its draw, as the game's. Masks are linear in the UV
+    // (`base` + 0.5 u + 0.3 v), so the focus window's part of outer's differs from the focus group's own.
+    bool dirtOk = false;
+    char dirtText[400] = "not run";
+    {
+        constexpr UINT mw = 40, mh = 30;  // the focus window (kOrigin, kScale) lies on whole texels
+        const float base[4] = {0.1f, 0.2f, 0.7f, 0.7f};
+        ID3DBlob *code = nullptr, *cerr = nullptr;
+        ID3D11PixelShader* dirt = nullptr;
+        if (SUCCEEDED(D3DCompile(kDirtHlsl, sizeof(kDirtHlsl) - 1, "sun_fx_smoke_dirt", nullptr, nullptr, "Dirt", "ps_5_0", 0,
+                                 0, &code, &cerr)))
+            dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &dirt);
+        if (code) code->Release();
+        if (cerr) cerr->Release();
+        ID3D11Texture2D* mask = nullptr;
+        ID3D11ShaderResourceView* maskSrv = nullptr;
+        ID3D11SamplerState* linear = nullptr;
+        const CD3D11_TEXTURE2D_DESC md(DXGI_FORMAT_R16_TYPELESS, mw, mh, 1, 1, D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC msd(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16_UNORM, 0, 1);
+        CD3D11_SAMPLER_DESC sampler{CD3D11_DEFAULT()};
+        const bool objects = dirt && SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &mask)) &&
+                             SUCCEEDED(dev->CreateShaderResourceView(mask, &msd, &maskSrv)) &&
+                             SUCCEEDED(dev->CreateSamplerState(&sampler, &linear));
+        bool restored = true;
+        auto dirtGroup = [&](int g) {
+            std::vector<uint16_t> px(mw * mh);
+            for (UINT y = 0; y < mh; ++y)
+                for (UINT x = 0; x < mw; ++x)
+                    px[y * mw + x] = (uint16_t)std::lround(
+                        65535 * std::min(1.0f, base[g] + 0.5f * (x + 0.5f) / mw + 0.3f * (y + 0.5f) / mh));
+            ctx->UpdateSubresource(mask, 0, nullptr, px.data(), mw * 2, 0);
+            qvfr::sunfx::BeginGroup(g, g < 2 ? 0 : kOrigin[0], g < 2 ? 0 : kOrigin[1], g < 2 ? 1 : kScale[0],
+                                    g < 2 ? 1 : kScale[1]);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(vs, nullptr, 0);
+            ctx->RSSetViewports(1, &vp);
+            ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+            bind(outRtv[g]);
+            ctx->PSSetShader(dirt, nullptr, 0);
+            ctx->PSSetConstantBuffers(0, 1, &cbuf);
+            ctx->PSSetSamplers(0, 1, &linear);
+            ctx->PSSetShaderResources(1, 1, &maskSrv);
+            ctx->DrawIndexed(3, 0, 0);
+            ID3D11ShaderResourceView* now = nullptr;
+            ctx->PSGetShaderResources(1, 1, &now);
+            if (now != maskSrv) restored = false;
+            if (now) now->Release();
+            ID3D11ShaderResourceView* none = nullptr;
+            ctx->PSSetShaderResources(1, 1, &none);
+            qvfr::sunfx::EndGroup();
+        };
+        // What the draw writes with the mask of group `from` over the whole view (own) or read in the focus window.
+        auto expect = [&](int from, bool own) {
+            return [&base, from, own](float u, float v, float e[3]) {
+                const float x = own ? u : kOrigin[0] + u * kScale[0], y = own ? v : kOrigin[1] + v * kScale[1];
+                const float m = std::min(1.0f, base[from] + 0.5f * x + 0.3f * y);
+                e[0] = m;
+                e[1] = 0.5f * m;
+                e[2] = 0.25f * m;
+            };
+        };
+        if (objects) {
+            qvfr::sunfx::TestRegister(dirt, qvfr::sunfx::KindDirt);
+            const qvfr::sunfx::TestState s0 = qvfr::sunfx::TestGet();
+            float err[5] = {};
+            bool px[5] = {};
+            qvfr::sunfx::OnFrameStart(ctx, true);  // the first focus draw tells outer to keep its masks
+            dirtGroup(2);
+            qvfr::sunfx::OnFrameStart(ctx, true);
+            for (int g = 0; g < 4; ++g) dirtGroup(g);
+            px[0] = check(out[2], expect(0, false), err[0]);  // focus L: outer L's mask
+            px[1] = check(out[3], expect(1, false), err[1]);  // focus R: outer R's mask
+            px[2] = check(out[0], expect(0, true), err[2]);   // outer keeps its own
+            qvfr::sunfx::OnFrameStart(ctx, true);  // a frame without outer's screen dirt: the game's mask stays
+            dirtGroup(2);
+            px[3] = check(out[2], expect(2, true), err[3]);
+            qvfr::sunfx::OnFrameStart(ctx, false);  // off: the game's mask
+            for (int g = 0; g < 3; ++g) dirtGroup(g);
+            px[4] = check(out[2], expect(2, true), err[4]);
+            const qvfr::sunfx::TestState s1 = qvfr::sunfx::TestGet();
+            // No focus group draws the dirt (MVR): outer stops keeping its masks.
+            for (int frame = 0; frame < 200; ++frame) qvfr::sunfx::OnFrameStart(ctx, true);
+            dirtGroup(0);
+            const qvfr::sunfx::TestState s2 = qvfr::sunfx::TestGet();
+            const unsigned long long kept = s1.dirtCopies - s0.dirtCopies, given = s1.dirtFocus - s0.dirtFocus,
+                                     missed = s1.dirtMissed - s0.dirtMissed, idle = s2.dirtCopies - s1.dirtCopies;
+            dirtOk = px[0] && px[1] && px[2] && px[3] && px[4] && restored && kept == 2 && given == 2 && missed == 2 &&
+                     idle == 0 && s2.faults == 0;
+            snprintf(dirtText, sizeof(dirtText),
+                     "focus L / R read outer L / R's mask in the window %d / %d (max %.4f / %.4f), outer its own %d, frame "
+                     "without outer's kept the game's %d, off %d, game's view back %d; masks kept %llu, given %llu, "
+                     "missed %llu, kept without focus draws %llu",
+                     px[0], px[1], err[0], err[1], px[2], px[3], px[4], restored, kept, given, missed, idle);
+        }
+        for (IUnknown* u : {(IUnknown*)dirt, (IUnknown*)mask, (IUnknown*)maskSrv, (IUnknown*)linear})
+            if (u) u->Release();
+    }
     float skyRange = 0, skyMean = 0, otherRange = 0, otherMean = 0;
     const bool skyOk = SkyRange(dev, ctx, "Sky", skyRange, skyMean) && SkyRange(dev, ctx, "Other", otherRange, otherMean) &&
                        std::fabs(skyRange - 0.06f) < 0.003f && std::fabs(otherRange - 0.4f) < 0.02f &&
@@ -587,10 +694,11 @@ int RunSunFx() {
     ctx->Release();
     dev->Release();
     const bool ok = outerOk && focusDrawOk && focusAnchorOk && countsOk && offOk && offCountsOk && cornerOk &&
-                    replaceOk && bonnetOk && skyOk && !warnings;
+                    replaceOk && bonnetOk && dirtOk && skyOk && !warnings;
     printf("Sun effects with outer in the corner of a larger target %s: focus max error %.4f, then %.4f\n",
            cornerOk ? "OK" : "FAILED", errCorner[0], errCorner[1]);
     printf("Bonnet reflection check %s: %s\n", bonnetOk ? "OK" : "FAILED", bonnetText);
+    printf("Screen dirt check %s: %s\n", dirtOk ? "OK" : "FAILED", dirtText);
     printf("Sun effects check %s: outer max error %.4f, focus with effect draws %.4f, focus at the anchor %.4f, module "
            "off %.4f; outer draws repeated %llu, focus draws skipped %llu, passes at an effect draw %llu, at the anchor "
            "%llu, missed %llu, faults %llu; module off counts unchanged %d; DLAA draw replace: replaced draw left the "

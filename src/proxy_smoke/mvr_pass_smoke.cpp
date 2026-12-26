@@ -730,6 +730,7 @@ int RunMvrPass() {
     }
     const int focusFinish = g_finish - finishBefore;
     const qvfr::mvrpass::TestState st2 = qvfr::mvrpass::TestGet();
+    const bool sunMasks = qvfr::mvrpass::SunMasksFromOuter(0) && !qvfr::mvrpass::SunMasksFromOuter(1);  // L filled
     const int buildRuns1 = g_buildRuns, focusRuns1 = g_focusRuns;  // the first frame's (later frames add to them)
     const std::vector<uint32_t> fC = Read(g_s.focus.color.Get()), fL = Read(g_s.focus.lin.Get()),
                                 fD = Read(g_s.focus.depth.Get()), fM = Read(g_s.focus.mask.Get());
@@ -738,6 +739,7 @@ int RunMvrPass() {
     const bool slotOffBefore = qvfr::mvrpass::TestSlotOff();
     g_slotVs = true;
     qvfr::mvrpass::OnFrameStart(true);
+    const bool sunMasksOver = !qvfr::mvrpass::SunMasksFromOuter(0);  // only in the frame of the fill
     qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
     BindG(g_s.game);
     if (!qvfr::mvrpass::BeforeTask((uint8_t*)&g_outer, 0)) RunTask(g_outer);
@@ -1439,7 +1441,7 @@ int RunMvrPass() {
                           st.masks == 1 && st.mapFailures == 0 && st.patchedSets >= 1 && st.plainSets == 2 &&
                           st.cbRebinds == 1 && st.copiedBack == 3 && st.viewsFailures == 0 && st.jitterKnown &&
                           !st.faulted && buildSkip && focusSkip && buildRuns1 == 0 && focusRuns1 == 0 &&
-                          focusFinish == 2 && st2.fills == 1 && st2.failures == 0 && st2.focusSkipped == 2;
+                          focusFinish == 2 && sunMasks && sunMasksOver && st2.fills == 1 && st2.failures == 0 && st2.focusSkipped == 2;
     const bool outerOk = outerC == 0 && outerL == 0 && outerD == 0 && outerM == 0 && magenta0 > 0 && magenta1 == 0 &&
                          !slot3;
     // Edge pixels may round differently (M times the outer position against the focus projection).

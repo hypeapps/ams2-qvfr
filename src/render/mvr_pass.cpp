@@ -4150,6 +4150,8 @@ const char* Decide(int eye) {
     return nullptr;
 }
 
+uint64_t g_masksFilled[2] = {~0ull, ~0ull};  // the latest frame in which Fill wrote every sun mask of the eye's focus group
+
 void Fill(ID3D11DeviceContext* c, int eye, bool depth = true) {
     Stash& s = g_stash[eye];
     bool failed = false;
@@ -4203,6 +4205,7 @@ void Fill(ID3D11DeviceContext* c, int eye, bool depth = true) {
         ++g_tot.masks;
     }
     gpu::SpanEnd(span);
+    if (s.nm && !failed) g_masksFilled[eye] = g_frame;
     ++g_st.fills;
     ++g_tot.fills;
     ++g_test.fills;
@@ -5851,6 +5854,8 @@ void EarlyMapEnd(int eye, double ms, bool ok) {
 
 void SetLiveTrackEarly(bool on) { g_ltEarlyOn = on; }
 bool GetLiveTrackEarly() { return g_ltEarlyOn; }
+
+bool SunMasksFromOuter(int eye) { return eye >= 0 && eye < 2 && g_masksFilled[eye] == g_frame; }
 
 const char* FromOuterWhy(int eye) {
     if (eye < 0 || eye > 1) return "not a focus group";

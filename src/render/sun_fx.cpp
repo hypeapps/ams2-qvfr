@@ -42,8 +42,10 @@ struct Known {
 const Known kKnown[] = {
     {{0x8df2fc6f, 0x36155ac1, 0x9db80c63, 0x453230e5}, KindRays, "crepuscular rays to screen"},
     {{0x82975810, 0x569f4c4b, 0xafbdb398, 0x3d613fba}, KindFlare, "lens flare sprite"},
+    {{0xb0e733f5, 0x055a5988, 0x3faa2aad, 0x8ac8c385}, KindDirt, "screen dirt"},
 };
 constexpr int kKnownCount = (int)(sizeof(kKnown) / sizeof(kKnown[0]));
+constexpr UINT kDirtMaskSlot = 1;  // the screen dirt shader's godRayMaskMap_tex
 
 // ID3D11Device / ID3D11DeviceContext vtable slots (d3d11.h order).
 constexpr int kSlotCreatePixelShader = 15;
@@ -191,6 +193,17 @@ struct Accum {
     bool cornerLogged = false;
 };
 
+// The sun mask of the screen dirt: outer's of one eye (the game draws both eyes' into one texture), and the focus
+// window's part of it for the focus draw.
+struct Mask {
+    ID3D11Texture2D* tex = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;  // only the focus window's part
+    UINT w = 0, h = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN, viewFormat = DXGI_FORMAT_UNKNOWN;
+    uint64_t frame = 0;  // the frame it was filled in
+    int eye = -1;        // the focus window's part: whose
+};
+
 struct Pipeline {
     ID3D11Device* dev = nullptr;  // referenced
     ID3D11VertexShader* vs = nullptr;
@@ -216,6 +229,9 @@ struct Stats {
     uint64_t bonnetFocus = 0;     // focus's car paint draws given outer's image
     uint64_t bonnetMissed = 0;    // focus's car paint draws without outer's image from this frame (the game's kept)
     uint64_t bonnetLeft = 0;      // outer L's car paint draws given the right eye's image
+    uint64_t dirtCopies = 0;      // outer's sun masks kept
+    uint64_t dirtFocus = 0;       // focus's screen dirt draws given outer's mask
+    uint64_t dirtMissed = 0;      // focus's screen dirt draws without outer's mask from this frame (the game's kept)
 };
 
 std::atomic<ID3D11DeviceContext*> g_imm{nullptr};
@@ -252,6 +268,10 @@ ID3D11ShaderResourceView* g_bonnetSrv[2] = {};
 uint64_t g_bonnetFrame[2] = {};
 uint64_t g_frameNo = 0;
 std::atomic<uint64_t> g_bonnetMade{0};
+Mask g_dirtOuter[2], g_dirtPart;
+uint64_t g_dirtFocusFrame = 0;  // the latest frame in which a focus group drew the screen dirt with its own sun mask
+constexpr uint64_t kDirtIdleFrames = 120;  // outer's masks are kept this long after it (MVR fills the focus groups' masks)
+bool g_dirtLogged = false;
 bool g_missLogged = false, g_noHdrLogged = false;
 
 template <class T>
@@ -276,7 +296,16 @@ void Protect(const char* where, F&& f) {
     }
 }
 
+void ReleaseMask(Mask& m) {
+    SafeRelease(m.srv);
+    SafeRelease(m.tex);
+    m = Mask{};
+}
+
 void ReleaseObjects() {
+    ReleaseMask(g_dirtOuter[0]);
+    ReleaseMask(g_dirtOuter[1]);
+    ReleaseMask(g_dirtPart);
     for (Accum& a : g_acc) {
         SafeRelease(a.srv);
         SafeRelease(a.rtv);
@@ -685,7 +714,7 @@ bool Active(ID3D11DeviceContext* c, int& g) {
 }
 
 // A car paint draw of the bonnet reflection about to be forwarded: outer notes the image it reads, focus gets outer's,
-// and with one image for both eyes all get the right eye's (the game's view in *keep, put back by BonnetAfter). The
+// and with one image for both eyes all get the right eye's (the game's view in *keep, put back by ImageAfter). The
 // slot bound, or -1.
 int BonnetBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     if (g_curKind != KindBonnet || !g_bonnetOn) return -1;
@@ -730,8 +759,123 @@ int BonnetBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     return bound;
 }
 
-void BonnetAfter(ID3D11DeviceContext* c, int slot, ID3D11ShaderResourceView* keep) {
-    Protect("BonnetAfter", [&] {
+// `m` as a w x h texture of `format`, with a view of `viewFormat` when that is given.
+bool EnsureMask(Mask& m, UINT w, UINT h, DXGI_FORMAT format, DXGI_FORMAT viewFormat) {
+    if (m.tex && m.w == w && m.h == h && m.format == format && m.viewFormat == viewFormat) return true;
+    ReleaseMask(m);
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width = w;
+    d.Height = h;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = format;
+    d.SampleDesc = {1, 0};
+    d.Usage = D3D11_USAGE_DEFAULT;
+    d.BindFlags = viewFormat != DXGI_FORMAT_UNKNOWN ? D3D11_BIND_SHADER_RESOURCE : 0;
+    HRESULT hr = g_p.dev->CreateTexture2D(&d, nullptr, &m.tex);
+    if (SUCCEEDED(hr) && viewFormat != DXGI_FORMAT_UNKNOWN) {
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC sd(D3D11_SRV_DIMENSION_TEXTURE2D, viewFormat, 0, 1);
+        hr = g_p.dev->CreateShaderResourceView(m.tex, &sd, &m.srv);
+    }
+    if (FAILED(hr)) {
+        ReleaseMask(m);
+        return false;
+    }
+    m.w = w;
+    m.h = h;
+    m.format = format;
+    m.viewFormat = viewFormat;
+    return true;
+}
+
+// Outer's screen dirt draw of eye `e`: keeps the mask bound for it.
+void KeepDirtMask(ID3D11DeviceContext* c, int e) {
+    Mask& m = g_dirtOuter[e];
+    if (m.frame == g_frameNo || g_frameNo - g_dirtFocusFrame > kDirtIdleFrames) return;
+    ID3D11ShaderResourceView* v = nullptr;
+    c->PSGetShaderResources(kDirtMaskSlot, 1, &v);
+    if (!v) return;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    v->GetDesc(&sd);
+    ID3D11Resource* res = nullptr;
+    v->GetResource(&res);
+    v->Release();
+    ID3D11Texture2D* t = nullptr;
+    if (res && sd.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t);
+    D3D11_TEXTURE2D_DESC d{};
+    if (t) t->GetDesc(&d);
+    if (t && d.MipLevels == 1 && d.ArraySize == 1 && EnsureMask(m, d.Width, d.Height, d.Format, DXGI_FORMAT_UNKNOWN)) {
+        clones::RawScope raw;
+        c->CopyResource(m.tex, t);
+        m.frame = g_frameNo;
+        ++g_st.dirtCopies;
+    }
+    SafeRelease(t);
+    SafeRelease(res);
+}
+
+// The focus window's part of outer's mask of eye `e` in g_dirtPart, to the nearest texel; false: outer has none.
+bool CutDirtMask(ID3D11DeviceContext* c, int e, DXGI_FORMAT viewFormat) {
+    const Mask& m = g_dirtOuter[e];
+    if (!m.tex || m.frame != g_frameNo) return false;
+    if (g_dirtPart.tex && g_dirtPart.frame == g_frameNo && g_dirtPart.eye == e) return true;
+    const UINT w = (UINT)std::clamp(g_scale[0] * m.w + 0.5f, 1.0f, (float)m.w);
+    const UINT h = (UINT)std::clamp(g_scale[1] * m.h + 0.5f, 1.0f, (float)m.h);
+    const UINT x = (UINT)std::clamp(g_origin[0] * m.w + 0.5f, 0.0f, (float)(m.w - w));
+    const UINT y = (UINT)std::clamp(g_origin[1] * m.h + 0.5f, 0.0f, (float)(m.h - h));
+    if (!EnsureMask(g_dirtPart, w, h, m.format, viewFormat)) return false;
+    const D3D11_BOX box{x, y, 0, x + w, y + h, 1};
+    clones::RawScope raw;
+    c->CopySubresourceRegion(g_dirtPart.tex, 0, 0, 0, 0, m.tex, 0, &box);
+    g_dirtPart.frame = g_frameNo;
+    g_dirtPart.eye = e;
+    if (!g_dirtLogged) {
+        g_dirtLogged = true;
+        Log("Sun effects: the screen dirt of the focus views takes outer's sun mask (%u x %u at (%u, %u) of %u x %u)", w,
+            h, x, y, m.w, m.h);
+    }
+    return true;
+}
+
+// A screen dirt draw about to be forwarded: outer's mask is kept, a focus view gets its part of it (the game's view in
+// *keep, put back by ImageAfter). The slot bound, or -1.
+int DirtBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
+    int g = -1;
+    if (!Active(c, g)) return -1;
+    int bound = -1;
+    Protect("DirtBefore", [&] {
+        if (g < 2) {
+            KeepDirtMask(c, g);
+            return;
+        }
+        if (mvrpass::SunMasksFromOuter(g - 2)) return;
+        g_dirtFocusFrame = g_frameNo;
+        ID3D11ShaderResourceView* v = nullptr;
+        c->PSGetShaderResources(kDirtMaskSlot, 1, &v);
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        if (v) v->GetDesc(&sd);
+        if (!v || !CutDirtMask(c, g - 2, sd.Format)) {
+            SafeRelease(v);
+            ++g_st.dirtMissed;
+            return;
+        }
+        *keep = v;
+        clones::RawScope raw;
+        c->PSSetShaderResources(kDirtMaskSlot, 1, &g_dirtPart.srv);
+        ++g_st.dirtFocus;
+        bound = (int)kDirtMaskSlot;
+    });
+    return bound;
+}
+
+// A draw about to be forwarded whose image comes from outer: the slot bound, or -1.
+int ImageBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
+    if (g_curKind == KindBonnet) return BonnetBefore(c, keep);
+    if (g_curKind == KindDirt) return DirtBefore(c, keep);
+    return -1;
+}
+
+void ImageAfter(ID3D11DeviceContext* c, int slot, ID3D11ShaderResourceView* keep) {
+    Protect("ImageAfter", [&] {
         clones::RawScope raw;  // the game's view was translated when it was bound
         c->PSSetShaderResources((UINT)slot, 1, &keep);
     });
@@ -860,12 +1004,12 @@ void DrawIndexedTail(void* p) {
     }
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
-        const int bonnet = BonnetBefore(c, &keep);
+        const int image = ImageBefore(c, &keep);
         {
             hookprof::Orig o;
             if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
         }
-        if (bonnet >= 0) BonnetAfter(c, bonnet, keep);
+        if (image >= 0) ImageAfter(c, image, keep);
     }
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
@@ -917,12 +1061,12 @@ void DrawTail(void* p) {
     }
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
-        const int bonnet = BonnetBefore(c, &keep);
+        const int image = ImageBefore(c, &keep);
         {
             hookprof::Orig o;
             if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
         }
-        if (bonnet >= 0) BonnetAfter(c, bonnet, keep);
+        if (image >= 0) ImageAfter(c, image, keep);
     }
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
@@ -971,6 +1115,9 @@ void AddStats(Stats& a, const Stats& b) {
     a.bonnetFocus += b.bonnetFocus;
     a.bonnetMissed += b.bonnetMissed;
     a.bonnetLeft += b.bonnetLeft;
+    a.dirtCopies += b.dirtCopies;
+    a.dirtFocus += b.dirtFocus;
+    a.dirtMissed += b.dirtMissed;
 }
 
 void LogStatsOf(const Stats& s, const char* what) {
@@ -989,6 +1136,10 @@ void LogStatsOf(const Stats& s, const char* what) {
         what, g_bonnetOn ? "on" : "off", (unsigned long long)g_bonnetMade.load(), (unsigned long long)s.bonnetOuter,
         (unsigned long long)s.bonnetFocus, (unsigned long long)s.bonnetMissed, g_bonnetOne ? "on" : "off",
         (unsigned long long)s.bonnetLeft);
+    Log("Screen dirt from outer%s: shaders made %llu; outer's sun masks kept %llu; focus's draws given outer's mask "
+        "%llu, without it (the game's kept) %llu",
+        what, (unsigned long long)g_created[2].load(), (unsigned long long)s.dirtCopies, (unsigned long long)s.dirtFocus,
+        (unsigned long long)s.dirtMissed);
 }
 
 }  // namespace
@@ -1185,6 +1336,9 @@ TestState TestGet() {
     t.bonnetFocus = s.bonnetFocus;
     t.bonnetMissed = s.bonnetMissed;
     t.bonnetLeft = s.bonnetLeft;
+    t.dirtCopies = s.dirtCopies;
+    t.dirtFocus = s.dirtFocus;
+    t.dirtMissed = s.dirtMissed;
     return t;
 }
 
