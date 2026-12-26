@@ -8,6 +8,7 @@
 #include "common.h"
 #include "ini_config.h"
 #include "fps_hud_data.h"
+#include "presets.h"
 
 namespace qvfr::livecfg {
 
@@ -35,8 +36,12 @@ int From(const Config& c, Key k) {
         case Key::FsrSharpness: return Round(c.dlaaFsrSharpness * 100.0f);
         case Key::HudDetails: return c.fpsHud.details ? 1 : 0;
         case Key::HudPosition: return c.fpsHud.position;
+        case Key::HudHorizontal: return Round(c.fpsHud.horizontalDeg);
+        case Key::HudVertical: return Round(c.fpsHud.verticalDeg);
+        case Key::HudDistance: return Round(c.fpsHud.distanceM * 100.0f);
         case Key::HudGazeFade: return c.fpsHud.gazeFade ? 1 : 0;
         case Key::HudScale: return Round(c.fpsHud.scale * 100.0f);
+        case Key::PanelSize: return Round(c.panelWidthM / presets::kPanelWidthM * 100.0f);
         case Key::FramegenMode: return (int)c.framegenMode;
         case Key::FramegenBelow: return c.framegenBelowPercent;
         case Key::FramegenFlow: return c.framegenFlow ? 1 : 0;
@@ -64,8 +69,14 @@ void To(Config& c, Key k, int v) {
         case Key::FsrSharpness: c.dlaaFsrSharpness = std::clamp(v, 0, 100) / 100.0f; break;
         case Key::HudDetails: c.fpsHud.details = v != 0; break;
         case Key::HudPosition: c.fpsHud.position = std::clamp(v, 0, (int)hud::kPositions - 1); break;
+        case Key::HudHorizontal: c.fpsHud.horizontalDeg = std::clamp((float)v, -hud::kMaxHorizontalDeg, hud::kMaxHorizontalDeg); break;
+        case Key::HudVertical: c.fpsHud.verticalDeg = std::clamp((float)v, -hud::kMaxVerticalDeg, hud::kMaxVerticalDeg); break;
+        case Key::HudDistance: c.fpsHud.distanceM = std::clamp(v / 100.0f, hud::kMinDistanceM, hud::kMaxDistanceM); break;
         case Key::HudGazeFade: c.fpsHud.gazeFade = v != 0; break;
         case Key::HudScale: c.fpsHud.scale = std::clamp(v, 50, 200) / 100.0f; break;
+        case Key::PanelSize:
+            c.panelWidthM = presets::kPanelWidthM * std::clamp(v, presets::kPanelSizeMin, presets::kPanelSizeMax) / 100.0f;
+            break;
         case Key::FramegenMode: c.framegenMode = (FramegenMode)std::clamp(v, 0, (int)FramegenMode::Repeat); break;
         case Key::FramegenBelow: c.framegenBelowPercent = std::clamp(v, 50, 98); break;
         case Key::FramegenFlow: c.framegenFlow = v != 0; break;
@@ -104,6 +115,20 @@ bool AnySet() {
     return false;
 }
 
+void PlaceHud(int right, int up) {
+    int position = hud::Custom;
+    for (int i = 0; i < hud::Custom; ++i)
+        if (hud::kPlaces[i].right == (float)right && hud::kPlaces[i].up == (float)up) position = i;
+    if (position == hud::Custom) {
+        Set(Key::HudHorizontal, right);
+        Set(Key::HudVertical, up);
+    } else {
+        Clear(Key::HudHorizontal);
+        Clear(Key::HudVertical);
+    }
+    Set(Key::HudPosition, position);
+}
+
 const char* Section(Key k) {
     switch (k) {
         case Key::GazeHold:
@@ -113,8 +138,12 @@ const char* Section(Key k) {
         case Key::FixedOffsetY: return "quad";
         case Key::HudDetails:
         case Key::HudPosition:
+        case Key::HudHorizontal:
+        case Key::HudVertical:
+        case Key::HudDistance:
         case Key::HudGazeFade:
         case Key::HudScale: return "fps_hud";
+        case Key::PanelSize: return "panel";
         case Key::FramegenMode:
         case Key::FramegenBelow:
         case Key::FramegenFlow: return "framegen";
@@ -138,8 +167,12 @@ const char* IniKey(Key k) {
         case Key::FsrSharpness: return "fsr_sharpness";
         case Key::HudDetails: return "details";
         case Key::HudPosition: return "position";
+        case Key::HudHorizontal: return "horizontal_deg";
+        case Key::HudVertical: return "vertical_deg";
+        case Key::HudDistance: return "distance_m";
         case Key::HudGazeFade: return "gaze_fade";
         case Key::HudScale: return "scale";
+        case Key::PanelSize: return "width_m";
         case Key::FramegenMode: return "mode";
         case Key::FramegenBelow: return "auto_below_percent";
         case Key::FramegenFlow: return "optical_flow";
@@ -160,7 +193,10 @@ std::string IniText(Key k, int v) {
         case Key::HudDetails:
         case Key::HudGazeFade:
         case Key::FramegenFlow: return v ? "1" : "0";
+        case Key::HudHorizontal:
+        case Key::HudVertical:
         case Key::FramegenBelow: snprintf(b, sizeof(b), "%d", v); break;
+        case Key::PanelSize: snprintf(b, sizeof(b), "%.3f", presets::kPanelWidthM * v / 100.0f); break;
         case Key::FramegenMode: return kFramegenModeNames[std::clamp(v, 0, (int)FramegenMode::Repeat)];
         case Key::HudPosition: return hud::kPositionNames[std::clamp(v, 0, (int)hud::kPositions - 1)];
         default: snprintf(b, sizeof(b), "%.2f", v / 100.0); break;  // percent values

@@ -196,7 +196,7 @@ struct DlssModeRow {
 };
 
 constexpr size_t kLogLines = 400;  // the Log page shows the end of the log
-// Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Performance overlay, 6 DLSS.
+// Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Overlays, 6 DLSS.
 constexpr int kPages = 7;
 
 // An update check, install or going back on a worker thread (update.h). The worker sets `done` last; Poll takes the
@@ -847,6 +847,13 @@ void BindModel(Rml::Context* ctx) {
                [](const Rml::Variant& v) {
                    const int n = std::clamp((int)std::lround(VarFloat(v)), 50, 200);
                    if (n != (int)std::lround(g.s.fpsHud.scale * 100)) Set("fps_hud", "scale", Num(n / 100.0f));
+               });
+    c.BindFunc("panel_size", [](Rml::Variant& v) { v = (int)std::lround(g.s.panelWidthM / kPanelWidthM * 100); },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp((int)std::lround(VarFloat(v)), presets::kPanelSizeMin, presets::kPanelSizeMax);
+                   if (n != std::clamp((int)std::lround(g.s.panelWidthM / kPanelWidthM * 100), presets::kPanelSizeMin,
+                                       presets::kPanelSizeMax))
+                       Set("panel", "width_m", Num(kPanelWidthM * n / 100));
                });
     c.BindFunc("fps_position", [](Rml::Variant& v) { v = g.s.fpsHud.position; }, [](const Rml::Variant& v) {
         const int p = std::clamp(v.Get<int>(), 0, (int)hud::Custom - 1);

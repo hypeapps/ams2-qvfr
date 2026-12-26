@@ -59,6 +59,14 @@ struct Preview {
     uint32_t gridW = 0, gridH = 0, outerW = 0, outerH = 0, focusW = 0, focusH = 0;  // rendered sizes
 };
 
+// Where the performance overlay sits in the view, at the top of the column right of the rows (as the settings app's): the
+// view kMaxHorizontalDeg and kMaxVerticalDeg (fps_hud_data.h) to each side of straight ahead, with a ring every 15
+// degrees, and the overlay as a box in it (degrees; its centre right and up from straight ahead).
+struct Place {
+    std::string head;  // empty: no preview
+    float right = 0, up = 0, width = 0, height = 0;
+};
+
 // The whole picture. zone: where the keys are (the tab bar, the rows, the action bar).
 struct View {
     enum Zone { Tabs, Rows, Actions };
@@ -72,6 +80,7 @@ struct View {
     std::vector<bool> actionDim;
     int action = 0;  // the chosen button; actions.size() = Close, at the right end of the key line (HitTest: Action)
     std::string status;  // left in the action bar
+    Place place;
     std::string sideHead;
     std::string bigValue, bigLabel;  // one large figure under the heading ("3.95", "ms DLSS5 on the GPU")
     std::vector<Stat> stats;         // label and value rows

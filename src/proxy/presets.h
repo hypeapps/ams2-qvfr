@@ -19,4 +19,8 @@ inline constexpr Preset kPresets[] = {
 };
 inline constexpr int kDefaultPreset = 1;
 
+// [panel] width_m at 100%, metres, and the sizes the settings app and the panel offer, percent.
+inline constexpr float kPanelWidthM = 0.57f;
+inline constexpr int kPanelSizeMin = 50, kPanelSizeMax = 150;
+
 }  // namespace qvfr::presets

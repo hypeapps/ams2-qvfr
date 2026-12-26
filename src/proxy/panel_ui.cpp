@@ -13,6 +13,7 @@
 
 #include "RmlUi_Renderer_DX11.h"
 #include "common.h"
+#include "fps_hud_data.h"
 
 namespace qvfr::panelui {
 
@@ -72,6 +73,15 @@ struct PreviewView {
                outerDensity == o.outerDensity && outerSize == o.outerSize && focusDensity == o.focusDensity &&
                focusSize == o.focusSize && mpx == o.mpx && share == o.share && barOuter == o.barOuter &&
                barFocus == o.barFocus && outerMpx == o.outerMpx && focusMpx == o.focusMpx && fullMpx == o.fullMpx;
+    }
+};
+
+// The overlay's box in the view as the document binds it.
+struct PlaceView {
+    bool show = false;
+    Rml::String head, left = "0%", top = "0%", width = "0%", height = "0%";
+    bool operator==(const PlaceView& o) const {
+        return show == o.show && head == o.head && left == o.left && top == o.top && width == o.width && height == o.height;
     }
 };
 
@@ -190,13 +200,14 @@ body {
 .snote { margin-top: 16px; font-size: 22px; color: #a3a7b0; }
 .row { padding: 8px 32px 8px 28px; border-left: 4px #00000000; }
 .row.head { padding: 20px 32px 8px 28px; margin-top: 8px; border-top: 2px #ffffff14; font-size: 22px; color: #a3a7b0; }
+.row.head.first { padding-top: 8px; margin-top: 0; border-top: 0 #00000000; }
 .row.sel { background-color: #ffffff0f; border-left: 4px #e2231a; }
 .row.dim { color: #6f7380; }
 .line { display: flex; flex-direction: row; align-items: center; }
 .label { flex: 1; }
 .desc { margin-left: 16px; font-size: 20px; color: #a3a7b0; }
 .row.dim .desc { color: #6f7380; }
-.olabel { margin-right: 12px; font-size: 20px; color: #a3a7b0; }
+.olabel { font-size: 20px; color: #a3a7b0; }
 .cdot { display: inline-block; width: 12px; height: 12px; margin-left: 12px; border-radius: 6px; background-color: #e2231a; }
 .value {
     min-width: 148px;
@@ -230,7 +241,7 @@ body {
 .switch.on .knob, .row:hover .switch.on .knob { left: 38px; background-color: #e2231a; }
 .row.dim .switch.on .knob { background-color: #4a2523; }
 /* Options in one segmented control, the chosen part filled (the settings app's .seg). */
-.opts { display: flex; flex-direction: row; padding: 4px; border: 2px #ffffff24; border-radius: 8px; background-color: #141414; }
+.opts { display: flex; flex-direction: row; margin-left: 16px; padding: 4px; border: 2px #ffffff24; border-radius: 8px; background-color: #141414; }
 .opt {
     padding: 0 16px;
     border-radius: 4px;
@@ -313,6 +324,30 @@ body {
 .help .kc { margin: 0 4px 0 0; }
 .hl { margin: 0 28px 0 4px; }
 .gone { display: none; }
+/* The view around straight ahead, 80 x 66 degrees at 5.25 px per degree, and the performance overlay's place in it. */
+#place { margin-bottom: 32px; }
+.view {
+    position: relative;
+    width: 420px;
+    height: 346px;
+    margin-top: 12px;
+    overflow: hidden;
+    border: 2px #ffffff24;
+    border-radius: 8px;
+    background-color: #0b0b0c;
+}
+.ring { position: absolute; left: 50%; top: 50%; border: 2px #ffffff1f; background-color: #ffffff08; }
+.ring.r15 { width: 154px; height: 154px; margin: -79px 0 0 -79px; border-radius: 79px; }
+.ring.r30 { width: 311px; height: 311px; margin: -157px 0 0 -157px; border-radius: 157px; }
+.axis { position: absolute; background-color: #ffffff1a; }
+.axis.v { left: 50%; top: 0; width: 2px; height: 100%; margin-left: -1px; }
+.axis.h { left: 0; top: 50%; width: 100%; height: 2px; margin-top: -1px; }
+.deg { position: absolute; left: 50%; top: 50%; margin-top: 4px; font-size: 17px; color: #a3a7b0; }
+.deg.d15 { margin-left: 84px; }
+.deg.d30 { margin-left: 162px; }
+.view .gaze { border-color: #8f8f90; }
+.view .gaze-dot { background-color: #8f8f90; }
+.ov { position: absolute; background-color: #e2231acc; border-radius: 4px; }
 #pv { margin-top: 40px; }
 #pvbody { padding-top: 30px; }  /* room for the focus label above a focus area at the top */
 /* The left eye's field of view to scale, as in the settings app; grid lines (decorators) show the pixel density. */
@@ -377,7 +412,7 @@ body {
 <div id="main">
 <div id="rowbox">
 <div id="rows">
-<div data-for="r, i : rows" class="row" data-class-head="r.head" data-class-sel="r.sel" data-class-dim="r.dim"
+<div data-for="r, i : rows" class="row" data-class-first="i == 0" data-class-head="r.head" data-class-sel="r.sel" data-class-dim="r.dim"
      data-class-gone="r.gone" data-attr-qr="i">
 <div class="line" data-if="r.line">
 <div class="label">{{r.label}}<span class="desc" data-if="r.hasDesc">{{r.desc}}</span><span class="cdot" data-if="r.changed"></span></div>
@@ -399,6 +434,14 @@ body {
 <div id="sbar" qs="1"><div id="strack"></div><div id="sthumb"></div></div>
 </div>
 <div id="side" data-if="hasSide">
+<div id="place" data-if="place.show">
+<div class="shead">{{place.head}}</div>
+<div class="view"><div class="ring r30"></div><div class="ring r15"></div><div class="axis v"></div><div class="axis h"></div>
+<div class="deg d15">15)RML" "\xC2\xB0" R"RML(</div><div class="deg d30">30)RML" "\xC2\xB0" R"RML(</div>
+<div class="gaze"><div class="gaze-dot"></div></div>
+<div class="ov" data-style-left="place.left" data-style-top="place.top" data-style-width="place.width"
+     data-style-height="place.height"></div></div>
+</div>
 <div class="shead">{{sideHead}}</div>
 <div class="bigfig" data-if="hasBig"><span class="bignum">{{bigValue}}</span><span class="biglab">{{bigLabel}}</span></div>
 <div class="kv" data-for="s : stats" data-class-gone="s.gone"><div class="kl">{{s.label}}</div><div>{{s.value}}</div></div>
@@ -474,6 +517,19 @@ Rml::String Lines(float step, const char* color) {
     return b;
 }
 
+PlaceView MakePlace(const Place& p) {
+    PlaceView x;
+    x.show = !p.head.empty();
+    if (!x.show) return x;
+    constexpr float kW = 2 * hud::kMaxHorizontalDeg, kH = 2 * hud::kMaxVerticalDeg;
+    x.head = p.head;
+    x.left = Pct(0.5f + (p.right - p.width / 2) / kW);
+    x.top = Pct(0.5f - (p.up + p.height / 2) / kH);
+    x.width = Pct(p.width / kW);
+    x.height = Pct(p.height / kH);
+    return x;
+}
+
 PreviewView MakePreview(const Preview& p) {
     PreviewView x;
     x.show = p.show;
@@ -543,6 +599,7 @@ struct Ui::Impl {
     std::vector<StatView> stats, details;
     std::vector<OptView> sideKeys;
     PreviewView pv;
+    PlaceView place;
     Rml::String title, status, sideHead, detailsHead, sideNote, bigValue, bigLabel, curX = "0px", curY = "0px";
     bool hasSide = false, hasDetails = false, hasNote = false, hasBig = false, hasKeys = false, cursor = false,
          closeSel = false;
@@ -789,6 +846,15 @@ bool Ui::Init(ID3D11Device* dev, unsigned w, unsigned h) {
             s.RegisterMember("fullMpx", &PreviewView::fullMpx);
         }
         mc.Bind("pv", &m.pv);
+        if (auto s = mc.RegisterStruct<PlaceView>()) {
+            s.RegisterMember("show", &PlaceView::show);
+            s.RegisterMember("head", &PlaceView::head);
+            s.RegisterMember("left", &PlaceView::left);
+            s.RegisterMember("top", &PlaceView::top);
+            s.RegisterMember("width", &PlaceView::width);
+            s.RegisterMember("height", &PlaceView::height);
+        }
+        mc.Bind("place", &m.place);
         m.rows.resize(kRowSlots);
         m.tabs.resize(kTabSlots);
         m.stats.resize(kStatSlots);
@@ -919,6 +985,7 @@ void Ui::Set(const View& v) {
     dirty(Assign(m.hasDetails, !v.details.empty()), "hasDetails");
     dirty(Assign(m.hasNote, !v.sideNote.empty()), "hasNote");
     dirty(Assign(m.pv, MakePreview(v.preview)), "pv");
+    dirty(Assign(m.place, MakePlace(v.place)), "place");
     dirty(Assign(m.cursor, bool(v.cursor)), "cursor");
     dirty(Assign(m.closeSel, v.zone == View::Actions && v.action == (int)v.actions.size()), "closeSel");
     char b[24];

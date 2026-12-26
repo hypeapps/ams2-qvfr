@@ -1,8 +1,8 @@
 // The settings panel in the headset: the mod's live settings in tabs (Rendering: MVR, DLSS and DLSS5 on or off, DLSS's
 // models and render scales, with what this session runs and a preview of the quad views; Eye tracking: following the
 // gaze, showing it, the focus area's shift and edge; DLSS5, only while it is on: the NR options as in other DLSS5 mods
-// and the measured cost of the last second; Performance overlay: its options and hotkey). [panel] modifier + key
-// (right Ctrl + F2) opens and closes it. While it is open the arrow keys choose a row and change it (Up past the first
+// and the measured cost of the last second; Overlays: the performance overlay's options, place and hotkey, and this
+// panel's size). [panel] modifier + key (right Ctrl + F2) opens and closes it. While it is open the arrow keys choose a row and change it (Up past the first
 // row reaches the tabs, Down past the last the Save, Restore and Close buttons), Enter switches toggles and presses
 // buttons, Esc closes it, and the mouse points and clicks (its pointer drawn in the picture); the game gets neither these keys
 // nor the mouse (panel_input.h). The picture (panel_ui.h) goes to an overlay of the backend's IVROverlay (SteamVR, or
