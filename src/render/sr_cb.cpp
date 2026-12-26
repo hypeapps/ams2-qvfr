@@ -13,6 +13,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "hooks.h"
 #include "sr_fix_cs.h"  // kSrFixCS (fxc from shaders/sr.hlsl)
 #include "sr_probe.h"
@@ -374,11 +375,10 @@ bool AvoidAmbiguous(uint32_t& rw, uint32_t& rh, uint32_t ow, uint32_t oh) {
 
 void Prepare(ID3D11DeviceContext* imm) {
     if (!imm || g_mapFn) return;
-    void** vt = *(void***)imm;
-    g_drawFn = vt[kSlotDraw];
-    g_mapFn = vt[kSlotMap];
-    g_diiFn = vt[kSlotDrawIndexedInstanced];
-    g_diFn = vt[kSlotDrawInstanced];
+    g_drawFn = ctxhooks::Function(imm, kSlotDraw);
+    g_mapFn = ctxhooks::Function(imm, kSlotMap);
+    g_diiFn = ctxhooks::Function(imm, kSlotDrawIndexedInstanced);
+    g_diFn = ctxhooks::Function(imm, kSlotDrawInstanced);
 }
 
 void Install(ID3D11DeviceContext* imm, bool hookDraws, bool hookDraw) {
@@ -392,11 +392,12 @@ void Install(ID3D11DeviceContext* imm, bool hookDraws, bool hookDraw) {
             Log("SR constants fix: no ID3D11DeviceContext1; off (the passes after TAA keep the render size)");
             return;
         }
-        const bool a =
-            !hookDraws || hooks::CreateAt(g_diiFn, (void*)D_DrawIndexedInstanced, (void**)&o_dii, "DrawIndexedInstanced");
-        const bool b = !hookDraws || hooks::CreateAt(g_diFn, (void*)D_DrawInstanced, (void**)&o_di, "DrawInstanced");
-        const bool d = !hookDraw || hooks::CreateAt(g_drawFn, (void*)D_Draw, (void**)&o_draw, "Draw");
-        g_shareBlocks = hooks::CreateAt(g_mapFn, (void*)D_Map, (void**)&o_map, "Map");
+        const bool a = !hookDraws || ctxhooks::CreateOn(g_diiFn, kSlotDrawIndexedInstanced, (void*)D_DrawIndexedInstanced,
+                                                        (void**)&o_dii, "DrawIndexedInstanced");
+        const bool b = !hookDraws || ctxhooks::CreateOn(g_diFn, kSlotDrawInstanced, (void*)D_DrawInstanced, (void**)&o_di,
+                                                        "DrawInstanced");
+        const bool d = !hookDraw || ctxhooks::CreateOn(g_drawFn, kSlotDraw, (void*)D_Draw, (void**)&o_draw, "Draw");
+        g_shareBlocks = ctxhooks::CreateOn(g_mapFn, kSlotMap, (void*)D_Map, (void**)&o_map, "Map");
         g_on = Cfg().srCbFix;
         Log("SR constants fix: %s; after the TAA resolve the windows of VS and PS constant buffer slots %u..%u get the view "
             "size in place of the render size; %s; instanced draw hooks %s; Draw hook %s; hotkey 0x%X+0x%X",

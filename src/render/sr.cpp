@@ -10,6 +10,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "dlaa.h"
 #include "gpu.h"
 #include "hook_prof.h"
@@ -193,9 +194,8 @@ void EnsureD3DHooks() {
     if (!imm) return;
     g_d3dHooked = true;
     clones::InstallD3DHooks(imm);
-    void** vt = *(void***)imm;
-    const bool ok = hooks::CreateAt(vt[kSlotOMSetRenderTargets], (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
-                                    "OMSetRenderTargets");
+    const bool ok = ctxhooks::Create(imm, kSlotOMSetRenderTargets, (void*)D_OMSetRenderTargets, (void**)&o_omSetRt,
+                                     "OMSetRenderTargets");
     Log("DLSS SR: D3D11 OMSetRenderTargets hook %s on immediate context %p", ok ? "installed" : "FAILED", (void*)imm);
     if (!ok) g_on = false;
     // The passes after TAA were recorded with the render size in their constants: light glows and soft particles read

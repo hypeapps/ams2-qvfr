@@ -16,6 +16,7 @@
 #include <cstring>
 #include <vector>
 
+#include "smoke_device.h"
 #include "sun_fx.h"
 #include "taa_views.h"
 
@@ -60,9 +61,9 @@ float Small(uint32_t bits, int mant) {  // R11G11B10 channel: 5-bit exponent, no
 int RunTaaFix() {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
-    const bool debugLayer = SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                                        D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION, &dev,
-                                                        nullptr, &ctx));
+    const bool debugLayer =
+        !g_smokeProtect && SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_DEBUG,
+                                                       nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx));
     if (!debugLayer && FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
                                                 D3D11_SDK_VERSION, &dev, nullptr, &ctx))) {
         printf("D3D11CreateDevice failed\n");
@@ -77,6 +78,7 @@ int RunTaaFix() {
         printf("TAA fix: no D3D11.1 context or the draw hooks could not be installed\n");
         return 1;
     }
+    if (!SmokeProtect(ctx)) return 1;
     qvfr::taaviews::TestEnableFix(ctx, true);
 
     auto blob = [&](const char* entry, const char* target) {

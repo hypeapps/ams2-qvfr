@@ -200,6 +200,7 @@ add_library(qvfr_render STATIC
   fixation_depth.cpp
   resolve.cpp
   hooks.cpp
+  context_hooks.cpp
   hook_prof.cpp
   probe.cpp
   shots.cpp

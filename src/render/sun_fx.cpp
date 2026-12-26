@@ -12,6 +12,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "dxbc.h"
 #include "far_plane.h"
 #include "gpu.h"
@@ -950,9 +951,9 @@ bool HookAll(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     void** cv = *(void***)ctx;
     void* t[4] = {dv[kSlotCreatePixelShader], cv[kSlotPSSetShader], cv[kSlotDrawIndexed], cv[kSlotDraw]};
     bool ok = hooks::CreateAt(t[0], (void*)D_CreatePixelShader, (void**)&o_createPs, "CreatePixelShader") &&
-              hooks::CreateAt(t[1], (void*)D_PSSetShader, (void**)&o_psSet, "PSSetShader") &&
-              hooks::CreateAt(t[2], (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed") &&
-              hooks::CreateAt(t[3], (void*)D_Draw, (void**)&o_draw, "Draw");
+              ctxhooks::Create(ctx, kSlotPSSetShader, (void*)D_PSSetShader, (void**)&o_psSet, "PSSetShader") &&
+              ctxhooks::Create(ctx, kSlotDrawIndexed, (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed") &&
+              ctxhooks::Create(ctx, kSlotDraw, (void*)D_Draw, (void**)&o_draw, "Draw");
     if (ok) memcpy(g_target, t, sizeof(t));
     return ok;
 }
@@ -964,8 +965,8 @@ bool CheckContext(ID3D11DeviceContext* ctx) {
     if (!dev) return false;
     void** dv = *(void***)dev;
     void** cv = *(void***)ctx;
-    const bool ok = dv[kSlotCreatePixelShader] == g_target[0] && cv[kSlotPSSetShader] == g_target[1] &&
-                    cv[kSlotDrawIndexed] == g_target[2] && cv[kSlotDraw] == g_target[3];
+    const bool ok = dv[kSlotCreatePixelShader] == g_target[0] && ctxhooks::Sees(ctx, kSlotPSSetShader) &&
+                    ctxhooks::Sees(ctx, kSlotDrawIndexed) && ctxhooks::Sees(ctx, kSlotDraw);
     if (!ok)
         Log("Sun effects: the game's D3D11 device does not use the hooked functions (CreatePixelShader %p/%p, "
             "PSSetShader %p/%p, DrawIndexed %p/%p, Draw %p/%p); off for this session",

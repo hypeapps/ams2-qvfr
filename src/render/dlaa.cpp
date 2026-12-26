@@ -14,6 +14,7 @@
 
 #include "clones.h"
 #include "common.h"
+#include "context_hooks.h"
 #include "diag.h"
 #include "far_plane.h"
 #include "framegen_source.h"
@@ -2216,8 +2217,7 @@ void EnsureD3DHooks() {
         return;
     }
     Protect("D3D11 hooks", [&] {
-        void** vt = *(void***)imm;
-        bool ok = hooks::CreateAt(vt[12], (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed");
+        bool ok = ctxhooks::Create(imm, 12, (void*)D_DrawIndexed, (void**)&o_drawIndexed, "DrawIndexed");
         Log("DLAA: D3D11 DrawIndexed hook %s on immediate context %p", ok ? "installed" : "FAILED", (void*)imm);
         if (!ok) {
             g_failed = true;
