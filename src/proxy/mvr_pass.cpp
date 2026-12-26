@@ -1899,7 +1899,7 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, bool cleared) {
     int kk = -1;
     for (int j = 0; j < 2; ++j)
         if (p.keepOrig[j] && p.keepOrig[j] == cp.orig) kk = j;
-    const bool k0 = kk >= 0 && p.keep0[kk] && !ms && !corner, k1 = kk >= 0 && p.keep1[kk] && !ms && !corner;
+    const bool k0 = kk >= 0 && p.keep0[kk] && !ms, k1 = kk >= 0 && p.keep1[kk] && !ms;
     if (k0 && !cp.native && !skip) {
         ++p.keptIns;
     } else if (!cp.native && !skip) {  // B17: a native copy's slice 0 is the game's texture
@@ -2932,6 +2932,10 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                 ++p.nativeUsed;
                 continue;
             }
+            if (p.fwdT && cp.depth && g_fwdT == 2 && !p.depthWritten) {  // O3: view 0 wrote no depth or stencil
+                ++p.backSkips;
+                continue;
+            }
             if (cp.aw != cp.desc.Width || cp.ah != cp.desc.Height) {  // B20 K2: slice 0's corner into outer's clone
                 if (cp.depth) {
                     if (!cp.backDsv || !cp.depthSrv) {
@@ -2944,7 +2948,9 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     // drawn by default; a farther depth thins out the crowd in the stands, B9d run 3, and in the game
                     // outer's stands changed with K4's conservative copy). Mode 3: outer's velocity pass gets a
                     // conservative copy (g_velOut).
-                    const bool fwd = p.forward, stash = !fwd || g_fwdDepth == 2, bias = stash || g_fwdDepth == 1;
+                    // O3: slice 0 came in from outer's clone as CPhase3Render's pass left it: back as it is.
+                    const bool fwd = p.forward, stash = !fwd || (!p.fwdT && g_fwdDepth == 2),
+                               bias = stash || (!p.fwdT && g_fwdDepth == 1);
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
                     if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons) OuterVelocityDepth(c, cp);
@@ -2957,10 +2963,6 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     }
                 }
                 ++p.copiedBack;
-                continue;
-            }
-            if (p.fwdT && cp.depth && g_fwdT == 2 && !p.depthWritten) {  // O3: view 0 wrote no depth or stencil
-                ++p.backSkips;
                 continue;
             }
             for (UINT m = 0; m < cp.desc.MipLevels; ++m)
@@ -3337,7 +3339,8 @@ bool FwdPairBound(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11Depth
 }
 
 // O3: a color at half the size of the eye's forward color, with a depth (CForwardRender's low-resolution transparent
-// objects).
+// objects, from the draw queue). The game draws them after its TAA resolve: with DLSS SR the scene phase is over there
+// and the target is half of outer's view size, or of the game's when it has no clone.
 bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     if (e < 0 || e > 1 || !dsv || !rtv || !n || !rtv[0] || !g_fwdPair[e][0]) return false;
     ComPtr<ID3D11Resource> r;
@@ -3346,7 +3349,8 @@ bool HalfTarget(int e, UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthSt
     const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok), full = DescOf(g_fwdPair[e][0], &okFull);
     if (!ok || !okFull) return false;
     const auto halfOf = [](UINT half, UINT whole) { return 2 * half + 1 >= whole && 2 * half <= whole + 1; };
-    return halfOf(d.Width, full.Width) && halfOf(d.Height, full.Height);
+    const auto half = [&](UINT w, UINT h) { return w && h && halfOf(d.Width, w) && halfOf(d.Height, h); };
+    return half(full.Width, full.Height) || (SrScene() && (half(g_sz.ow, g_sz.oh) || half(g_sz.gw, g_sz.gh)));
 }
 
 // O3 keep (FwdKeep): the slices of an array a view reaches (bit 0: slice 0, bit 1: slice 1).
@@ -3992,8 +3996,8 @@ void NoteForwardPair(int e) {
     for (Copy& cp : g_copies) {
         if (!cp.used || !cp.filled || cp.other || cp.tw != g_p.w || cp.th != g_p.h) continue;
         if (cp.orig != (cp.depth ? dep : col)) continue;
-        if (cp.desc.SampleDesc.Count != 1 || cp.desc.MipLevels != 1 || cp.aw != cp.desc.Width ||
-            cp.ah != cp.desc.Height || FocusSliceOfCopy(cp) || SliceFor(cp) != 1)
+        // In the corner layout the corners: slice 0's holds outer's clone, slice 1's focus's target.
+        if (cp.desc.SampleDesc.Count != 1 || cp.desc.MipLevels != 1 || FocusSliceOfCopy(cp) || SliceFor(cp) != 1)
             continue;
         ID3D11Texture2D* clone = FocusTarget(cp.orig);
         if (!clone) continue;
@@ -6256,9 +6260,6 @@ const char* TransparentWhy(int e) {
     if (g_fwdPairFrame[e] != g_frame || !g_fwdPair[e][0] || !g_fwdPair[e][1])
         return "the forward pass's color and depth not known";
     if (g_fwdTDlssWhy) return g_fwdTDlssWhy;
-    // Not tried in the game yet: the corner layout (B20) and DLSS SR's scene sizes keep focus's own transparent objects.
-    if (OuterCloned() && Cfg().mvrCorner) return "the corner layout (outer smaller than focus)";
-    if (SrScene()) return "DLSS SR's render sizes";
     return nullptr;
 }
 
