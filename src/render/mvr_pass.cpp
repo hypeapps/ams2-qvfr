@@ -2098,8 +2098,8 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, FillReason reason) {
             if (skip) {
                 ++p.clearFills;
                 if (cp.depth) p.depthCleared = true;
-            } else if (reason == FillReason::Draw && p.live && cp.native && ms && cp.depth &&
-                       cp.desc.Format == DXGI_FORMAT_R32_TYPELESS) {
+            } else if (reason == FillReason::Draw && p.live && !p.fwdT && cp.native && ms && cp.depth &&
+                       cp.desc.Format == DXGI_FORMAT_R32_TYPELESS) {  // O3 draws on this frame's depth
                 if (ClearFocusDepth(c, cp, fs))
                     ++p.focusDepthClears;
                 else
@@ -4641,6 +4641,7 @@ void TransparentEnd(ID3D11DeviceContext* c) {
         return;
     }
     if (p.part == PartMvr) EndMvr(c, true);
+    t_step = "the checks of the pass";
     const bool low = p.halfDraws > 1;
     if (low && !g_fwdTLate) {
         PassFailed(p, "low-resolution transparent objects (focus would miss them)");
@@ -7259,6 +7260,7 @@ bool BeforeTask(uint8_t* task, int group) {
 // forward pass stays off for the session (g_liveFaultOff). A fault in the recovery itself turns MVR off (Fail).
 constexpr unsigned kLiveFaultLimit = 3;
 unsigned g_liveFaults = 0;
+unsigned g_fwdTFaults = 0;  // O3's own: after the limit only O3 stays off
 
 void LiveFault(const char* where, unsigned long code) {
     Pass& p = g_p;
@@ -7268,6 +7270,7 @@ void LiveFault(const char* where, unsigned long code) {
     t_internal = false;
     ID3D11DeviceContext* c = Imm();
     const bool mvrPart = p.part == PartMvr;  // the game's state may still be MVR's
+    const bool fwdT = p.fwdT;
     if (mvrPart && (!c || !Guard([&] { RestoreGame(c, true); }))) {
         t_step = step;
         return Fail(where, code);
@@ -7275,6 +7278,15 @@ void LiveFault(const char* where, unsigned long code) {
     t_pass = false;
     Guard([&] { ReleasePassRefs(p); });
     p = Pass{};
+    if (fwdT) {  // O3: CPhase3Render's pass is done, only focus's transparent objects are drawn by focus
+        TransparentReason(e, "a fault at the end of outer's CForwardRender");
+        const bool off = ++g_fwdTFaults >= kLiveFaultLimit;
+        if (off) SetForwardTransparent(0);
+        Log("MVR forward transparent: ERROR: exception 0x%08lX in %s%s%s; focus %s draws its own transparent objects in "
+            "this frame%s",
+            code, where, step ? ", at " : "", step ? step : "", kEye[e], off ? " and from now on in this session" : "");
+        return;
+    }
     g_fwdDone[e] = g_frame;
     FwdReason(e, "a fault at the end of outer's pass");
     ++g_liveFaults;
@@ -7336,7 +7348,9 @@ void AfterTask(uint8_t* task) {
     if (g_ff.task && task == g_ff.task) FocusForwardEnd();
     if (g_p.part == PartNone || task != g_p.task) return;
     snprintf(where, sizeof(where), "AfterTask: end of outer %s's %s pass (part %s), frame %llu",
-             g_p.eye == 0 ? "L" : "R", g_p.live ? "live forward" : g_p.forward ? "forward test" : "G-buffer",
+             g_p.eye == 0 ? "L" : "R",
+             g_p.fwdT ? "transparent" : g_p.live ? "live forward" : g_p.lt ? "live track" : g_p.forward ? "forward test"
+                                                                                                        : "G-buffer",
              g_p.part == PartWait ? "wait" : g_p.part == PartMvr ? "MVR" : "tail", (unsigned long long)g_frame);
     t_step = nullptr;
     if (g_p.live)
@@ -7574,7 +7588,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
     }
     if (t_internal || g_p.part == PartNone || c != Imm()) return false;
     bool ok = false;
-    Protect("MapTargets", [&] {
+    const auto map = [&] {
         Pass& p = g_p;
         if (p.part == PartTail) {
             if (!p.fwdT) NoteTail(n, rtv, dsv);  // O3: the rest of CForwardRender draws as the game's
@@ -7703,7 +7717,11 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             }
         }
         ok = true;
-    });
+    };
+    if (g_p.fwdT)  // O3's MVR part ends at a bind: a fault there costs O3 a frame, not MVR the session
+        ProtectLive("MapTargets of outer's CForwardRender", map);
+    else
+        Protect("MapTargets", map);
     return ok;
 }
 
@@ -8637,7 +8655,7 @@ TestLiveState TestLiveGet() {
 void TestLiveFault(int raise, bool reset) {
     g_testFaults = raise;
     if (!reset) return;
-    g_liveFaults = 0;
+    g_liveFaults = g_fwdTFaults = 0;
     g_liveFaultOff = false;
 }
 

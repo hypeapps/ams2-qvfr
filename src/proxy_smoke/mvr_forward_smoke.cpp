@@ -1680,7 +1680,11 @@ int RunMvrForward() {
         qvfr::mvrpass::TestLiveState lv;
         std::vector<uint64_t> fc, fd, gc, gd;
     };
-    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w, o3l;
+    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w, o3l, o3f[5];
+    bool o3FaultOn = false, o3FaultOff = false;
+    const auto o3Same = [](const O3Run& a, const O3Run& b) {
+        return !a.fc.empty() && a.fc == b.fc && a.fd == b.fd && a.gc == b.gc && a.gd == b.gd;
+    };
     bool o3LowResSame = false;
     qvfr::mvrpass::TestLiveState o3a{}, o3b{};
     const char* o3Why = "not run";
@@ -1715,7 +1719,7 @@ int RunMvrForward() {
         // live pass left them) and, with objects that write no depth, without the depth's copies back and out: the same
         // targets as mode 1. A clear of focus's color clone in between brings its copy in back; objects that write
         // depth the depth's copies back and out.
-        auto again = [&](int mode, bool clearBetween, int half = 1) {
+        auto again = [&](int mode, bool clearBetween, int half = 1, int raise = 0) {
             qvfr::mvrpass::SetForwardTransparent(mode);
             Restore();
             qvfr::mvrpass::OnFrameStart(true);
@@ -1727,6 +1731,7 @@ int RunMvrForward() {
             const float between[4] = {0.1f, 0.2f, 0.3f, 1.0f};
             if (clearBetween) ctx->ClearRenderTargetView(g_s.focus.rtv.Get(), between);
             O3Run r;
+            if (raise) qvfr::mvrpass::TestLiveFault(raise, false);  // in the end of outer's CForwardRender
             r.lv = run(half);
             r.fc = Read(g_s.focus.color.Get());
             r.fd = Read(g_s.focus.depth.Get());
@@ -1770,9 +1775,24 @@ int RunMvrForward() {
         qvfr::mvrpass::SetForwardTransparentLate(true);
         o3l = again(2, false, 2);
         qvfr::mvrpass::SetForwardTransparentLate(false);
+        // A fault in the end of outer's CForwardRender: focus draws its own transparent objects in that frame, the live
+        // forward pass stays on; after three only O3 is off.
+        qvfr::mvrpass::TestLiveFault(0, true);
+        for (int i = 0; i < 3; ++i) o3f[i] = again(2, false, 1, i == 1 ? 0 : 1);
+        o3FaultOn = qvfr::mvrpass::GetForwardTransparent() == 2;
+        o3f[3] = again(2, false, 1, 1);
+        o3FaultOff = qvfr::mvrpass::GetForwardTransparent() == 0;
+        qvfr::mvrpass::TestLiveFault(0, true);
+        o3f[4] = again(2, false);
         qvfr::mvrpass::SetForwardTransparent(2);
         qvfr::mvrpass::SetForwardRenderVtable(0);
         g_fwdTVel.Reset();
+    }
+    bool o3FaultOk = o3FaultOn && o3FaultOff && o3Same(o3f[1], o3m2w) && o3Same(o3f[4], o3m2w);
+    for (int i = 0; i < 5; ++i) {
+        const bool fault = i != 1 && i != 4;
+        o3FaultOk = o3FaultOk && o3f[i].lv.on && !o3f[i].lv.faults && !o3f[i].lv.faultOff && o3f[i].lv.ok == 1 &&
+                    o3f[i].lv.transparentOk == (fault ? 0u : 1u);
     }
     const bool o3LateOk = o3l.lv.transparentOk == 1 && o3l.lv.focusFirst == 1 && o3l.lv.focusLate == 1 &&
                           o3l.lv.focusHalf == 2 && LateQueueOk();
@@ -2885,9 +2905,6 @@ int RunMvrForward() {
                         lD1 * 100 <= lpx && lHalf == 0 && lHalfD == 0 && lH.size() == (size_t)(kFW / 2) * (kFH / 2) &&
                         lv.twinEntries == 4 && velOk && plainOk && lv.velBinds == 2;
     // The focus group's "outer's forward of this frame" needs its G-buffer decision too (FromOuterWhy): not here.
-    auto o3Same = [](const O3Run& a, const O3Run& b) {
-        return !a.fc.empty() && a.fc == b.fc && a.fd == b.fd && a.gc == b.gc && a.gd == b.gd;
-    };
     int o3ClearPx = 0;  // mode 2 with focus's color cleared between: its pixels of the copied-in clear
     for (size_t i = 0; i < o3m2c.fc.size() && i < o3m1.fc.size(); ++i) o3ClearPx += o3m2c.fc[i] != o3m1.fc[i];
     const bool o3KeepOk = o3m1.lv.transparentKept == 0 && o3m1.lv.transparentBackSkips == 0 &&
@@ -3026,7 +3043,7 @@ int RunMvrForward() {
     qvfr::mvrpass::TestStateCheck(trkChecks, trkMis);
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
-    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3cOk && velSkipOk && gbufOk &&
+    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3FaultOk && o3cOk && velSkipOk && gbufOk &&
                     nativeOk && msaa.ok && ltOk && ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && overOk &&
                     gbufFwdOk && faultOk && quarterOk && cornerHalfOk && !warnings;
     printf("  focus L's G-buffer task after the pass (mvr_gbuffer_with_forward): from outer %s, after the fallen-back "
@@ -3171,6 +3188,8 @@ int RunMvrForward() {
            "type 3 and put back %s (%s)\n",
            o3l.lv.transparentOk, o3l.lv.transparentPasses, o3l.lv.focusFirst, o3l.lv.focusLate, o3l.lv.focusHalf,
            LateQueueOk() ? "yes" : "NO", o3LateOk ? "OK" : "WRONG");
+    printf("  O3 with a fault in the end of outer's CForwardRender: focus draws its own objects, the next frame goes on, "
+           "after three O3 off and the live forward pass on (%s)\n", o3FaultOk ? "OK" : "WRONG");
     printf("  O3 in the corner layout: mode 1 into focus's targets %u of %u, focus's color: %d px of the transparent "
            "objects (%d changed), depth %d px off the live pass's, outer's color zeros %d; mode 2: copy-ins skipped %u, "
            "same as mode 1: %s; without depth writes: back / out skipped %u / %u, same as mode 1: %s; with DLSS SR's "
