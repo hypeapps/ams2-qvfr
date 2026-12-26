@@ -2598,6 +2598,7 @@ void SetJitterSwitch(int mode) {
 }
 
 bool DlssNow() { return g_installed && Wanted(); }
+bool CockpitTaa() { return CockpitTaaNow() != 0; }
 
 uint64_t Evaluations() { return g_evals.load(std::memory_order_relaxed); }
 

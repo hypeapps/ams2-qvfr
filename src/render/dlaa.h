@@ -66,6 +66,9 @@ bool DlssNow();
 // Any thread: the upscaler's evaluations (DLSS or FSR) and the TAA draws it left to the game, since the start.
 uint64_t Evaluations();
 uint64_t Fallbacks();
+// The game's TAA resolves the cockpit in this frame (cockpit_taa without the displays pass or DLSS SR): it reads the TAA
+// mask the forward pass draws per object.
+bool CockpitTaa();
 void LogStats(bool totals);
 std::string Describe();  // one line for summary.txt
 void Shutdown();         // VR_Shutdown: DLSS features and NGX released
