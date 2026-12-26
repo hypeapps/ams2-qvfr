@@ -117,6 +117,7 @@ struct Config {
     float fixedOffsetY = 0.0f;
     float smoothen = 0.2f;              // smoothen_focus_view_edges: blend band per side, fraction of the shown focus
     bool followGaze = true;           // quad: the focus window follows the gaze every frame (DFR, M5); 0 = fixed (FFR)
+    int mirrorsEvery = 1;             // quad: the car's mirrors drawn in every n-th frame (mirror_rate.h)
     float gazeHoldS = 0.6f;           // quad: invalid gaze: the last valid one for this long, then the fixed center
     bool quadCompose = true;          // quad: the proxy composes outer and focus into one grid-size image per eye (M4.4)
     int quadMarginPx = 0;             // quad: hidden band at the focus edge (guard band), grid pixels; not in mbucchia
