@@ -76,16 +76,6 @@ const char* MultiViewName(int libraryState) {
     }
 }
 
-std::vector<std::string> OldLogs(std::vector<std::string> names, size_t keep) {
-    std::vector<std::string> logs;
-    for (std::string& n : names)
-        if (n.size() > 9 && n.rfind("qvfr_", 0) == 0 && n.compare(n.size() - 4, 4, ".log") == 0) logs.push_back(std::move(n));
-    std::sort(logs.begin(), logs.end());
-    const size_t old = logs.size() + 1 > keep ? logs.size() + 1 - keep : 0;
-    logs.resize(old < logs.size() ? old : logs.size());
-    return logs;
-}
-
 void StatusLines::Set(const char* key, std::string text) {
     if (text.size() > kStatusMax) text.resize(kStatusMax);
     std::lock_guard lock(m_);

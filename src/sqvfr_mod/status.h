@@ -6,7 +6,6 @@
 #include <map>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include "settings.h"
 
@@ -38,10 +37,6 @@ std::string UpscalingStatus(const Upscaling& u, bool gameTaaMissing, bool dlss5M
 int MultiViewAnswer(bool started, int libraryState, bool outerAlone);
 // For the Rendering card's line: "MVR (NVIDIA)", "MVR (instancing)", "MVR off", "MVR stopped (see the log)".
 const char* MultiViewName(int libraryState);
-
-// The render library's logs to remove from its folder so that `keep` stay with the one this start opens: the oldest
-// qvfr_<date>_<time>_<exe>.log names (sorted by name).
-std::vector<std::string> OldLogs(std::vector<std::string> names, size_t keep);
 
 // Lines set from any thread, written by Flush on the mod's thread (a file write per changed line set).
 class StatusLines {
