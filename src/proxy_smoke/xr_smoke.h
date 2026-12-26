@@ -13,4 +13,5 @@ int RunOpenXrPath(const fs::path& dll, const fs::path& home);
 int RunPassthrough(const fs::path& dll, const fs::path& fakeBackend, const fs::path& home, const char* name);
 int RunXrGazeLayers(const fs::path& home);  // xr_order_smoke.cpp
 int RunFramegen();                          // framegen_smoke.cpp
-int RunXrFramegen(const fs::path& dll, const fs::path& home);
+// `anyDll` stands in for VectorXR's layer.
+int RunXrFramegen(const fs::path& dll, const fs::path& anyDll, const fs::path& home);

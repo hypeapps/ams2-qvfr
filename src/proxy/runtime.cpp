@@ -4,6 +4,7 @@
 #include "diag.h"
 #include "framegen.h"
 #include "vectorxr_alert.h"
+#include "vectorxr_switch.h"
 #include "xr_layer.h"
 #include "xr_layer_order.h"
 
@@ -100,7 +101,17 @@ void CheckToolkit() {
                  extra.c_str());
 }
 
+// VectorXR's layer is on in the registry; VectorXR has a switch of its own.
 void CheckVectorXr() {
+    const std::filesystem::path settings = vectorxr::SettingsFile();
+    const vectorxr::Switch state = vectorxr::ReadSwitch(settings);
+    if (state == vectorxr::Switch::Off) {
+        diag::Set("VectorXR", "off in its app; its OpenXR layer still loads and only passes the calls on");
+        Log("Runtime: VectorXR's OpenXR layer loads into the game, but VectorXR is off in its app: no warning");
+        return;
+    }
+    if (state == vectorxr::Switch::Unknown)
+        Log("Runtime: VectorXR's settings could not be read (%s): it counts as on", Narrow(settings.wstring()).c_str());
     diag::Set("VectorXR", "on");
     diag::Report(diag::Level::Warning, "vectorxr",
                  "VectorXR is on. On some PCs the picture in the headset stutters with it. If it does on yours, disable "

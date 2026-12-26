@@ -1,4 +1,4 @@
-// The message box at game start when VectorXR's OpenXR layer is on: only information, the mod never changes VectorXR.
+// The message box at game start when VectorXR is on: only information, the mod never changes VectorXR.
 #pragma once
 
 #include <windows.h>

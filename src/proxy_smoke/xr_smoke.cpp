@@ -545,7 +545,7 @@ XrResult XRAPI_CALL GGipa(XrInstance instance, const char* name, PFN_xrVoidFunct
 
 }  // namespace
 
-int RunXrFramegen(const fs::path& dll, const fs::path& home) {
+int RunXrFramegen(const fs::path& dll, const fs::path& anyDll, const fs::path& home) {
     printf("Frame generation through the proxy DLL's OpenXR layer (%ls)\n", dll.c_str());
     if (FILE* f = _wfopen((home / L"qvfr.ini").c_str(), L"wb")) {
         fputs("[runtime]\npath=openvr\n[framegen]\nmode=repeat\n[log]\nwarning_box=0\nstats_interval_s=60\n", f);
@@ -694,6 +694,42 @@ int RunXrFramegen(const fs::path& dll, const fs::path& home) {
     frames(10);
     Check(kept && xr.destroyed == 1 && xr.chainErrors == 0,
           "a swapchain of the shown frame destroyed: it goes once another frame is shown");
+    // VectorXR's layer in the process, its own switch off, on and off again. The module looks once a second.
+    const fs::path vectorXrDll = home / L"XR_APILAYER_DIENERTECH_VECTORXR.dll", vectorXrSettings = home / L"vectorxr.json";
+    auto vectorXrSwitch = [&](bool on) {
+        std::ofstream(vectorXrSettings, std::ios::binary)
+            << "{\"version\": 3, \"core\": {\"enabled\": " << (on ? "true" : "false") << "}}";
+    };
+    auto framesFor = [&](int ms) {
+        for (const ULONGLONG until = GetTickCount64() + ms; GetTickCount64() < until;) frames(1);
+    };
+    auto inLog = [&](const char* text) {
+        const std::string now = ReadNewestLog(home / L"logs");
+        int n = 0;
+        for (size_t at = 0; (at = now.find(text, at)) != std::string::npos; ++at) ++n;
+        return n;
+    };
+    const char* const blocked = "Frame generation: off: VectorXR is on";
+    const char* const generating = "Frame generation: on, 2x";
+    SetEnvironmentVariableW(L"VECTORXR_CONFIG_PATH", vectorXrSettings.c_str());
+    vectorXrSwitch(false);
+    std::error_code ec;
+    fs::copy_file(anyDll, vectorXrDll, fs::copy_options::overwrite_existing, ec);
+    const HMODULE vectorXr = LoadLibraryW(vectorXrDll.c_str());
+    Check(vectorXr != nullptr, "a stand-in for VectorXR's layer loads");
+    framesFor(1300);
+    Check(inLog("VectorXR's OpenXR layer is loaded but VectorXR is off") == 1 && inLog(blocked) == 0,
+          "VectorXR's layer loaded, VectorXR off in its app: frame generation goes on");
+    const int startsBefore = inLog(generating);
+    vectorXrSwitch(true);
+    framesFor(1300);
+    Check(inLog(blocked) == 1, "VectorXR switched on: frame generation stops");
+    vectorXrSwitch(false);
+    framesFor(1300);
+    Check(inLog(blocked) == 1 && inLog(generating) == startsBefore + 1 && rt.violations == 0 && errors == 0,
+          "... and off again: it goes on in the same session, the runtime's calls in order");
+    if (vectorXr) FreeLibrary(vectorXr);
+    SetEnvironmentVariableW(L"VECTORXR_CONFIG_PATH", nullptr);
     begin();
     endSession(s);
     destroySession(s);
