@@ -750,11 +750,14 @@ PendingTaa g_pend;
 
 bool ShotWanted(int view) { return g_shot.load(std::memory_order_relaxed) && !(g_shotViews & (1u << view)); }
 
-ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src) {
+// Mip 0 of slice `slice`, as a single texture.
+ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src, UINT slice = 0) {
     if (!src) return nullptr;
     D3D11_TEXTURE2D_DESC d;
     src->GetDesc(&d);
-    if (d.SampleDesc.Count != 1) return nullptr;
+    if (d.SampleDesc.Count != 1 || slice >= d.ArraySize) return nullptr;
+    const UINT sub = D3D11CalcSubresource(0, slice, d.MipLevels);
+    d.MipLevels = d.ArraySize = 1;
     d.Usage = D3D11_USAGE_STAGING;
     d.BindFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -764,7 +767,7 @@ ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src) {
     ID3D11Texture2D* s = nullptr;
     if (!dev || FAILED(dev->CreateTexture2D(&d, nullptr, &s))) s = nullptr;
     SafeRelease(dev);
-    if (s) c->CopyResource(s, src);
+    if (s) c->CopySubresourceRegion(s, 0, 0, 0, 0, src, sub, nullptr);
     return s;
 }
 
@@ -1581,6 +1584,13 @@ bool IsTaaResolve(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* const* 
 
 // The game's TAA resolve in a shot frame while the hotkey gives the game's TAA: input and stencil now, the target after
 // the draw (FinishTaaShot at the next draw).
+// The array slice a view reads first (0 for a view without slices).
+UINT SliceOf(ID3D11ShaderResourceView* v) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    if (v) v->GetDesc(&d);
+    return d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice : 0;
+}
+
 void StartTaaShot(ID3D11DeviceContext* c) {
     const int view = g_group.load(std::memory_order_relaxed) + 1;
     if (!ShotWanted(view) || g_pend.target) return;
@@ -1591,8 +1601,8 @@ void StartTaaShot(ID3D11DeviceContext* c) {
     if (IsTaaResolve(rtv, srv)) {
         ID3D11Texture2D* color = TexOf(srv[1]);
         ID3D11Texture2D* st = TexOf(srv[4]);
-        g_pend.in = StagingCopy(c, color);
-        g_pend.stencil = StagingCopy(c, st);
+        g_pend.in = StagingCopy(c, color, SliceOf(srv[1]));
+        g_pend.stencil = StagingCopy(c, st, SliceOf(srv[4]));
         g_pend.target = TexOf(rtv);
         g_pend.view = view;
         g_shotViews |= 1u << view;
@@ -1948,7 +1958,7 @@ int Evaluate(ID3D11DeviceContext* c, bool countEarly = false) {
         if (ShotWanted(view)) {
             g_shotViews |= 1u << view;
             ID3D11Texture2D* sIn = StagingCopy(c, (ID3D11Texture2D*)in[1]);
-            ID3D11Texture2D* sSt = StagingCopy(c, stencil);
+            ID3D11Texture2D* sSt = StagingCopy(c, stencil, stencilSlice);
             ID3D11Texture2D* sOut = StagingCopy(c, out);
             char mode[224];
             snprintf(mode, sizeof(mode), "%s, %s, bias mask %.2f, displays pass: %s, displays drawn again: %s",
