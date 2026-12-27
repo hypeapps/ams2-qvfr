@@ -24,6 +24,7 @@
 #include "experiment.h"
 #include "framegen.h"
 #include "gpu.h"
+#include "gpu_csv.h"
 #include "hook_prof.h"
 #include "modern_vr.h"
 #include "nr.h"
@@ -201,6 +202,10 @@ uint64_t g_runFirstNo = 0;    // first proxy frame of the benchmark
 FILE* g_runFrames = nullptr;
 FILE* g_sessionFrames = nullptr;
 double g_runFramesT0 = -1, g_sessionFramesT0 = -1;
+// spans.csv and tasks.csv of a benchmark with [debug] gpu_tasks (gpu_csv.h).
+FILE* g_runSpans = nullptr;
+FILE* g_runTasks = nullptr;
+double g_runWallMs = 0;  // Unix time in ms at NowMs() = 0
 // Frames a GPU result may take before the row is written without it (gpu.cpp keeps 6 frames in flight).
 constexpr uint64_t kGpuWait = 8;
 // GPU averages for the periodic stats line.
@@ -412,6 +417,7 @@ void ProcessFrames(uint64_t current) {
         if (g_sessionFrames) WriteFramesRow(g_sessionFrames, p, g, g_sessionFramesT0);
         if (g_bench == Bench::Running && no >= g_runFirstNo) {
             if (g_runFrames) WriteFramesRow(g_runFrames, p, g, g_runFramesT0);
+            if (g && g_runSpans && g_runTasks) gpucsv::Write(g_runSpans, g_runTasks, *g, g_runWallMs + p.wgpExit);
             AccumulateFrame(p, g);
         }
     }
@@ -529,6 +535,15 @@ void StartRun(uint32_t newestIndex) {
     g_runFrames = _wfopen((g_runDir / L"frames.csv").c_str(), L"wb");
     if (g_runFrames) fputs(kFramesHeader, g_runFrames);
     g_runFramesT0 = -1;
+    if (gpu::TasksOn()) {
+        g_runSpans = _wfopen((g_runDir / L"spans.csv").c_str(), L"wb");
+        g_runTasks = _wfopen((g_runDir / L"tasks.csv").c_str(), L"wb");
+        if (g_runSpans && g_runTasks) gpucsv::WriteHeaders(g_runSpans, g_runTasks);
+        FILETIME ft{};
+        GetSystemTimePreciseAsFileTime(&ft);
+        const uint64_t t100ns = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        g_runWallMs = (double)t100ns / 10000.0 - 11644473600000.0 - NowMs();
+    }
     g_run = RunStats{};
     experiment::MarkRunStart();
     g_runFirstIndex = newestIndex + 1;
@@ -570,6 +585,10 @@ void FinishRun(bool aborted) {
     if (g_runFrames) {
         fclose(g_runFrames);
         g_runFrames = nullptr;
+    }
+    for (FILE** f : {&g_runSpans, &g_runTasks}) {
+        if (*f) fclose(*f);
+        *f = nullptr;
     }
     modern::Cumulative end{};
     bool cum = modern::GetCumulative(end);

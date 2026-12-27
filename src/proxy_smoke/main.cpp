@@ -176,6 +176,7 @@ int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
+int RunGpuTasks();  // gpu_tasks_smoke.cpp
 int RunVectorXrSwitch(const std::filesystem::path& home);  // vectorxr_switch_smoke.cpp
 int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
@@ -3524,6 +3525,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--framegen-bench"))
             return RunFramegenBench(hasValue(i) ? (float)atof(argv[i + 1]) : 1.0f, hasValue(i) && hasValue(i + 1) ? argv[i + 2] : nullptr);
         else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
+        else if (!strcmp(argv[i], "--gpu-tasks")) return RunGpuTasks();
         else if (!strcmp(argv[i], "--resolve-match")) return RunResolveMatch();
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();

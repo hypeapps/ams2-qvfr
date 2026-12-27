@@ -10,6 +10,7 @@
 #include <d3d11.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace qvfr::gpu {
 
@@ -60,11 +61,26 @@ const char* SpanName(int s);  // "p1 outer L", ...
 void SpanBegin(Span s);
 void SpanEnd(Span s);
 
+// GPU time of every engine task of the frame ([debug] gpu_tasks, live), for the passes no span covers: shadows, the
+// reflection map, the mirrors. Render thread only. A task that runs inside another one counts in both.
+struct TaskTime {
+    int id = -1;         // TaskName
+    float startMs = 0;   // from FrameStart
+    float ms = 0;
+};
+void SetTasks(bool on);
+bool TasksOn();
+int TaskId(const char* name);  // the same name gets the same id for the whole session; -1: no room
+const char* TaskName(int id);
+int TaskBegin(int id);  // the entry for TaskEnd, -1 when the task is not measured
+void TaskEnd(int entry);
+
 struct Result {
     uint64_t frame = 0;
     float frameMs = -1;          // FrameStart -> FrameEnd, < 0 when not measured
     float phaseMs[kPhases] = {};  // < 0 when the phase did not run in that frame
     float spanMs[kSpans] = {};    // < 0 when the span did not run in that frame
+    std::vector<TaskTime> tasks;  // in the order they began; empty with gpu_tasks off
 };
 // Frames measured since the last call, oldest first; returns how many were written to out (at most max).
 int Take(Result* out, int max);
