@@ -258,13 +258,35 @@ bool Make(Tex& x, UINT w, UINT h, DXGI_FORMAT f, UINT slices = 1) {
            SUCCEEDED(g_dev->CreateShaderResourceView(x.t.Get(), &s, &x.srv));
 }
 
-enum { Color, Normal, Lin, Depth, LtA, LtB, LtMap, LtDepth, Mask, Rays, Fwd, Half, Ao, Lit, kTex };
+constexpr UINT kSamples = 4;
+// The views of a multisampled array of four slices: as the engine's own, which see slice 0, or of another slice.
+bool MsViews(Tex& x, DXGI_FORMAT f, UINT slice) {
+    if (f == DXGI_FORMAT_R32_TYPELESS) {
+        D3D11_DEPTH_STENCIL_VIEW_DESC v{DXGI_FORMAT_D32_FLOAT, D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY};
+        v.Texture2DMSArray = {slice, 1};
+        if (!slice) v.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+        return SUCCEEDED(g_dev->CreateDepthStencilView(x.t.Get(), &v, x.dsv.ReleaseAndGetAddressOf()));
+    }
+    D3D11_RENDER_TARGET_VIEW_DESC v{f, D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY};
+    v.Texture2DMSArray = {slice, 1};
+    if (!slice) v.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+    return SUCCEEDED(g_dev->CreateRenderTargetView(x.t.Get(), &v, x.rtv.ReleaseAndGetAddressOf()));
+}
+bool MakeMs(Tex& x, UINT w, UINT h, DXGI_FORMAT f) {
+    x = Tex{};
+    const UINT bind = f == DXGI_FORMAT_R32_TYPELESS ? D3D11_BIND_DEPTH_STENCIL : D3D11_BIND_RENDER_TARGET;
+    const CD3D11_TEXTURE2D_DESC d(f, w, h, 4, 1, bind | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, kSamples);
+    return SUCCEEDED(g_dev->CreateTexture2D(&d, nullptr, &x.t)) && MsViews(x, f, 0);
+}
+
+enum { Color, Normal, Lin, Depth, LtA, LtB, LtMap, LtDepth, Mask, Rays, Fwd, Half, Ao, Lit, FwdMs, DepthMs, kTex };  // the last two: World::ms
 constexpr DXGI_FORMAT kFormat[kTex] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R32_FLOAT,
                                        DXGI_FORMAT_R32_TYPELESS,   DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM,
                                        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_TYPELESS,       DXGI_FORMAT_R16_FLOAT,
                                        DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM};
-const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", "", "", "live track map", "", "mask", "rays", "forward", "clouds", "occlusion", "lights"};
+                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                       DXGI_FORMAT_R32_TYPELESS};
+const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", "", "", "live track map", "", "mask", "rays", "forward", "clouds", "occlusion", "lights", "", ""};
 struct Set {
     Tex x[kTex];
     UINT w = 0, h = 0, lw = 0, lh = 0;
@@ -279,7 +301,7 @@ struct Set {
                 for (UINT q = 0; q < w; ++q) px[(size_t)y * w + q] = 0xFF000000u | (q * 255 / w) << (e ? 16 : 0) | (y * 255 / h) << 8;
             if (ok) g_ctx->UpdateSubresource(cap[e].t.Get(), 0, nullptr, px.data(), w * 4, 0);
         }
-        for (int k = 0; k < kTex; ++k) {
+        for (int k = 0; k < FwdMs; ++k) {
             const bool lt = k >= LtA && k <= LtDepth;
             const UINT part = k == Mask || k == Rays ? 4 : k == Half || k == Ao ? 2 : 1;
             ok = ok && ::Make(x[k], (lt ? lw : w) / part, (lt ? lh : h) / part, kFormat[k], k >= Mask ? 1 : slices);
@@ -288,7 +310,7 @@ struct Set {
     }
     ID3D11Texture2D* Of(const Set& from, ID3D11Resource* r) const {
         for (int k = 0; k < kTex; ++k)
-            if (from.x[k].t.Get() == r) return x[k].t.Get();
+            if (r && from.x[k].t.Get() == r) return x[k].t.Get();
         return nullptr;
     }
 };
@@ -298,6 +320,7 @@ struct Set {
 enum class Kind { Plain, Arrays, Sr };
 struct World {
     Kind kind = Kind::Plain;
+    bool ms = false;     // Arrays: the forward pass's color and depth are multisampled, focus's clones slices of them
     Set game, focus[2];  // the engine's targets, each focus eye's clones
     Set outer;           // Sr: outer's clones
     Set right;           // outer R's own copies: slice 2 of the arrays, else textures of their own
@@ -347,20 +370,21 @@ void SetRight(bool on) {
 }
 bool IsArray(ID3D11Resource* r) {
     if (g_w->kind != Kind::Arrays) return false;
-    for (int k = 0; k <= LtDepth; ++k)
-        if (g_w->game.x[k].t.Get() == r) return true;
+    for (int k = 0; k < kTex; ++k)
+        if ((k <= LtDepth || k >= FwdMs) && g_w->game.x[k].t.Get() == r) return r != nullptr;
     return false;
 }
+bool IsMs(ID3D11Resource* r) { return r && (g_w->game.x[FwdMs].t.Get() == r || g_w->game.x[DepthMs].t.Get() == r); }
 bool IsLt(ID3D11Resource* r) {
     for (int k = LtA; k <= LtDepth; ++k)
         if (g_w->game.x[k].t.Get() == r) return true;
     return false;
 }
-bool IsScratch(ID3D11Resource* r) { return IsArray(r) && !IsLt(r); }
+bool IsScratch(ID3D11Resource* r) { return IsArray(r) && !IsLt(r) && !IsMs(r); }
 int Slice(ID3D11Resource* r, int eye, uint32_t* w, uint32_t* h) {
-    if (!IsArray(r) || !IsLt(r)) return 0;
-    if (w) *w = g_w->game.lw;
-    if (h) *h = g_w->game.lh;
+    if (!IsArray(r) || IsScratch(r)) return 0;
+    if (w) *w = IsMs(r) ? g_w->fw : g_w->game.lw;
+    if (h) *h = IsMs(r) ? g_w->fh : g_w->game.lh;
     return eye == 1 ? 3 : 1;
 }
 ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
@@ -761,6 +785,7 @@ void DrawLights(const Set& s) {
 }
 
 void DrawForward(int e, const Set& s) {
+    const Tex &color = s.x[g_w->ms ? FwdMs : Fwd], &depth = s.x[g_w->ms ? DepthMs : Depth];
     Frame& f = g_f;
     Shaders& k = g_s;
     ID3D11DeviceContext* c = g_ctx.Get();
@@ -771,8 +796,9 @@ void DrawForward(int e, const Set& s) {
     c->OMSetBlendState(nullptr, nullptr, ~0u);
     c->OMSetDepthStencilState(k.less.Get(), 0);
     c->PSSetSamplers(0, 1, k.smp.GetAddressOf());
-    c->ClearRenderTargetView(s.x[Fwd].rtv.Get(), zero);
-    c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    c->ClearRenderTargetView(color.rtv.Get(), zero);
+    if (g_w->ms) c->ClearDepthStencilView(depth.dsv.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+    c->OMSetRenderTargets(1, color.rtv.GetAddressOf(), depth.dsv.Get());
     Viewport(s.w, s.h);
     c->OMSetRenderTargets(0, nullptr, nullptr);
     const UINT cam = f.camera[g_wrongCamera ? 0 : e][CamMain];
@@ -787,7 +813,7 @@ void DrawForward(int e, const Set& s) {
         c->Draw(12 * 12 * 6, 0);
         c->OMSetRenderTargets(0, nullptr, nullptr);
     }
-    c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    c->OMSetRenderTargets(1, color.rtv.GetAddressOf(), depth.dsv.Get());
     Viewport(s.w, s.h);
     if (g_extra.clouds) {  // over the scene's targets
         c->OMSetDepthStencilState(k.off.Get(), 0);
@@ -831,7 +857,7 @@ void DrawTransparent(int e, const Set& s, bool write) {
     c->RSSetState(k.rs.Get());
     c->OMSetBlendState(k.alpha.Get(), nullptr, ~0u);
     c->OMSetDepthStencilState(k.test.Get(), 0);
-    c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    c->OMSetRenderTargets(1, s.x[g_w->ms ? FwdMs : Fwd].rtv.GetAddressOf(), s.x[g_w->ms ? DepthMs : Depth].dsv.Get());
     Viewport(s.w, s.h);
     const UINT cam = f.camera[g_wrongCamera ? 0 : e][CamMain];
     Window(false, 12, cam, 976);
@@ -955,6 +981,16 @@ Image Read(ID3D11Texture2D* t, UINT slice = 0) {
     return im;
 }
 
+// The forward image of a slice of the multisampled array.
+Tex g_resolved;
+void Resolve(UINT slice, const Set& to) {
+    const Tex& from = g_w->game.x[FwdMs];
+    if (!g_resolved.t) Make(g_resolved, g_w->game.w, g_w->game.h, kFormat[Fwd]);
+    g_ctx->ResolveSubresource(g_resolved.t.Get(), 0, from.t.Get(), slice, kFormat[Fwd]);
+    const D3D11_BOX box{0, 0, 0, to.w, to.h, 1};
+    g_ctx->CopySubresourceRegion(to.x[Fwd].t.Get(), 0, 0, 0, 0, g_resolved.t.Get(), 0, &box);
+}
+
 struct Shot {
     Image view[4][kTex];  // outer L, outer R, focus L, focus R
     int ran[2][kRan] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
@@ -1040,6 +1076,7 @@ Shot RunFrame() {
         for (int i = 0; i < 2 && g_extra.display; ++i) qvfr::displayredraw::NoteOutput(3 + i, w.fw, w.fh, w.fw * 3 / 2, w.fh * 3 / 2);
         Run(g_vtP3, e, e);
         Run(g_vtTransparent, e, e);
+        if (w.ms) Resolve(g_rightIn ? 2 : 0, w.Out());
         mp::EyeGroupEnd();
         qvfr::sunfx::EndGroup();
         for (int k = 0; k < kTex; ++k)
@@ -1057,6 +1094,7 @@ Shot RunFrame() {
         Run(g_vtP2, 2 + e, -1);
         Run(g_vtP3, 2 + e, -1);
         s.focusGlass += mp::TransparentFromOuterWhy(e) != nullptr;
+        if (w.ms) Resolve(e ? 3 : 1, w.focus[e]);
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
     }
@@ -1162,15 +1200,21 @@ bool Drawn(const Shot& s, int k, int lit = 1) {
     return s.ran[0][RanSsao] == 1 && s.ran[0][RanP2] == 1 && s.ran[1][RanSsao] == lit && s.ran[1][RanP2] == lit && s.ran[1][RanP3Build] == 1 && s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 1 && s.focusForward == 0;
 }
 
-bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow, UINT oh) {
+bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow, UINT oh, bool ms = false) {
     w = World{};
     w.kind = kind;
+    w.ms = ms;
     w.ow = ow, w.oh = oh, w.fw = fw, w.fh = fh;
     bool ok = w.game.Make(gw, gh, gw, gh, kind == Kind::Arrays ? 4 : 1);
     for (Set& f : w.focus) ok = ok && f.Make(fw, fh, gw, gh);
     if (kind == Kind::Sr) ok = ok && w.outer.Make(ow, oh, ow, oh);
     const Set& s = w.Shared();
     ok = ok && w.right.Make(s.w, s.h, s.lw, s.lh);
+    for (int k = FwdMs; k < kTex && ms && ok; ++k) {
+        ok = MakeMs(w.game.x[k], gw, gh, kFormat[k]);
+        w.right.x[k].t = w.game.x[k].t;
+        ok = ok && MsViews(w.right.x[k], kFormat[k], 2);
+    }
     for (int k = 0; k <= LtDepth && kind == Kind::Arrays && ok; ++k) {
         Tex& x = w.right.x[k];
         x.t = s.x[k].t;
@@ -1312,217 +1356,13 @@ void STDMETHODCALLTYPE D_Vp(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT
     o_vp(c, n, vps);
 }
 
-}  // namespace
-
-int RunFourViewsSmoke() {
-    bool debugLayer = false;
-    if (!OpenSmokeDevice(g_dev, g_ctx, debugLayer)) return 1;
-    ComPtr<ID3D11InfoQueue> info;
-    if (debugLayer) g_dev.As(&info);
-    if (FAILED(g_ctx.As(&g_c1)) || !qvfr::sunfx::TestInstall(g_dev.Get(), g_ctx.Get()) || !qvfr::mvrvs::TestInstall(g_dev.Get())) {
-        printf("Four views: the hooks could not be installed: SKIPPED\n");
-        return 0;
-    }
-    if (qvfr::mvrvs::DeviceApi(g_dev.Get()) != SmokeApi()) {
-        printf("Four views: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
-                                                     : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
-        return g_smokeInstancing ? 1 : 0;
-    }
-    if (!qvfr::mvrps::TestInstall()) return printf("Four views: FAIL (no pixel shader module)\n"), 1;
-    qvfr::mvrvs::TestSetEnabled(true);
-    qvfr::mvrps::TestSetEnabled(true);
-    if (!MakeShaders()) return printf("Four views: FAIL (shaders)\n"), 1;
-    if (!qvfr::ctxhooks::Create(g_ctx.Get(), 33, (void*)D_Om, (void**)&o_om, "OMSetRenderTargets") ||
-        !qvfr::ctxhooks::Create(g_ctx.Get(), 50, (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") ||
-        !qvfr::ctxhooks::Create(g_ctx.Get(), 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") ||
-        !qvfr::ctxhooks::Create(g_ctx.Get(), 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports"))
-        return printf("Four views: FAIL (context hooks)\n"), 1;
-    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtSsao, g_vtP2, g_vtP3Build, g_vtTransparent})
-        for (int i = 0; i < 32; ++i) vt[i] = (void*)&Finish;
-    g_vtLtBuild[0x48 / 8] = (void*)&LtBuildExecute;
-    g_vtLt[0x48 / 8] = (void*)&LtExecute;
-    g_vtBuild[0x48 / 8] = (void*)&BuildExecute;
-    g_vtP1[0x48 / 8] = (void*)&P1Execute;
-    g_vtP3[0x48 / 8] = (void*)&P3Execute;
-    g_vtTransparent[0x48 / 8] = (void*)&TransparentExecute;
-    g_vtSsao[0x48 / 8] = (void*)&SsaoExecute;
-    g_vtP2[0x48 / 8] = (void*)&P2Execute;
-    g_vtP3Build[0x48 / 8] = (void*)&P3BuildExecute;
-    mp::TestSetup(g_ctx.Get(), g_vtP1, g_vtBuild, &CloneOf, &JitterOf);
-    mp::SetLiveTrackVtables((uintptr_t)g_vtLt, (uintptr_t)g_vtLtBuild);
-    mp::SetLiveTrackMvr(1);
-    mp::SetLiveTrackEarly(true);
-    mp::SetForward(true);
-    mp::TestEarly(g_vtSsao, g_vtP2, g_vtP3);
-    mp::SetPhase3BuildVtable((uintptr_t)g_vtP3Build);
-    mp::SetForwardRenderVtable((uintptr_t)g_vtTransparent);
-    mp::TestFour(&Want, &IsScratch);
-    mp::TestRight({&WantRight, &RightOf, &SetRight});
-    mp::TestDepthBias(0, 0, false);  // the depths as drawn
-    fv::TestSync(true);
-
-    int fails = 0;
-    const auto check = [&](bool ok, const char* what) {
-        printf("  %s: %s\n", what, ok ? "OK" : "FAIL");
-        fails += !ok;
-        return ok;
-    };
-    // Outer R's depth and focus's are compared as drawn, so a rounded edge may move a pixel.
-    const double kLimit = AmdCard() ? 0.015 : 0.012;
-    struct Case {
-        const char* name;
-        Kind kind;
-        UINT gw, gh, fw, fh, ow, oh;
-        double cant;
-    };
-    const Case cases[] = {{"the game's single textures", Kind::Plain, 480, 400, 320, 272, 480, 400, 0},
-                          {"arrays of four slices", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0},
-                          {"arrays, displays turned outwards", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0.08},
-                          {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
-                          {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0}};
-    std::vector<std::unique_ptr<World>> worlds;
-    for (const Case& k : cases) {
-        printf("%s\n", k.name);
-        worlds.push_back(std::make_unique<World>());
-        World& w = *worlds.back();
-        if (!check(MakeWorld(w, k.kind, k.gw, k.gh, k.fw, k.fh, k.ow, k.oh), "targets")) return 1;
-        Use(w);
-        MakeFrame(w, k.cant);
-        g_oneImage = k.cant == 0;  // as quad sets it: only for eyes that look the same way
-        mp::SetFourViews(false);
-        RunFrame();
-        const Shot old = RunFrame();
-        check(Drawn(old, 1), "the old way runs every task of outer R and none of focus's G-buffer");
-        check(Differ(old.view[0][Color], old.view[1][Color], Color) > 0.05 && Differ(old.view[2][Color], old.view[3][Color], Color) > 0.05 &&
-                  Differ(old.view[0][LtMap], old.view[1][LtMap], LtMap) > 0.05 && Differ(old.view[0][Rays], old.view[1][Rays], Rays) > 0.02,
-              "the eyes' images differ");
-        mp::SetFourViews(2);
-        {
-            const mp::TestFourState was = mp::TestFourGet();
-            RunFrame();
-            bool same = true;
-            for (int i = 0; i < 12; ++i) same = same && (i > 1 ? true : Same(old, RunFrame(), 0, false, true));
-            g_noImages = true;
-            for (int i = 0; i < 12; ++i) same = Drawn(RunFrame(), 1) && same;
-            g_noImages = false;
-            const mp::TestFourState now = mp::TestFourGet();
-            check(same && now.ran == was.ran, "only watched: every frame the old way bit for bit");
-            printf("  %llu of %llu watched frames could have had the four views%s%s\n", now.would - was.would, now.frames - was.frames,
-                   now.why.empty() ? "" : "; ", now.why.c_str());
-            check(now.would > was.would && now.blocks.empty(), "and no obstacle is found");
-            for (const auto& b : now.blocks) printf("    %s\n", b.text.c_str());
-        }
-        mp::SetFourViews(true);
-        const int warm = WarmUp();
-        const mp::TestFourState st = mp::TestFourGet();
-        printf("  outer R from outer L's passes from frame %d on (stops %u%s%s)\n", warm, st.stops, warm ? "" : "; ", warm ? "" : st.why.c_str());
-        if (!check(warm > 0, "the four views start")) continue;
-        const Shot four = RunFrame();
-        check(Drawn(four, 0), "outer R's recording and rendering are skipped");
-        check(Same(old, four, kLimit, true), "all four views as the old way draws them");
-        const mp::TestFourState now = mp::TestFourGet();
-        check(now.draws > st.draws && now.ltDraws > st.ltDraws && now.tailDraws > st.tailDraws && now.sunDraws == st.sunDraws + 2,
-              "draws counted (views, live track, masks, two of the sun)");
-        mp::SetFourViews(false);
-        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
-        mp::TestDepthBias(-1, 0, false);
-        g_gameDepth = true;
-        RunFrame();
-        const Shot oldDepth = RunFrame();
-        mp::SetFourViews(true);
-        if (check(WarmUp() > 0, "the depths as in the game: the four views start")) {
-            const Shot fourDepth = RunFrame();
-            printf("    outer R  forward        %.3f%% of the pixels\n", 100 * Differ(oldDepth.view[1][Fwd], fourDepth.view[1][Fwd], Fwd));
-            check(Drawn(fourDepth, 0) && Same(oldDepth, fourDepth, kLimit, false), "all four views, the forward pass of outer R too");
-        }
-        g_gameDepth = false;
-        mp::TestDepthBias(0, 0, false);
-        mp::SetFourViews(4);
-        {
-            const mp::TestFourState was = mp::TestFourGet();
-            RunFrame();
-            bool same = true;
-            std::fill(std::begin(w.want), std::end(w.want), false);
-            for (int i = 0; i < 6; ++i) same = same && (i > 1 ? Drawn(RunFrame(), 1) : Same(old, RunFrame(), 0, false, true));
-            const mp::TestFourState seen = mp::TestFourGet();
-            check(same && seen.ran == was.ran && seen.fwd == was.fwd && seen.lit == was.lit && std::none_of(std::begin(w.want), std::end(w.want), [](bool x) { return x; }),
-                  "the forward pass only watched too: the old way bit for bit, no copies of outer R's own asked for");
-            printf("  %llu of %llu watched frames could have had the forward pass too; lights %llu draws, %llu write depth%s%s\n", seen.fwdWould - was.fwdWould,
-                   seen.frames - was.frames, seen.litDraws - was.litDraws, seen.litWrites - was.litWrites, seen.fwdWhy.empty() ? "" : "; ", seen.fwdWhy.c_str());
-            check(seen.fwdWould > was.fwdWould && seen.litDraws > was.litDraws && seen.litWrites == was.litWrites && seen.effectsIn == was.effectsIn && seen.blocks.empty(),
-                  "and no obstacle is found");
-            for (const auto& b : seen.blocks) printf("    %s\n", b.text.c_str());
-        }
-        // The forward pass too: outer R's SSAO and lights run in outer L's group. One set of matrices draws all, so the depths
-        // need nothing behind them and every image compares.
-        mp::SetFourViews(false);
-        mp::TestDepthBias(0, 0, false);
-        g_gameDepth = false;
-        mp::SetFourViews(3);
-        const mp::TestFourState st0 = mp::TestFourGet();
-        const int warmF = WarmUpForward();
-        printf("  outer R's forward pass from outer L's from frame %d on%s%s\n", warmF, warmF ? "" : "; ", warmF ? "" : mp::TestFourGet().fwdWhy.c_str());
-        g_ownForward = true;
-        if (check(warmF > 0, "the forward pass too")) {
-            const Shot all = RunFrame();
-            const mp::TestFourState st1 = mp::TestFourGet();
-            check(AllFromL(all), "outer R's SSAO, lights and forward pass are skipped");
-            check(Same(old, all, kLimit, true), "all four views as the old way draws them");
-            const mp::TestLiveState live = mp::TestLiveGet();
-            printf("  outer R's transparent objects: copies kept %u, depth back skipped %u, out skipped %u\n", live.transparentKept,
-                   live.transparentBackSkips, live.transparentOutSkips);
-            check(live.transparentKept >= (k.kind == Kind::Sr ? 4u : 3u), "outer R's transparent objects without a copy in");
-            check(st1.fwd > st0.fwd && st1.fwdDraws > st0.fwdDraws && !st1.fwdStops && st1.litGiven == st0.litGiven, "counted, without a stop");
-        }
-        g_ownForward = false;
-        mp::SetFourViews(false);
-        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
-    }
-
-    // What ends the four views: the frame must be the old way's bit for bit but for outer L's and focus L's draws before it.
-    const auto ends = [&](const char* name, World& w, const std::function<void(bool)>& change, bool returns) {
-        printf("%s\n", name);
-        Use(w);
-        MakeFrame(w, 0);
-        mp::SetFourViews(false);
-        change(true);
-        RunFrame();
-        const Shot old = RunFrame();
-        change(false);
-        mp::SetFourViews(true);
-        if (!check(WarmUp() > 0, "the four views start")) return;
-        change(true);
-        const Shot hit = RunFrame();
-        const mp::TestFourState st = mp::TestFourGet();
-        check(Drawn(hit, 1) || (hit.ran[1][2] == 1 && hit.ran[1][3] == 1), "outer R records and draws its own G-buffer in the same frame");
-        check(hit.focusRan == 0 && mp::On(), "focus still gets outer's, MVR stays on");
-        check(Same(old, hit, kLimit, false), "no view misses anything");
-        const auto block = std::max_element(st.blocks.begin(), st.blocks.end(), [](const auto& a, const auto& b) { return a.stops < b.stops; });
-        printf("  reason: %s\n", st.why.c_str());
-        bool named = false;
-        for (const auto& b : st.blocks) named = named || (b.stops && b.text.find(st.why) != std::string::npos);
-        check(!st.why.empty() && block != st.blocks.end() && named, "with a reason, counted with its draw");
-        const Shot next = RunFrame();
-        check(next.ran[1][3] == 1 && Same(old, next, kLimit, false), "the next frame the old way");
-        change(false);
-        mp::SetFourViews(false);
-        mp::SetFourViews(true);
-        if (returns) check(WarmUp() > 0, "they start again with the setting");
-    };
+// What ends the forward pass with four views, and what goes on in it.
+template <class Check>
+void RunForwardStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
     World& plain = *worlds[0];
     World& arrays = *worlds[1];
-    World& sr = *worlds[3];
-    for (World* w : {&arrays, &sr}) {
-        const std::string on = w == &arrays ? " (arrays)" : " (DLSS SR)";
-        ends(("A refused shader in the G-buffer" + on).c_str(), *w, [](bool x) { g_extra.refusedG = x; }, true);
-        ends(("A refused shader in the live track pass" + on).c_str(), *w, [](bool x) { g_extra.refusedLt = x; }, true);
-        ends(("A refused shader in the tail" + on).c_str(), *w, [](bool x) { g_extra.refusedTail = x; }, true);
-    }
-    ends("A refused shader in the G-buffer (single textures)", plain, [](bool x) { g_extra.refusedG = x; }, true);
-    ends("A shader that reads the G-buffer in the G-buffer pass", arrays, [](bool x) { g_extra.selfRead = x; }, true);
-    for (World* w : {&plain, &arrays, &sr})
-        ends("A draw into a target of another size in the live track pass", *w, [](bool x) { g_extra.ltDraw = x; }, true);
-
+    World& multi = *worlds[3];
+    World& sr = *worlds[4];
     printf("A cockpit display drawn again for both focus views\n");
     for (World* w : {&plain, &arrays, &sr}) {
         Use(*w);
@@ -1603,8 +1443,8 @@ int RunFourViewsSmoke() {
         mp::TestDepthBias(0, 0, false);
         g_gameDepth = g_noDepths = false;
     };
-    for (World* w : {&plain, &arrays, &sr}) {
-        const std::string on = w == &plain ? " (single textures)" : w == &arrays ? " (arrays)" : " (DLSS SR)";
+    for (World* w : {&plain, &arrays, &multi, &sr}) {
+        const std::string on = w == &plain ? " (single textures)" : w == &arrays ? " (arrays)" : w == &multi ? " (multisampled)" : " (DLSS SR)";
         endsForward(("A refused shader in the forward pass" + on).c_str(), *w, [](bool x) { g_extra.refusedFwd = x; }, true);
         endsForward(("A refused shader in the forward pass's target of half the size" + on).c_str(), *w, [](bool x) { g_extra.refusedHalf = x; }, true);
     }
@@ -1678,6 +1518,71 @@ int RunFourViewsSmoke() {
         mp::TestDepthBias(0, 0, false);
         g_gameDepth = g_noDepths = false;
     }
+
+    printf("Transparent objects that write depth\n");
+    for (World* w : {&plain, &arrays, &multi, &sr}) {
+        Use(*w);
+        MakeFrame(*w, 0);
+        g_glassWrites = g_ownForward = true;
+        mp::SetFourViews(false);
+        RunFrame();
+        const Shot old = RunFrame();
+        mp::SetFourViews(3);
+        check(WarmUpForward() > 0, "the forward pass with four views");
+        const Shot four = RunFrame();
+        check(AllFromL(four) && Same(old, four, kLimit, false), "all four views");
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
+        g_glassWrites = false;
+    }
+}
+
+template <class Check>
+void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
+    // What ends the four views: the frame must be the old way's bit for bit but for outer L's and focus L's draws before it.
+    const auto ends = [&](const char* name, World& w, const std::function<void(bool)>& change, bool returns) {
+        printf("%s\n", name);
+        Use(w);
+        MakeFrame(w, 0);
+        mp::SetFourViews(false);
+        change(true);
+        RunFrame();
+        const Shot old = RunFrame();
+        change(false);
+        mp::SetFourViews(true);
+        if (!check(WarmUp() > 0, "the four views start")) return;
+        change(true);
+        const Shot hit = RunFrame();
+        const mp::TestFourState st = mp::TestFourGet();
+        check(Drawn(hit, 1) || (hit.ran[1][2] == 1 && hit.ran[1][3] == 1), "outer R records and draws its own G-buffer in the same frame");
+        check(hit.focusRan == 0 && mp::On(), "focus still gets outer's, MVR stays on");
+        check(Same(old, hit, kLimit, false), "no view misses anything");
+        const auto block = std::max_element(st.blocks.begin(), st.blocks.end(), [](const auto& a, const auto& b) { return a.stops < b.stops; });
+        printf("  reason: %s\n", st.why.c_str());
+        bool named = false;
+        for (const auto& b : st.blocks) named = named || (b.stops && b.text.find(st.why) != std::string::npos);
+        check(!st.why.empty() && block != st.blocks.end() && named, "with a reason, counted with its draw");
+        const Shot next = RunFrame();
+        check(next.ran[1][3] == 1 && Same(old, next, kLimit, false), "the next frame the old way");
+        change(false);
+        mp::SetFourViews(false);
+        mp::SetFourViews(true);
+        if (returns) check(WarmUp() > 0, "they start again with the setting");
+    };
+    World& plain = *worlds[0];
+    World& arrays = *worlds[1];
+    World& sr = *worlds[4];
+    for (World* w : {&arrays, &sr}) {
+        const std::string on = w == &arrays ? " (arrays)" : " (DLSS SR)";
+        ends(("A refused shader in the G-buffer" + on).c_str(), *w, [](bool x) { g_extra.refusedG = x; }, true);
+        ends(("A refused shader in the live track pass" + on).c_str(), *w, [](bool x) { g_extra.refusedLt = x; }, true);
+        ends(("A refused shader in the tail" + on).c_str(), *w, [](bool x) { g_extra.refusedTail = x; }, true);
+    }
+    ends("A refused shader in the G-buffer (single textures)", plain, [](bool x) { g_extra.refusedG = x; }, true);
+    ends("A shader that reads the G-buffer in the G-buffer pass", arrays, [](bool x) { g_extra.selfRead = x; }, true);
+    for (World* w : {&plain, &arrays, &sr})
+        ends("A draw into a target of another size in the live track pass", *w, [](bool x) { g_extra.ltDraw = x; }, true);
 
     printf("A target of another size in the live track pass without a draw\n");
     for (World* w : {&plain, &arrays, &sr}) {
@@ -1795,6 +1700,21 @@ int RunFourViewsSmoke() {
         mp::SetFourViews(true);
         check(WarmUp() > 0, "they start at the new size");
         check(Same(old, RunFrame(), kLimit, false), "all four views");
+        mp::SetFourViews(3);
+        check(WarmUpForward() > 0, "the forward pass too");
+        g_ownForward = true;
+        check(Same(old, RunFrame(), kLimit, false), "all four views");
+        Use(plain);
+        MakeFrame(plain, 0);
+        const Shot c = RunFrame();  // still on, at the size before
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        RunFrame();
+        const Shot before = RunFrame();
+        check(Same(before, c, kLimit, false), "back at the first size: nothing is missing in that frame");
+        mp::SetFourViews(3);
+        check(WarmUpForward() > 0 && AllFromL(RunFrame()), "and the forward pass goes on");
+        mp::SetFourViews(true);
         g_oneImage = true;
         Use(arrays);
         MakeFrame(arrays, 0);
@@ -1831,6 +1751,184 @@ int RunFourViewsSmoke() {
         check(WarmUp(400) > 0, "and a good one lets them start again");
     }
     printf("  %s\n", fv::Describe().c_str());
+}
+
+}  // namespace
+
+int RunFourViewsSmoke() {
+    bool debugLayer = false;
+    if (!OpenSmokeDevice(g_dev, g_ctx, debugLayer)) return 1;
+    ComPtr<ID3D11InfoQueue> info;
+    if (debugLayer) g_dev.As(&info);
+    if (FAILED(g_ctx.As(&g_c1)) || !qvfr::sunfx::TestInstall(g_dev.Get(), g_ctx.Get()) || !qvfr::mvrvs::TestInstall(g_dev.Get())) {
+        printf("Four views: the hooks could not be installed: SKIPPED\n");
+        return 0;
+    }
+    if (qvfr::mvrvs::DeviceApi(g_dev.Get()) != SmokeApi()) {
+        printf("Four views: %s\n", g_smokeInstancing ? "FAIL (the graphics card did not get the instanced patch)"
+                                                     : "no NVIDIA Multi-View Rendering on this GPU: SKIPPED");
+        return g_smokeInstancing ? 1 : 0;
+    }
+    if (!qvfr::mvrps::TestInstall()) return printf("Four views: FAIL (no pixel shader module)\n"), 1;
+    qvfr::mvrvs::TestSetEnabled(true);
+    qvfr::mvrps::TestSetEnabled(true);
+    if (!MakeShaders()) return printf("Four views: FAIL (shaders)\n"), 1;
+    if (!qvfr::ctxhooks::Create(g_ctx.Get(), 33, (void*)D_Om, (void**)&o_om, "OMSetRenderTargets") ||
+        !qvfr::ctxhooks::Create(g_ctx.Get(), 50, (void*)D_ClearRtv, (void**)&o_clearRtv, "ClearRenderTargetView") ||
+        !qvfr::ctxhooks::Create(g_ctx.Get(), 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") ||
+        !qvfr::ctxhooks::Create(g_ctx.Get(), 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports"))
+        return printf("Four views: FAIL (context hooks)\n"), 1;
+    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtSsao, g_vtP2, g_vtP3Build, g_vtTransparent})
+        for (int i = 0; i < 32; ++i) vt[i] = (void*)&Finish;
+    g_vtLtBuild[0x48 / 8] = (void*)&LtBuildExecute;
+    g_vtLt[0x48 / 8] = (void*)&LtExecute;
+    g_vtBuild[0x48 / 8] = (void*)&BuildExecute;
+    g_vtP1[0x48 / 8] = (void*)&P1Execute;
+    g_vtP3[0x48 / 8] = (void*)&P3Execute;
+    g_vtTransparent[0x48 / 8] = (void*)&TransparentExecute;
+    g_vtSsao[0x48 / 8] = (void*)&SsaoExecute;
+    g_vtP2[0x48 / 8] = (void*)&P2Execute;
+    g_vtP3Build[0x48 / 8] = (void*)&P3BuildExecute;
+    mp::TestSetup(g_ctx.Get(), g_vtP1, g_vtBuild, &CloneOf, &JitterOf);
+    mp::SetLiveTrackVtables((uintptr_t)g_vtLt, (uintptr_t)g_vtLtBuild);
+    mp::SetLiveTrackMvr(1);
+    mp::SetLiveTrackEarly(true);
+    mp::SetForward(true);
+    mp::TestEarly(g_vtSsao, g_vtP2, g_vtP3);
+    mp::SetPhase3BuildVtable((uintptr_t)g_vtP3Build);
+    mp::SetForwardRenderVtable((uintptr_t)g_vtTransparent);
+    mp::TestFour(&Want, &IsScratch);
+    mp::TestRight({&WantRight, &RightOf, &SetRight});
+    mp::TestDepthBias(0, 0, false);  // the depths as drawn
+    fv::TestSync(true);
+
+    int fails = 0;
+    const auto check = [&](bool ok, const char* what) {
+        printf("  %s: %s\n", what, ok ? "OK" : "FAIL");
+        fails += !ok;
+        return ok;
+    };
+    // Outer R's depth and focus's are compared as drawn, so a rounded edge may move a pixel.
+    const double kLimit = AmdCard() ? 0.015 : 0.012;
+    struct Case {
+        const char* name;
+        Kind kind;
+        UINT gw, gh, fw, fh, ow, oh;
+        double cant;
+        bool ms = false;
+    };
+    const Case cases[] = {{"the game's single textures", Kind::Plain, 480, 400, 320, 272, 480, 400, 0},
+                          {"arrays of four slices", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0},
+                          {"arrays, displays turned outwards", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0.08},
+                          {"arrays, the forward pass multisampled", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0, true},
+                          {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
+                          {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0}};
+    const bool stops = strstr(g_smokePart, "stops") != nullptr;
+    std::vector<std::unique_ptr<World>> worlds;
+    for (const Case& k : cases) {
+        printf("%s\n", k.name);
+        worlds.push_back(std::make_unique<World>());
+        World& w = *worlds.back();
+        if (!check(MakeWorld(w, k.kind, k.gw, k.gh, k.fw, k.fh, k.ow, k.oh, k.ms), "targets")) return 1;
+        if (stops || (*g_smokePart && strcmp(g_smokePart, "images") && !strstr(k.name, g_smokePart))) continue;
+        Use(w);
+        MakeFrame(w, k.cant);
+        g_oneImage = k.cant == 0;  // as quad sets it: only for eyes that look the same way
+        mp::SetFourViews(false);
+        RunFrame();
+        const Shot old = RunFrame();
+        if (!check(Drawn(old, 1), "the old way runs every task of outer R and none of focus's G-buffer")) printf("  %s\n", mp::TestLiveGet().why.c_str());
+        check(Differ(old.view[0][Color], old.view[1][Color], Color) > 0.05 && Differ(old.view[2][Color], old.view[3][Color], Color) > 0.05 &&
+                  Differ(old.view[0][LtMap], old.view[1][LtMap], LtMap) > 0.05 && Differ(old.view[0][Rays], old.view[1][Rays], Rays) > 0.02,
+              "the eyes' images differ");
+        mp::SetFourViews(2);
+        {
+            const mp::TestFourState was = mp::TestFourGet();
+            RunFrame();
+            bool same = true;
+            for (int i = 0; i < 12; ++i) same = same && (i > 1 ? true : Same(old, RunFrame(), 0, false, true));
+            g_noImages = true;
+            for (int i = 0; i < 12; ++i) same = Drawn(RunFrame(), 1) && same;
+            g_noImages = false;
+            const mp::TestFourState now = mp::TestFourGet();
+            check(same && now.ran == was.ran, "only watched: every frame the old way bit for bit");
+            printf("  %llu of %llu watched frames could have had the four views%s%s\n", now.would - was.would, now.frames - was.frames,
+                   now.why.empty() ? "" : "; ", now.why.c_str());
+            check(now.would > was.would && now.blocks.empty(), "and no obstacle is found");
+            for (const auto& b : now.blocks) printf("    %s\n", b.text.c_str());
+        }
+        mp::SetFourViews(true);
+        const int warm = WarmUp();
+        const mp::TestFourState st = mp::TestFourGet();
+        printf("  outer R from outer L's passes from frame %d on (stops %u%s%s)\n", warm, st.stops, warm ? "" : "; ", warm ? "" : st.why.c_str());
+        if (!check(warm > 0, "the four views start")) continue;
+        const Shot four = RunFrame();
+        check(Drawn(four, 0), "outer R's recording and rendering are skipped");
+        check(Same(old, four, kLimit, true), "all four views as the old way draws them");
+        const mp::TestFourState now = mp::TestFourGet();
+        check(now.lit == st.lit && now.fwdDraws == st.fwdDraws && std::none_of(std::begin(w.want), std::end(w.want), [](bool x) { return x; }),
+              "the forward pass is left alone, no copies of outer R's own asked for");
+        check(now.draws > st.draws && now.ltDraws > st.ltDraws && now.tailDraws > st.tailDraws && now.sunDraws == st.sunDraws + 2,
+              "draws counted (views, live track, masks, two of the sun)");
+        mp::SetFourViews(false);
+        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
+        mp::TestDepthBias(-1, 0, false);
+        g_gameDepth = true;
+        RunFrame();
+        const Shot oldDepth = RunFrame();
+        mp::SetFourViews(true);
+        if (check(WarmUp() > 0, "the depths as in the game: the four views start")) {
+            const Shot fourDepth = RunFrame();
+            printf("    outer R  forward        %.3f%% of the pixels\n", 100 * Differ(oldDepth.view[1][Fwd], fourDepth.view[1][Fwd], Fwd));
+            check(Drawn(fourDepth, 0) && Same(oldDepth, fourDepth, kLimit, false), "all four views, the forward pass of outer R too");
+        }
+        g_gameDepth = false;
+        mp::TestDepthBias(0, 0, false);
+        mp::SetFourViews(4);
+        {
+            const mp::TestFourState was = mp::TestFourGet();
+            RunFrame();
+            bool same = true;
+            std::fill(std::begin(w.want), std::end(w.want), false);
+            for (int i = 0; i < 6; ++i) same = same && (i > 1 ? Drawn(RunFrame(), 1) : Same(old, RunFrame(), 0, false, true));
+            const mp::TestFourState seen = mp::TestFourGet();
+            check(same && seen.ran == was.ran && seen.fwd == was.fwd && seen.lit == was.lit && std::none_of(std::begin(w.want), std::end(w.want), [](bool x) { return x; }),
+                  "the forward pass only watched too: the old way bit for bit, no copies of outer R's own asked for");
+            printf("  %llu of %llu watched frames could have had the forward pass too; lights %llu draws, %llu write depth%s%s\n", seen.fwdWould - was.fwdWould,
+                   seen.frames - was.frames, seen.litDraws - was.litDraws, seen.litWrites - was.litWrites, seen.fwdWhy.empty() ? "" : "; ", seen.fwdWhy.c_str());
+            check(seen.fwdWould > was.fwdWould && seen.litDraws > was.litDraws && seen.litWrites == was.litWrites && seen.effectsIn == was.effectsIn && seen.blocks.empty(),
+                  "and no obstacle is found");
+            for (const auto& b : seen.blocks) printf("    %s\n", b.text.c_str());
+        }
+        // The forward pass too: outer R's SSAO and lights run in outer L's group. One set of matrices draws all, so the depths
+        // need nothing behind them and every image compares.
+        mp::SetFourViews(false);
+        mp::TestDepthBias(0, 0, false);
+        g_gameDepth = false;
+        mp::SetFourViews(3);
+        const mp::TestFourState st0 = mp::TestFourGet();
+        const int warmF = WarmUpForward();
+        printf("  outer R's forward pass from outer L's from frame %d on%s%s\n", warmF, warmF ? "" : "; ", warmF ? "" : mp::TestFourGet().fwdWhy.c_str());
+        g_ownForward = true;
+        if (check(warmF > 0, "the forward pass too")) {
+            const Shot all = RunFrame();
+            const mp::TestFourState st1 = mp::TestFourGet();
+            check(AllFromL(all), "outer R's SSAO, lights and forward pass are skipped");
+            check(Same(old, all, kLimit, true), "all four views as the old way draws them");
+            const mp::TestLiveState live = mp::TestLiveGet();
+            printf("  outer R's transparent objects: copies kept %u, depth back skipped %u, out skipped %u\n", live.transparentKept,
+                   live.transparentBackSkips, live.transparentOutSkips);
+            check(k.ms || live.transparentKept >= (k.kind == Kind::Sr ? 4u : 3u), "outer R's transparent objects without a copy in");
+            check(st1.fwd > st0.fwd && st1.fwdDraws > st0.fwdDraws && !st1.fwdStops && st1.litGiven == st0.litGiven, "counted, without a stop");
+        }
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
+    }
+
+    if (!*g_smokePart || !strcmp(g_smokePart, "forward-stops")) RunForwardStops(check, worlds, kLimit);
+    if (!*g_smokePart || !strcmp(g_smokePart, "stops")) RunStops(check, worlds, kLimit);
+
 
     if (info) {
         const UINT64 n = info->GetNumStoredMessages();

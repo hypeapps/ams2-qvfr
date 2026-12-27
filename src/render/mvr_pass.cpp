@@ -1613,6 +1613,24 @@ void AddView(void* v, int k, ID3D11View* arr) {
     g_views.push_back(std::move(m));
 }
 
+// Outer R's own slice of an array of the game (its views in outer R's group): described as a view of a single texture.
+void OwnSliceDesc(D3D11_RENDER_TARGET_VIEW_DESC& d) {
+    if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY) d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+    if (d.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2DARRAY) return;
+    const UINT mip = d.Texture2DArray.MipSlice;
+    d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+    d.Texture2DArray = {};
+    d.Texture2D.MipSlice = mip;
+}
+void OwnSliceDesc(D3D11_DEPTH_STENCIL_VIEW_DESC& d) {
+    if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY) d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+    if (d.ViewDimension != D3D11_DSV_DIMENSION_TEXTURE2DARRAY) return;
+    const UINT mip = d.Texture2DArray.MipSlice;
+    d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    d.Texture2DArray = {};
+    d.Texture2D.MipSlice = mip;
+}
+
 // The copy's view on both slices for a view of the game, or null (counted).
 ID3D11RenderTargetView* ArrayRtv(ID3D11DeviceContext* c, ID3D11RenderTargetView* v) {
     if (ID3D11View* m = FindView(v)) return static_cast<ID3D11RenderTargetView*>(m);
@@ -1622,13 +1640,15 @@ ID3D11RenderTargetView* ArrayRtv(ID3D11DeviceContext* c, ID3D11RenderTargetView*
     D3D11_RENDER_TARGET_VIEW_DESC d{};
     v->GetDesc(&d);
     bool ok = k >= 0;
+    const UINT base = ok ? g_copies[k].base : 0, slices = ok && !base ? g_copies[k].slices : 2;
+    if (base) OwnSliceDesc(d);
     if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D) {
         const UINT mip = d.Texture2D.MipSlice;
         d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-        d.Texture2DArray = {mip, k >= 0 ? g_copies[k].base : 0, k >= 0 && !g_copies[k].base ? g_copies[k].slices : 2};
+        d.Texture2DArray = {mip, base, slices};
     } else if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMS) {
         d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
-        d.Texture2DMSArray = {0, k >= 0 ? g_copies[k].slices : 2};
+        d.Texture2DMSArray = {base, slices};
     } else {
         ok = false;
     }
@@ -1651,19 +1671,15 @@ ID3D11DepthStencilView* ArrayDsv(ID3D11DeviceContext* c, ID3D11DepthStencilView*
     D3D11_DEPTH_STENCIL_VIEW_DESC d{};
     v->GetDesc(&d);
     bool ok = k >= 0;
-    if (ok && g_copies[k].base && d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY) {  // outer R's own slice of it
-        const UINT mip = d.Texture2DArray.MipSlice;
-        d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
-        d.Texture2DArray = {};
-        d.Texture2D.MipSlice = mip;
-    }
+    const UINT base = ok ? g_copies[k].base : 0, slices = ok && !base ? g_copies[k].slices : 2;
+    if (base) OwnSliceDesc(d);
     if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2D) {
         const UINT mip = d.Texture2D.MipSlice;
         d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-        d.Texture2DArray = {mip, k >= 0 ? g_copies[k].base : 0, k >= 0 && !g_copies[k].base ? g_copies[k].slices : 2};
+        d.Texture2DArray = {mip, base, slices};
     } else if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMS) {
         d.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
-        d.Texture2DMSArray = {0, k >= 0 ? g_copies[k].slices : 2};
+        d.Texture2DMSArray = {base, slices};
     } else {
         ok = false;
     }
@@ -2191,7 +2207,7 @@ void FillCopyAt(ID3D11DeviceContext* c, int k, FillReason reason) {
     } else if (fs) {
         // B12 step 5: focus's clone is this slice of the array, so focus's content is in its corner already.
         if (p.lt) NoteOrig(cp.orig);  // focus R's twin is slice 2 (the live track pass notes no early run's binds)
-        if (fs != (int)SliceFor(cp)) {
+        if (fs != (int)(cp.base + SliceFor(cp))) {
             PassFailed(p, "focus's clone of a forward target is another slice than view 1 draws into");
         } else {
             ++p.sliceTargets;
@@ -4489,7 +4505,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     for (Copy& cp : g_copies) {
         if (!cp.used || !cp.filled || cp.tw != p.w || cp.th != p.h) continue;
         if (const int fs = FocusSliceOfCopy(cp)) {
-            if (fs != (int)SliceFor(cp))
+            if (fs != (int)(cp.base + SliceFor(cp)))
                 return PassFailed(p, "focus's clone of a forward target is another slice than view 1 drew into");
             sliced.push_back(&cp);
             continue;

@@ -56,6 +56,8 @@
 //                                     (mvr_forward_smoke.cpp)
 //   --four-views                      without SteamVR and without the proxy DLL: outer L's passes with outer and focus of
 //                                     both eyes against each eye's own passes, and what ends them (four_views_smoke.cpp)
+//   --part images|forward-stops|stops|NAME  with --four-views: only the comparison of every layout, only what ends the
+//                                     forward pass or the others, or only the layouts whose name contains NAME
 //   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass, --mvr-forward or --four-views: by instancing on the
 //                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
@@ -152,6 +154,7 @@
 
 int RunSunFx();  // sun_fx_smoke.cpp
 bool g_smokeInstancing = false;  // smoke_device.h
+const char* g_smokePart = "";    // smoke_device.h
 bool g_smokeProtect = false;     // smoke_device.h
 UINT g_smokeVendor = 0;
 int RunMvrVs();  // mvr_vs_smoke.cpp
@@ -3387,6 +3390,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mvr-pass")) mvrPassTest = true;
         else if (!strcmp(argv[i], "--mvr-forward")) mvrForwardTest = true;
         else if (!strcmp(argv[i], "--four-views")) fourViewsTest = true;
+        else if (!strcmp(argv[i], "--part") && hasValue(i))
+            g_smokePart = argv[++i];
         else if (!strcmp(argv[i], "--instancing") && hasValue(i)) {
             g_smokeInstancing = true;
             g_smokeVendor = !strcmp(argv[++i], "amd") ? 0x1002 : 0x10DE;
