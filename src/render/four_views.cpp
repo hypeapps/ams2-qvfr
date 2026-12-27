@@ -430,7 +430,8 @@ void Compare(const float* l, const float* r, const Eyes& eyes) {
             rot = std::max(rot, std::fabs(want[i][j] - r[4 * i + j]));
             rot = std::max(rot, std::fabs(want[4 + i][j] - r[16 + 4 * i + j]));
         }
-    for (int j = 0; j < 3; ++j) move = std::max(move, std::fabs(want[20][j] - r[184 + j]));
+    // The eye's place from viewI: a pass whose shaders read no worldCameraPos can leave that one unwritten.
+    for (int j = 0; j < 3; ++j) move = std::max(move, std::fabs(want[7][j] - r[28 + j]));
     // Without the jitter: the two windows can be of targets of different sizes.
     constexpr int kJitter = 236;
     for (int i = 0; i < 4; ++i)

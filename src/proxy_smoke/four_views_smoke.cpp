@@ -32,6 +32,7 @@
 
 #include "clones.h"
 #include "context_hooks.h"
+#include "display_redraw.h"
 #include "four_views.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
@@ -59,6 +60,7 @@ cbuffer COMMON_BUFFER2 : register(b12) {
 cbuffer _GLOBAL_ : register(b0) { float3 sunScreenPos; float exposure; float4 tint; float2 viewportScale; };
 Texture2D GLOBAL_liveTrackTextureMap_tex : register(t3);
 Texture2D<float> globalTexture2 : register(t0);
+Texture2D displayTex : register(t0);
 Texture2D globalTexture0 : register(t6);
 Texture2D<float> globalTexture3 : register(t7);
 Texture2D globalTexture1 : register(t8);
@@ -165,6 +167,7 @@ float4 PSPaint(V i) : SV_Target {
   float2 uv = min(n.xy * bonnetReflectionAndClamp.xy + 0.5, bonnetReflectionAndClamp.zw);
   return float4(PSFwd(i).xyz * 0.5 + motionBlurMap_tex.SampleLevel(smp, uv, 0).xyz * 0.5, 1);
 }
+float4 PSDisplay(V i) : SV_Target { return float4(displayTex.Sample(smp, i.b.xy).rgb * 2, 1); }
 float4 PSGlass(V i) : SV_Target { return float4(Grid(i.b.xy * 3).xyz, 0.5); }
 float PSAo(V i) : SV_Target { return 0.3 + 0.7 * saturate(globalTexture2.Load(int3(i.pos.xy * 2, 0)) * 12); }
 float4 PSOver(V i) : SV_Target { return globalTexture3.Load(int3(i.pos.xy / 2, 0)); }
@@ -259,7 +262,7 @@ enum { Color, Normal, Lin, Depth, LtA, LtB, LtMap, LtDepth, Mask, Rays, Fwd, Hal
 constexpr DXGI_FORMAT kFormat[kTex] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R32_FLOAT,
                                        DXGI_FORMAT_R32_TYPELESS,   DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM,
                                        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_TYPELESS,       DXGI_FORMAT_R16_FLOAT,
-                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM,
+                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM,
                                        DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM};
 const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", "", "", "live track map", "", "mask", "rays", "forward", "clouds", "occlusion", "lights"};
 struct Set {
@@ -270,7 +273,7 @@ struct Set {
         w = w_, h = h_, lw = lw_, lh = lh_;
         bool ok = true;
         for (int e = 0; e < 2; ++e) {  // what CCaptureBonnetReflection would leave: another picture for each eye
-            ok = ok && ::Make(cap[e], w, h, kFormat[Fwd]);
+            ok = ok && ::Make(cap[e], w, h, DXGI_FORMAT_R8G8B8A8_UNORM);
             std::vector<uint32_t> px((size_t)w * h);
             for (UINT y = 0; y < h; ++y)
                 for (UINT q = 0; q < w; ++q) px[(size_t)y * w + q] = 0xFF000000u | (q * 255 / w) << (e ? 16 : 0) | (y * 255 / h) << 8;
@@ -377,7 +380,7 @@ struct Object {
     M4 world;
     float tint[4] = {1, 1, 1, 1};
 };
-constexpr int kObjects = 8;  // the last two only transparent
+constexpr int kObjects = 9;  // 6 and 7 only transparent, 8 the display
 constexpr UINT kRing = 512 * 1024, kWindow = 1024;
 struct Frame {
     Eye eye[2];
@@ -457,7 +460,8 @@ void MakeFrame(const World& w, double cant) {
     // Local axes: x right, y up, z towards the viewer; the objects stand before the head.
     const double place[kObjects][7] = {{-0.6, 0.2, 2.2, 0.5, 0.3, 0.2, 0},  {0.7, -0.1, 3.0, 0.8, -0.4, 0.1, 0.2}, {0.1, -0.5, 1.4, 0.35, 0.2, -0.5, 0.1},
                                        {0.0, -1.2, 6.0, 5.0, 0.0, 1.3, 0},  {-1.5, 0.8, 8.0, 1.5, 0.5, 0.1, 0.4},  {1.8, 1.0, 40, 9.0, 0.1, 0.0, 0.1},
-                                       {-0.2, 0.3, 1.8, 0.5, -0.3, 0.4, 0.3}, {0.9, -0.4, 5.0, 1.2, 0.3, -0.2, 0.5}};
+                                       {-0.2, 0.3, 1.8, 0.5, -0.3, 0.4, 0.3}, {0.9, -0.4, 5.0, 1.2, 0.3, -0.2, 0.5},
+                                       {0.1, 0.05, 0.9, 0.18, 0.3, 0.1, 0.05}};
     for (int k = 0; k < kObjects; ++k) {
         M4 o = Rot(place[k][4], place[k][5], place[k][6]);
         for (int i = 0; i < 3; ++i)
@@ -519,7 +523,8 @@ void MakeFrame(const World& w, double cant) {
 
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds, glass;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds, glass, display;
+    Tex screen;  // a cockpit display's texture
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
     ComPtr<ID3D11SamplerState> smp;
@@ -535,6 +540,7 @@ struct Extra {
     bool refusedG = false, refusedLt = false, refusedTail = false, newShader = false, clouds = true;
     bool selfRead = false;            // the G-buffer pass: a pixel shader that reads globalTexture0
     bool refusedFwd = false, refusedHalf = false;  // the forward pass: its last draw, the one into the target of half the size
+    bool display = false;                          // the forward pass draws a cockpit display last
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
 Extra g_extra;
@@ -799,7 +805,14 @@ void DrawForward(int e, const Set& s) {
         c->Draw(12 * 12 * 6, 0);
     }
     ID3D11ShaderResourceView* none = nullptr;
-    for (const UINT slot : {3u, 6u, 7u, 9u, 10u}) c->PSSetShaderResources(slot, 1, &none);
+    if (g_extra.display) {
+        c->PSSetShaderResources(0, 1, k.screen.srv.GetAddressOf());
+        qvfr::clones::NewPsViewEpoch();  // its hook, which sees the binds in the game, is not in here
+        Window(false, 13, f.object[e][8][0], 464);
+        Shade(k.obj.Get(), k.display.Get());
+        c->DrawIndexed(12 * 12 * 6, 0, 0);
+    }
+    for (const UINT slot : {0u, 3u, 6u, 7u, 9u, 10u}) c->PSSetShaderResources(slot, 1, &none);
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -816,7 +829,7 @@ void DrawTransparent(int e, const Set& s, bool write) {
     c->OMSetDepthStencilState(k.test.Get(), 0);
     c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
     Viewport(s.w, s.h);
-    const UINT cam = f.camera[e][CamMain];
+    const UINT cam = f.camera[g_wrongCamera ? 0 : e][CamMain];
     Window(false, 12, cam, 976);
     Window(true, 12, cam, 976);
     for (const int o : {7, 6}) {
@@ -931,7 +944,7 @@ Image Read(ID3D11Texture2D* t, UINT slice = 0) {
     D3D11_MAPPED_SUBRESOURCE m{};
     if (FAILED(g_ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m))) return im;
     im.w = d.Width, im.h = d.Height;
-    im.bpp = d.Format == DXGI_FORMAT_R16G16B16A16_UNORM ? 8 : d.Format == DXGI_FORMAT_R16_FLOAT || d.Format == DXGI_FORMAT_R16_TYPELESS ? 2 : 4;
+    im.bpp = d.Format == DXGI_FORMAT_R16G16B16A16_UNORM || d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : d.Format == DXGI_FORMAT_R16_FLOAT || d.Format == DXGI_FORMAT_R16_TYPELESS ? 2 : 4;
     im.px.resize((size_t)im.w * im.h * im.bpp);
     for (UINT y = 0; y < im.h; ++y) memcpy(&im.px[(size_t)y * im.w * im.bpp], (const uint8_t*)m.pData + (size_t)y * m.RowPitch, (size_t)im.w * im.bpp);
     g_ctx->Unmap(st.Get(), 0);
@@ -941,10 +954,12 @@ Image Read(ID3D11Texture2D* t, UINT slice = 0) {
 struct Shot {
     Image view[4][kTex];  // outer L, outer R, focus L, focus R
     int ran[2][kRan] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
+    Image display[2];  // the focus eyes' displays drawn again at the output size
     int focusGlass = 0;  // focus views whose transparent objects outer's group did not draw
 };
 bool g_noImages = false;  // only what ran; the frame still waits for the GPU, as the game's do
 
+unsigned long long g_displayFrame = 1;
 Shot RunFrame() {
     Shot s;
     World& w = *g_w;
@@ -1016,6 +1031,9 @@ Shot RunFrame() {
                 mp::RightLightsEnd(0, true);
             }
         }
+        const float turned[2] = {kJitter[0], kJitter[1]};
+        if (g_extra.display) qvfr::displayredraw::TestSetup(g_ctx.Get(), e, ++g_displayFrame / 2, turned);
+        for (int i = 0; i < 2 && g_extra.display; ++i) qvfr::displayredraw::NoteOutput(3 + i, w.fw, w.fh, w.fw * 3 / 2, w.fh * 3 / 2);
         Run(g_vtP3, e, e);
         Run(g_vtTransparent, e, e);
         mp::EyeGroupEnd();
@@ -1037,6 +1055,15 @@ Shot RunFrame() {
         s.focusGlass += mp::TransparentFromOuterWhy(e) != nullptr;
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
+    }
+    for (int e = 0; e < 2 && g_extra.display; ++e) {
+        ID3D11ShaderResourceView* v[2] = {};
+        if (!qvfr::displayredraw::Result(3 + e, w.fw * 3 / 2, w.fh * 3 / 2, v)) continue;
+        ComPtr<ID3D11Resource> r;
+        ComPtr<ID3D11Texture2D> t;
+        v[0]->GetResource(&r);
+        r.As(&t);
+        s.display[e] = Read(t.Get(), 1);
     }
     qvfr::clones::SetFocusEye(0);
     if (g_noImages) Read(w.Out().x[Rays].t.Get());
@@ -1071,6 +1098,12 @@ double Differ(const Image& a, const Image& b, int tex) {
             uint16_t x, y;
             memcpy(&x, p, 2), memcpy(&y, q, 2);
             d = std::fabs(HalfToFloat(x) - HalfToFloat(y)) > 0.01f;
+        } else if (tex == Fwd) {
+            for (int k = 0; k < 4; ++k) {
+                uint16_t x, y;
+                memcpy(&x, p + 2 * k, 2), memcpy(&y, q + 2 * k, 2);
+                d = d || !(std::fabs(HalfToFloat(x) - HalfToFloat(y)) <= 0.016f);
+            }
         } else if (a.bpp == 8) {
             for (int k = 0; k < 4; ++k) {
                 uint16_t x, y;
@@ -1195,7 +1228,13 @@ bool MakeShaders() {
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
     ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSGself", s.gSelf);
-    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass);
+    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass), ps("PSDisplay", s.display);
+    {
+        ok = ok && Make(s.screen, 300, 170, DXGI_FORMAT_R8G8B8A8_UNORM);
+        std::vector<uint32_t> px(300 * 170);
+        for (UINT i = 0; i < px.size(); ++i) px[i] = 0xFF000000u | ((i % 300 / 20 + i / 300 / 15) % 3 ? 0x30u : 0xE0A020u) | (i % 300) / 3;
+        if (ok) g_ctx->UpdateSubresource(s.screen.t.Get(), 0, nullptr, px.data(), 300 * 4, 0);
+    }
     vs("VSOver", s.overVs);
     {  // the overlay counts as the game's known one, which reads its texture in slot 0
         const char* src = "cbuffer C : register(b12) { float4 screenSpaceDimensions : packoffset(c24); float4 viewportPixelDimensions : packoffset(c29); };"
@@ -1461,6 +1500,53 @@ int RunFourViewsSmoke() {
     ends("A shader that reads the G-buffer in the G-buffer pass", arrays, [](bool x) { g_extra.selfRead = x; }, true);
     for (World* w : {&plain, &arrays, &sr})
         ends("A draw into a target of another size in the live track pass", *w, [](bool x) { g_extra.ltDraw = x; }, true);
+
+    printf("A cockpit display drawn again for both focus views\n");
+    for (World* w : {&plain, &arrays, &sr}) {
+        Use(*w);
+        MakeFrame(*w, 0);
+        g_extra.display = true;
+        mp::SetFourViews(false);
+        for (int i = 0; i < 20; ++i) RunFrame();  // its mesh is found within some frames
+        const Shot old = RunFrame();
+        mp::SetFourViews(3);
+        g_ownForward = true;
+        check(!old.display[0].px.empty() && !old.display[1].px.empty() && Differ(old.display[0], old.display[1], Fwd) > 0.02, "the old way draws each eye's");
+        if (check(WarmUpForward() > 0, "the forward pass with four views")) {
+            const Shot four = RunFrame();
+            check(AllFromL(four) && Same(old, four, kLimit, false), "all four views");
+            for (int e = 0; e < 2; ++e) {
+                const double d = Differ(old.display[e], four.display[e], Fwd);
+                printf("    focus %s's display %.3f%% of the pixels\n", e ? "R" : "L", 100 * d);
+                check(d <= 0.002, "its display as the old way draws it");
+            }
+        }
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        g_extra.display = false;
+        qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
+    }
+    qvfr::displayredraw::Shutdown();
+
+    printf("A wrong camera of the right eye with the forward pass\n");
+    {
+        Use(arrays);
+        MakeFrame(arrays, 0);
+        mp::SetFourViews(3);
+        check(WarmUpForward() > 0, "the forward pass with four views");
+        const auto good = fv::CheckGet().good, bad = fv::CheckGet().bad;
+        for (int i = 0; i < 320; ++i) RunFrame();
+        check(fv::CheckGet().good > good && fv::CheckGet().bad == bad, "the checks take outer R's camera from its CForwardRender");
+        g_wrongCamera = true;
+        int n = 0;
+        for (; n < 400 && AllFromL(RunFrame()); ++n) {
+        }
+        printf("  stopped after %d frames: %s\n", n, mp::TestFourGet().why.c_str());
+        check(n < 400 && fv::CheckGet().bad > bad, "a wrong one stops them");
+        g_wrongCamera = false;
+        check(WarmUpForward(400) > 0, "and a good one lets them start again");
+        mp::SetFourViews(false);
+    }
 
     // What ends them in the forward pass costs that pass alone: outer R gets its images back and draws its own.
     const auto endsForward = [&](const char* name, World& w, const std::function<void(bool)>& change, bool counted) {

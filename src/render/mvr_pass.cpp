@@ -276,6 +276,7 @@ struct Gpu {
     ComPtr<ID3D11Buffer> compositeFourCb;
     ComPtr<ID3D11Buffer> psRowsCb;  // B9c: the patched pixel shaders' rows (S and O, UV scale, magic) in PS slot 3
     uint32_t depthCbData[8] = {};  // in depthCb: bias steps, slope scale (float bits), corner width, height, dilate
+    ComPtr<ID3D11Buffer> keyRow, keyRows;  // OneViewIntoSlice1; null: not made
     bool failed = false;
     mvrvs::Api api = mvrvs::Api::None;  // how the device draws the second view
 };
@@ -342,6 +343,11 @@ bool EnsureGpu(ID3D11DeviceContext* c) {
     const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, &init, &g.depthCb);
     memset(g.depthCbData, 0, sizeof(g.depthCbData));
+    bd.ByteWidth = fourviews::kVsRows * 16;
+    if (SUCCEEDED(hr) && SUCCEEDED(g.dev->CreateBuffer(&bd, nullptr, &g.keyRows))) {
+        bd.ByteWidth = 16;
+        g.dev->CreateBuffer(&bd, nullptr, &g.keyRow);
+    }
     g.api = mvrvs::DeviceApi(g.dev.Get());
     if (FAILED(hr)) {
         Log("MVR G-buffer: ERROR: the module's D3D11 objects could not be made (0x%08lX); off for this device",
@@ -6183,6 +6189,7 @@ struct FourState {
     FourGate g[2];
     bool watching = false, watchedLt = false;  // a watched task runs now
     uint8_t* watchTask = nullptr;
+    uint8_t* checkTask = nullptr;  // outer R's CForwardRender with a camera check due
     uint64_t want = 0, lt = 0, gbuf = 0, ltSkip = 0, buildSkip = 0;  // frames
     // Outer R's SSAO and lights ran in outer L's group, on its own copies; its images went back into the shared targets.
     uint64_t lit = 0, litGiven = 0, fwd = 0;
@@ -8303,6 +8310,7 @@ void FourFrameStart(bool clonesNew) {
         f.shared.clear();
     }
     f.watching = false;
+    f.checkTask = nullptr;
     g_four_rightIn = false;
     f.note = 0;
     f.noteTask = nullptr;
@@ -8352,19 +8360,26 @@ ID3D11View* FourClear(View* v, F&& array) {
 }
 
 // In the live forward passes: the eye's camera constants for the camera check.
-bool FourChecks() { return g_p.live && !g_p.fwdT && !g_p.lt && fourviews::CheckWants(g_p.eye); }
-void FourCameraCheck(ID3D11DeviceContext* c) {
+// The eye whose window of the camera check comes now, -1: none. Outer R's from its forward pass, or where outer L's drew that,
+// from its CForwardRender.
+int FourChecks() {
+    if (g_four.checkTask) return fourviews::CheckWants(1) ? 1 : -1;
+    return t_pass && g_p.live && !g_p.fwdT && !g_p.lt && fourviews::CheckWants(g_p.eye) ? g_p.eye : -1;
+}
+void FourCameraCheck(ID3D11DeviceContext* c, int eye) {
     if (!g_g.c1) return;
-    ID3D11VertexShader* vs = nullptr;
-    c->VSGetShader(&vs, nullptr, nullptr);
-    if (vs) vs->Release();
+    ID3D11VertexShader* vs = g_fd.gameVs;
+    if (!g_p.four) {
+        c->VSGetShader(&vs, nullptr, nullptr);
+        if (vs) vs->Release();
+    }
     if (!fourviews::ReadsCamera(vs)) return;
     ID3D11Buffer* b = nullptr;
     UINT first = 0, num = 0;
     g_g.c1->VSGetConstantBuffers1(fourviews::kCameraSlot, 1, &b, &first, &num);
     if (!b) return;
     Internal in;
-    fourviews::CheckWindow(g_g.c1.Get(), g_p.eye, b, first, num);
+    fourviews::CheckWindow(g_g.c1.Get(), eye, b, first, num);
     b->Release();
 }
 
@@ -9876,6 +9891,7 @@ bool BeforeTask(uint8_t* task, int group) {
         return skip3;
     }
     if (g_fwdRenderVt && vt == g_fwdRenderVt) {  // O3: outer's draws focus's transparent objects
+        g_four.checkTask = group == kOuterR && g_four_rightIn && EnsureGpu(Imm()) ? task : nullptr;
         if (group <= kOuterR)
             Protect("BeforeTask", [&] { TransparentBegin(task, group); });
         else
@@ -10066,6 +10082,7 @@ void AfterTask(uint8_t* task) {
     }
     if (g_ff.task && task == g_ff.task) FocusForwardEnd();
     if (g_four.note && task == g_four.noteTask) g_four.note = 0;
+    if (task == g_four.checkTask) g_four.checkTask = nullptr;
     struct WatchEnd {
         uint8_t* task;
         ~WatchEnd() {
@@ -10674,6 +10691,8 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         if (g_p.lateBound) ++g_p.lateDraws;
     }
     if (g_four.watching && !g_p.four && !t_internal && c == Imm()) FourGuard("a watched draw", [&] { FourLookDraw(c, call); });
+    if (g_four.on && !t_internal && c == Imm())
+        if (const int eye = FourChecks(); eye >= 0) FourGuard("the camera check", [&] { FourCameraCheck(c, eye); });
     if (!t_pass || t_internal || c != Imm()) return false;
     if (g_p.four) {
         FourBeforeDraw(c, call);
@@ -10683,7 +10702,6 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         hookprof::SubScope prof(hookprof::SForwardDraw);
         Protect("Draw", [&] {
             FlushPending(c, FillReason::Draw);
-            if (FourChecks()) FourCameraCheck(c);
             ForwardDraw(c, call);
         });
         return false;
@@ -10703,9 +10721,27 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
 void AfterDraw(ID3D11DeviceContext*) {}
 
 bool InLiveForward() { return t_pass && g_p.forward && g_p.live; }
-bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
+int SecondViews() { return t_pass && g_p.four == 4 && !g_fourPlain ? 2 : 1; }
+bool SecondViewNow(ID3D11DeviceContext* c, int k, SecondView& out, const char** why) {
     const Pass& p = g_p;
     if (!t_pass || t_internal || c != Imm() || !p.forward || !p.live || p.paused || p.other) return false;
+    if (p.four == 4) {
+        if (!g_g.keyRow) {
+            *why = "no constant buffers for one of the four views";
+            return false;
+        }
+        out = SecondView{};
+        out.eye = k;
+        out.slice = kFourSlice[2 + k];
+        out.fw = p.fw;
+        out.fh = p.fh;
+        float j[2] = {};
+        out.jitterKnown = FrameJitter(j);
+        if (out.jitterKnown) memcpy(out.jitter, j, sizeof(j));
+        out.instanced = true;
+        out.view = 2 + k;
+        return true;
+    }
     if (p.views != 2 || !p.mFilled) {
         *why = "its shaders draw one view only";
         return false;
@@ -10719,8 +10755,21 @@ bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
     out.instanced = p.inst;
     return true;
 }
+void OneViewIntoSlice1(ID3D11DeviceContext*, int view) {
+    if (!g_p.four || !g_fd.vsCb || !g_g.keyRow) return;
+    Internal in;
+    if (view < 0) return o_vsCb(Imm(), mvrvs::kCbSlot, 1, &g_fd.vsCb);
+    // A copy of the bound rows with another row 12: the magic value and the slices of views 1 to 3 (FourRows).
+    uint32_t key[4] = {dxbc::kMvrVsMagic};
+    key[view] = 1;
+    ID3D11DeviceContext* c = Imm();
+    c->UpdateSubresource(g_g.keyRow.Get(), 0, nullptr, key, 0, 0);
+    c->CopyResource(g_g.keyRows.Get(), g_fd.vsCb);
+    c->CopySubresourceRegion(g_g.keyRows.Get(), 0, 12 * 16, 0, 0, g_g.keyRow.Get(), 0, nullptr);
+    o_vsCb(c, mvrvs::kCbSlot, 1, g_g.keyRows.GetAddressOf());
+}
 void SetTwoViews(ID3D11DeviceContext* c, bool on) {
-    if (g_p.inst) return;
+    if (g_p.inst || g_p.four) return;
     if (CornerKeyBound()) {  // as in FullScreen: a VS of the module is patched too, and slot 3 moves it into the corner
         ID3D11Buffer* cb = on ? g_g.rowsCb.Get() : nullptr;
         c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);

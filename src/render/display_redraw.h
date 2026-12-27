@@ -10,7 +10,7 @@
 // gives the coverage, and tests against the scene's depth, enlarged too: a display behind the cockpit (another car's) stays out.
 // The stencil class 0x88 of the G-buffer then cuts the edge of what stands in front of the display to the pixel.
 // In outer's MVR forward pass the focus view is view 1 (mvrpass::SecondViewNow), else the focus group's own draw is
-// repeated. Without quad views each eye's scene ends with its own DLSS evaluation, so one set of targets serves both: what
+// repeated. A draw of the four views (mvr_four_views) has the focus of both eyes: it is repeated for each. Without quad views each eye's scene ends with its own DLSS evaluation, so one set of targets serves both: what
 // was drawn since the last evaluation is the eye's (Result takes it). The output size of each view comes from its latest
 // DLSS evaluation (NoteOutput).
 // The game's shaders of the track and the scenery read a buffer of the view's size (the ambient occlusion) in the same

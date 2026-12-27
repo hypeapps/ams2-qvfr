@@ -629,7 +629,8 @@ bool FillDepth(ID3D11DeviceContext* c, Target& t, ID3D11Texture2D* depth, UINT s
     return true;
 }
 
-void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display, DrawFn draw, void* arg) {
+// `k`: which of the draw's focus views (mvrpass::SecondViews).
+void Redraw(ID3D11DeviceContext* c, int group, int k, ID3D11ShaderResourceView* display, DrawFn draw, void* arg) {
     const bool stereo = group < 0, own = stereo || group >= 2;
     mvrpass::SecondView s;
     if (own) {
@@ -640,7 +641,7 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         if (s.jitterKnown) memcpy(s.jitter, o, sizeof(o));
     } else {
         const char* why = nullptr;
-        if (!mvrpass::SecondViewNow(c, s, &why)) {
+        if (!mvrpass::SecondViewNow(c, k, s, &why)) {
             if (why) Skipped(why);
             return;
         }
@@ -689,20 +690,22 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
         const UINT base = rd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY ? rd.Texture2DArray.FirstArraySlice : 0;
         if (base + s.slice >= td.ArraySize) return Skipped("the focus view's slice is not in the bound target");
         if (!g_dev) c->GetDevice(&g_dev);
-        if (!EnsureShaders() || !EnsureTarget(t, eye, out.w, out.h, s.slice + 1, rd.Format))
+        if (!EnsureShaders() || !EnsureTarget(t, eye, out.w, out.h, s.view ? 2 : s.slice + 1, rd.Format))
             return Skipped("the module's targets or shaders are missing");
 
         UINT nvp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
-        D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {}, big[2] = {};
+        D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {}, big[4] = {};
         c->RSGetViewports(&nvp, vp);
-        if (!nvp || nvp > 2) return Skipped("no viewport, or more than two");
+        if (!nvp || (nvp > 2 && !(s.view && nvp == 4))) return Skipped("no viewport, or more than two");
         if (own && (std::fabs(vp[0].Width - s.fw) > 1 || std::fabs(vp[0].Height - s.fh) > 1))
             return Skipped("the view's render size differs from its latest DLSS input");
         const float kx = (float)out.w / s.fw, ky = (float)out.h / s.fh;
         const float shift[2] = {s.jitterKnown ? 0.5f * s.jitter[0] : 0.0f, s.jitterKnown ? -0.5f * s.jitter[1] : 0.0f};
-        for (UINT i = 0; i < nvp; ++i)
+        for (UINT i = 0; i < nvp; ++i) {
+            if (s.view && (int)i != s.view) continue;  // the four views: the others draw nothing
             big[i] = {(vp[i].TopLeftX - shift[0]) * kx, (vp[i].TopLeftY - shift[1]) * ky, vp[i].Width * kx,
                       vp[i].Height * ky, vp[i].MinDepth, vp[i].MaxDepth};
+        }
         c->OMGetBlendState(&bs, nullptr, nullptr);
         c->RSGetState(&rs);
         c->PSGetSamplers(0, 1, &sampler);
@@ -770,7 +773,9 @@ void Redraw(ID3D11DeviceContext* c, int group, ID3D11ShaderResourceView* display
             }
         }
         if (!mips) return Skipped("the display's texture with mip levels or the scene under it could not be made");
+        if (s.view) mvrpass::OneViewIntoSlice1(c, s.view);
         draw(arg);
+        if (s.view) mvrpass::OneViewIntoSlice1(c, -1);
         {
             mvrpass::OwnCalls mine;
             clones::RawScope raw;
@@ -814,7 +819,10 @@ void OnDraw(ID3D11DeviceContext* c, uint32_t slot, DrawFn draw, void* arg) {
     }
     if (!v || !IsDisplay(c, v, frame)) return;
     NoteMesh(slot, frame);
-    Guard("a display's second draw", [&] { Redraw(c, group, v, draw, arg); });
+    Guard("a display's second draw", [&] {
+        const int n = group == 0 ? mvrpass::SecondViews() : 1;
+        for (int k = 0; k < n; ++k) Redraw(c, group, k, v, draw, arg);
+    });
 }
 
 void NoteOutput(int view, UINT iw, UINT ih, UINT w, UINT h) {

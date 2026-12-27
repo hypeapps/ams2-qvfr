@@ -424,8 +424,13 @@ struct SecondView {
     UINT slice = 0, fw = 0, fh = 0;
     float jitter[2] = {};
     bool jitterKnown = false, instanced = false;
+    // The four views: focus's view number. The draw has a viewport for each of the four, `slice` is of the bound targets, and
+    // OneViewIntoSlice1 sends this view alone into slice 1 of targets of the caller's.
+    int view = 0;
 };
-bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why);
+int SecondViews();  // 2: the draw has the focus of both eyes (the four views), k = 0 focus L's and 1 focus R's
+bool SecondViewNow(ID3D11DeviceContext* c, int k, SecondView& out, const char** why);
+void OneViewIntoSlice1(ID3D11DeviceContext* c, int view);  // -1: every view into its own slice again
 bool InLiveForward();  // cheap: outer's live forward pass runs on this thread
 // Multi-View Rendering's view count around the module's own work inside such a draw (nothing by instancing), with OwnCalls:
 // off, a full-screen draw covers the bound slice.

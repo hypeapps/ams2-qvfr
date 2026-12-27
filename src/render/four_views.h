@@ -9,7 +9,7 @@
 // constant buffer 12 as the draw binds it, into the patch's two buffers. One pair per window, so a camera that changes
 // inside a pass takes its own. Nothing is read back. The object matrices need no window (one matrix per frame).
 //
-// Camera check: now and then the right eye's window of its own forward pass is copied and compared, some frames later,
+// Camera check: now and then the right eye's window of a pass of its own is copied and compared, some frames later,
 // with the one made from the left eye's. The passes with four views wait for the first good result, and a bad one stops them.
 #pragma once
 
@@ -114,7 +114,7 @@ void RightCamera(const float* left, const Eyes& eyes, float out[21][4]);
 
 // Render thread, frame start: reads finished checks. `wanted`: checks go on.
 void CheckFrame(ID3D11DeviceContext* c, bool wanted);
-// A window of eye `eye` is wanted now (in the eye's forward pass, at a draw whose vertex shader reads the camera).
+// A window of eye `eye` is wanted now (in a pass of the eye's own camera, at a draw whose vertex shader reads the camera).
 bool CheckWants(int eye);
 void CheckWindow(ID3D11DeviceContext1* c, int eye, ID3D11Buffer* window, UINT first, UINT num);
 const char* CameraWhy();  // null: the latest check was good
