@@ -180,6 +180,7 @@ int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
+bool GlassDepthIs(ID3D11Device*, ID3D11DeviceContext*, ID3D11DepthStencilView*, float);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -2353,6 +2354,80 @@ int RunClones() {
             texV->Release();
             if (bad != before) printf("  four slices: from %u slice%s, %s clones\n", from, from > 1 ? "s" : "", own ? "own" : "slices as");
         }
+
+    // Scenario 4d (MVR four views): the windscreen glass in outer L's and outer R's group. The scene's depth is a texture of the
+    // engine, then an array of four slices whose slice 2 is outer R's own; the glass must test the depth of its own eye.
+    {
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        const CD3D11_TEXTURE2D_DESC zd(DXGI_FORMAT_R32_TYPELESS, 64, 48, 1, 1, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC zv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT);
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC zs(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_FLOAT, 0, 1);
+        ID3D11Texture2D* texZ = nullptr;
+        ID3D11DepthStencilView* dsvZ = nullptr;
+        ID3D11ShaderResourceView* srvZ = nullptr;
+        expect(SUCCEEDED(dev->CreateTexture2D(&zd, nullptr, &texZ)) && SUCCEEDED(dev->CreateDepthStencilView(texZ, &zv, &dsvZ)) &&
+                   SUCCEEDED(dev->CreateShaderResourceView(texZ, &zs, &srvZ)),
+               "glass: the scene's depth");
+        FakeObj Z, RZ;
+        void* arrZ[1] = {dsvZ};
+        Z.at<void*>(0x58) = texZ;
+        Z.at<void*>(0x70) = srvZ;
+        Z.at<const char*>(0xf0) = "Fake Z";
+        Z.at<uint16_t>(0x68) = 64;
+        Z.at<uint16_t>(0x6a) = 48;
+        RZ.at<uint16_t>(0x24) = 64;
+        RZ.at<uint16_t>(0x26) = 48;
+        RZ.at<uint16_t>(0x64) = 1;
+        RZ.at<void**>(0x90) = arrZ;
+        RZ.at<const char*>(0xb8) = "Fake RT Z";
+        cl::TestRegister(false, &Z);
+        cl::TestRegister(true, &RZ);
+        const auto depthView = [&] { return static_cast<ID3D11DepthStencilView*>(arrZ[0]); };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                ctx->ClearDepthStencilView(depthView(), D3D11_CLEAR_DEPTH, 1, 0);
+                cl::EndGroup(ctx);
+            }
+        }
+        expect(cl::TestGet().phase == 2, "glass: the clones are ready");
+        const auto glass = [&](bool right, float value) {
+            cl::BeginGroup(ctx, cl::Outer);
+            if (right) cl::SetRight(ctx, true);
+            expect(cl::RightIn() == right, "glass: outer R's copies are in, or not");
+            const bool ok = GlassDepthIs(dev, ctx, depthView(), value);
+            if (right) cl::SetRight(ctx, false);
+            cl::EndGroup(ctx);
+            return ok;
+        };
+        expect(glass(false, 0.25f), "glass: the engine's own depth");
+        cl::WantFourSlices(texZ, true);
+        cl::OnFrameStart(ctx, true);
+        ID3D11Texture2D* const arr4 = Z.at<ID3D11Texture2D*>(0x58);
+        expect(arr4 != texZ && arraySize(arr4) == 4 && resOf(depthView()) == arr4, "glass: the depth is an array of four slices");
+        cl::WantRight(arr4);
+        cl::OnFrameStart(ctx, true);
+        UINT own = 0;
+        expect(cl::RightOf(arr4, &own) == arr4 && own == cl::kRightSlice, "glass: outer R's depth is slice 2");
+        for (const float value : {0.25f, 0.5f}) {
+            expect(glass(false, value), "glass: outer L tests its depth, slice 0");
+            expect(glass(true, value + 0.4f), "glass: outer R tests its own, slice 2");
+        }
+        cl::BeginGroup(ctx, cl::Focus);
+        expect(GlassDepthIs(dev, ctx, depthView(), 0.35f), "glass: focus tests its clone");
+        cl::EndGroup(ctx);
+        cl::DropRight();
+        cl::TestDestroy(true, &RZ);
+        cl::TestDestroy(false, &Z);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::TestGet().leaks == 0, "glass: nothing left");
+        cl::Shutdown();
+        dsvZ->Release();
+        srvZ->Release();
+        texZ->Release();
+    }
 
     // Scenario 4b (MVR B20 K5): the corner layout, outer 48 x 36 smaller than focus at the game's size 64 x 48 (the
     // identity focus set). J: written by outer and focus; its engine texture becomes a three-slice array whose slice 0
