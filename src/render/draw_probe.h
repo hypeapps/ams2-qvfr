@@ -21,7 +21,8 @@ inline void Set(uint32_t module, bool on) {
 inline bool Armed() { return g_armed.load(std::memory_order_relaxed) != 0; }
 
 // Before a draw of the context `c` while Armed. `caller`: the engine's return address, `draw`: the method's name,
-// `count`, `start`: its first two numbers (the vertex or index count, the instances or the first index).
-void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw, UINT count, UINT start);
+// `count`, `start`: its first two numbers (the vertex or index count, the instances or the first index). `first`,
+// `base`: the first index and the base vertex of an indexed draw.
+void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw, UINT count, UINT start, UINT first = 0, INT base = 0);
 
 }  // namespace qvfr::drawprobe

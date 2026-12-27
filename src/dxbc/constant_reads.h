@@ -10,8 +10,10 @@ namespace qvfr::dxbc {
 
 struct ConstantRead {
     uint32_t slot = 0;           // constant buffer
-    uint32_t at = 0, bytes = 0;  // components of one register next to each other, or a whole variable read by index
+    uint32_t at = 0, bytes = 0;  // components of one register next to each other, or a whole variable
     std::string name;            // from the reflection chunk, empty: unknown
+    bool indexed = false;        // read by index: any part of the variable
+    uint32_t lanes = 0;          // indexed: the components read, bit 4 * r + c for component c of the register `index + r`
 };
 
 // Sorted by slot and offset. False: the program cannot be read.

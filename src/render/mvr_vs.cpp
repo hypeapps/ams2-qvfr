@@ -374,6 +374,7 @@ void MakeTwin(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, cons
 HRESULT STDMETHODCALLTYPE D_CreateInputLayout(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n,
                                               const void* code, SIZE_T len, ID3D11InputLayout** out) {
     const HRESULT hr = o_createIl(dev, e, n, code, len, out);
+    if (SUCCEEDED(hr) && out && *out && e && n) eyeconsts::NoteLayout(*out, e, n);
     if (SUCCEEDED(hr) && out && *out && e && n && !g_dead.load(std::memory_order_relaxed))
         Protect("CreateInputLayout", [&] { MakeTwin(dev, e, n, code, len, *out); });
     return hr;

@@ -10,10 +10,12 @@
 //   how far the right eye's vertices move, in pixels, when the matrices are made that way (position from worldView) or
 //   from the left eye's clip position with one matrix (position from clip);
 // - the same looking only at the constants the shaders read, for shaders made while eye_constants was on (so set it before
-//   the game starts): draws are paired by shaders, arguments and those constants, wherever they are in the list. A draw
-//   without a pair has a constant the right eye does not get from the left one; its shaders and constants are listed;
-// - whether all draws of a task use one camera;
-// - how far the vertices move with the matrices the shader patch for both eyes uses (dxbc::MakeEyeMatrices).
+//   the game starts). Draws with the same shaders, arguments and mesh are paired so that their object matrices and
+//   constants fit best, wherever they are in the list. Constants that still differ in a pair are listed with the largest
+//   difference; of boneTransforms and InstanceData only the entries the mesh and the draw use count;
+// - which cameras (slot 12) the shaders of a task read: from which draw on, the projection and what else is different;
+// - how far the vertices move with the matrices the shader patch for both eyes uses (dxbc::MakeEyeMatrices), those of the
+//   draw's own camera and those of the task's first one.
 // A probed frame takes some milliseconds longer; the other frames nothing.
 #pragma once
 
@@ -32,8 +34,10 @@ void TaskBegin(int eye, const char* name);
 void TaskEnd();
 // Any thread: a shader made by the game, `code` its own bytecode.
 void NoteShader(const void* shader, const void* code, size_t len, bool test = false);
+// Any thread: an input layout made by the game; meshes with bones are read through it.
+void NoteLayout(const void* layout, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, bool test = false);
 // From drawprobe::OnDraw.
-void OnDraw(ID3D11DeviceContext* c, const char* draw, UINT count, UINT start);
+void OnDraw(ID3D11DeviceContext* c, const char* draw, UINT count, UINT start, UINT first, INT base);
 void Shutdown();
 
 // The result of the latest report, all tasks together.
@@ -46,9 +50,13 @@ struct Result {
     double worldViewError = 0;             // largest error of worldView_L * E, in metres
     double pixelsView = 0, pixelsClip = 0; // largest move of a vertex, position from worldView and from clip
     double eSpread = 0;                    // largest difference between the E of two draws
-    size_t readPairs = 0, readMoved = 0;   // draws equal in what their shaders read, of them at another place in the list
+    size_t readPairs = 0, readMoved = 0;   // draws paired by what their shaders read, of them at another place in the list
+    size_t readEqual = 0, readUnused = 0;  // pairs with all constants used equal, of them with other entries not used
     size_t readAlone = 0;                  // left eye draws without a pair
-    size_t cameras = 0;                    // cameras a task's draws use, the most of any task
+    size_t readNoMesh = 0;                 // draws with bones whose mesh was not read
+    size_t readDiffs = 0;                  // constants that differ in a pair, by name
+    size_t cameras = 0;                    // runs of draws with one camera, the most of any task
+    size_t stale = 0;                      // draws with an unread slot 12 window of another camera
     double pixelsPatch = 0;                // largest move of a vertex with the shader patch's matrices
 };
 // Smoke test: `c` in place of the game's context, a probed frame now; the report at once.

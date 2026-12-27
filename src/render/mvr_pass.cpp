@@ -6069,7 +6069,7 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
     hookprof::Scope prof(hookprof::KDraw);
     // S2.2: sr_cb's instanced draws come through here when both are in (one hook per function).
     srcb::OnDraw(c);
-    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b);
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b, d, e);
     if (SkipDraw(c)) return;
     DrawCall call;
     call.kind = DrawCall::DrawIndexedInstanced;

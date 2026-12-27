@@ -35,7 +35,12 @@ constexpr int kTaskCount = (int)std::size(kTasks);
 constexpr UINT kMaxCopy = 64u << 20;   // bytes of one task's copy
 constexpr UINT kMergeGap = 4096;       // windows this close to each other are copied together
 constexpr int kMaxWait = 120;          // frames for the GPU to finish the copies
-constexpr double kPixelNote = 0.05;    // a vertex moved further than this: the draw is listed
+constexpr double kPixelNote = 0.5;     // a vertex moved further than this: the draw is listed
+constexpr double kNearObject = 0.3;    // metres
+constexpr UINT kMaxVertices = 8u << 20;      // bytes of a vertex buffer that is still copied for its bones
+constexpr uint64_t kMaxMeshes = 32u << 20;   // bytes of a task's meshes
+constexpr UINT kBoneBytes = 48, kInstanceBytes = 64;  // an entry of boneTransforms, InstanceData
+constexpr size_t kMaxCandidates = 250000;    // left times right draws of one mesh; above: paired by their place
 
 struct Field {
     UINT at, size;
@@ -83,7 +88,7 @@ constexpr Field kCommon1[] = {{0, 64, "worldViewProj", true},     {64, 16, "encr
                               {336, 64, "prevWorldView", true},   {400, 64, "prevWorldViewProj", true}};
 constexpr UINT kCommon2Bytes = 976, kCommon1Bytes = 464;
 // kPixels: viewportPixelDimensions; screenSpaceDimensions.xy is the scale of the screen UV.
-constexpr UINT kView = 0, kProj = 128, kPixels = 464, kWvp = 0, kWorld = 80, kWorldView = 144;
+constexpr UINT kView = 0, kProj = 128, kPixels = 464, kCameraPos = 736, kWvp = 0, kWorld = 80, kWorldView = 144;
 
 struct Window {
     int buffer = -1;  // of the task's buffers, -1: nothing bound
@@ -95,6 +100,12 @@ struct Draw {
     const char* kind = "";
     UINT count = 0, start = 0;
     Window w[2][kSlotCount];  // vertex, pixel shader
+    // The mesh; the windows only for a shader that reads bones.
+    const void *indexBuffer = nullptr, *vertexBuffer = nullptr;  // only compared
+    INT base = 0;
+    UINT instances = 1;
+    Window index, vertex;
+    UINT indexSize = 0, stride = 0, boneAt = 0;  // boneAt: BLENDINDICES in the vertex
 };
 struct Run {
     int buffer;
@@ -108,14 +119,22 @@ struct TaskData {
     ID3D11Buffer* staging = nullptr;
     const uint8_t* data = nullptr;  // while mapped
     bool overflow = false;
+    uint64_t meshBytes = 0;
+    std::set<std::pair<const void*, UINT>> meshes;  // vertex buffers counted in meshBytes
 };
 
 struct Reads {
     std::vector<dxbc::ConstantRead> constants;
     char sum[40] = "?";  // the DXBC checksum
+    bool bones = false;  // reads bones by index
 };
 std::mutex g_readsM;
 std::unordered_map<const void*, std::shared_ptr<const Reads>> g_reads;  // by shader
+struct BoneElement {
+    UINT slot, at;
+};
+std::unordered_map<const void*, BoneElement> g_layouts;  // by input layout: its BLENDINDICES of four bytes
+bool g_layoutNoted = false;  // a BLENDINDICES of another kind is in the log
 
 TaskData g_tasks[2][kTaskCount];
 TaskData* g_now = nullptr;  // the task running
@@ -160,7 +179,71 @@ void ClearAll() {
     g_pending = false;
 }
 
-void Capture(ID3D11DeviceContext* c, const char* kind, UINT count, UINT start) {
+std::shared_ptr<const Reads> ReadsOf(const void* shader) {
+    std::lock_guard lock(g_readsM);
+    const auto it = g_reads.find(shader);
+    return it == g_reads.end() ? nullptr : it->second;
+}
+
+// The number of `b` among the task's buffers, which takes over the reference.
+int BufferIndex(TaskData& t, ID3D11Buffer* b) {
+    const auto it = std::find(t.buffers.begin(), t.buffers.end(), b);
+    if (it != t.buffers.end()) {
+        b->Release();
+        return (int)(it - t.buffers.begin());
+    }
+    D3D11_BUFFER_DESC bd{};
+    b->GetDesc(&bd);
+    t.buffers.push_back(b);
+    t.sizes.push_back(bd.ByteWidth);
+    return (int)t.buffers.size() - 1;
+}
+
+// The indices of the draw and the vertices they may name.
+void CaptureMesh(ID3D11DeviceContext* c, TaskData& t, Draw& d, UINT first) {
+    ID3D11InputLayout* layout = nullptr;
+    c->IAGetInputLayout(&layout);
+    if (!layout) return;
+    BoneElement bone{};
+    bool known = false;
+    {
+        std::lock_guard lock(g_readsM);
+        const auto it = g_layouts.find(layout);
+        known = it != g_layouts.end();
+        if (known) bone = it->second;
+    }
+    layout->Release();
+    if (!known) return;
+    ID3D11Buffer *ib = nullptr, *vb = nullptr;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    UINT indexAt = 0, vertexAt = 0;
+    c->IAGetIndexBuffer(&ib, &format, &indexAt);
+    c->IAGetVertexBuffers(bone.slot, 1, &vb, &d.stride, &vertexAt);
+    if (!ib || !vb) {
+        if (ib) ib->Release();
+        if (vb) vb->Release();
+        return;
+    }
+    d.indexSize = format == DXGI_FORMAT_R16_UINT ? 2 : 4;
+    d.boneAt = bone.at;
+    d.index.buffer = BufferIndex(t, ib);
+    d.vertex.buffer = BufferIndex(t, vb);
+    const UINT indices = t.sizes[d.index.buffer], vertices = t.sizes[d.vertex.buffer];
+    d.index.at = std::min(indexAt + first * d.indexSize, indices);
+    d.index.bytes = std::min(d.count * d.indexSize, indices - d.index.at);
+    d.vertex.at = std::min(vertexAt, vertices);
+    d.vertex.bytes = vertices - d.vertex.at;
+    const bool counted = t.meshes.count({vb, d.vertex.at}) != 0;
+    const uint64_t more = d.index.bytes + (counted ? 0 : d.vertex.bytes);
+    if (d.vertex.bytes > kMaxVertices || t.meshBytes + more > kMaxMeshes) {
+        d.index = d.vertex = Window{};
+        return;
+    }
+    t.meshBytes += more;
+    t.meshes.insert({vb, d.vertex.at});
+}
+
+void Capture(ID3D11DeviceContext* c, const char* kind, UINT count, UINT start, UINT firstIndex, INT base) {
     TaskData& t = *g_now;
     ID3D11DeviceContext1* c1 = nullptr;
     c->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1);
@@ -169,6 +252,8 @@ void Capture(ID3D11DeviceContext* c, const char* kind, UINT count, UINT start) {
     d.kind = kind;
     d.count = count;
     d.start = start;
+    d.base = base;
+    if (strstr(kind, "Instanced")) d.instances = start;
     c->VSGetShader(&d.vs, nullptr, nullptr);
     c->PSGetShader(&d.ps, nullptr, nullptr);
     if (d.vs) d.vs->Release();  // compared by address: both eyes draw within the frame
@@ -182,21 +267,23 @@ void Capture(ID3D11DeviceContext* c, const char* kind, UINT count, UINT start) {
             else
                 c1->PSGetConstantBuffers1(kSlots[s], 1, &b, &first, &num);
             if (!b) continue;
-            auto it = std::find(t.buffers.begin(), t.buffers.end(), b);
             Window& w = d.w[stage][s];
-            w.buffer = (int)(it - t.buffers.begin());
-            if (it == t.buffers.end()) {
-                D3D11_BUFFER_DESC bd{};
-                b->GetDesc(&bd);
-                t.buffers.push_back(b);  // keeps the reference
-                t.sizes.push_back(bd.ByteWidth);
-            } else {
-                b->Release();
-            }
+            w.buffer = BufferIndex(t, b);
             const UINT size = t.sizes[(size_t)w.buffer];
             w.at = std::min(first * 16, size);
             w.bytes = std::min(num * 16, size - w.at);
         }
+    ID3D11Buffer *ib = nullptr, *vb = nullptr;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    UINT stride = 0, at = 0;
+    c->IAGetIndexBuffer(&ib, &format, &at);
+    c->IAGetVertexBuffers(0, 1, &vb, &stride, &at);
+    d.indexBuffer = ib;
+    d.vertexBuffer = vb;
+    if (ib) ib->Release();
+    if (vb) vb->Release();
+    const auto reads = d.vs ? ReadsOf(d.vs) : nullptr;
+    if (reads && reads->bones && strstr(kind, "Indexed")) CaptureMesh(c, t, d, firstIndex);
     t.draws.push_back(d);
     c1->Release();
 }
@@ -204,10 +291,15 @@ void Capture(ID3D11DeviceContext* c, const char* kind, UINT count, UINT start) {
 // The windows of the task that ended into one staging buffer.
 void CopyWindows(ID3D11DeviceContext* c, TaskData& t) {
     std::vector<Run> all;
-    for (const Draw& d : t.draws)
+    auto add = [&](const Window& w) {
+        if (w.buffer >= 0 && w.bytes) all.push_back({w.buffer, w.at, w.at + w.bytes, 0});
+    };
+    for (const Draw& d : t.draws) {
         for (const auto& stage : d.w)
-            for (const Window& w : stage)
-                if (w.buffer >= 0 && w.bytes) all.push_back({w.buffer, w.at, w.at + w.bytes, 0});
+            for (const Window& w : stage) add(w);
+        add(d.index);
+        add(d.vertex);
+    }
     std::sort(all.begin(), all.end(), [](const Run& a, const Run& b) { return std::tie(a.buffer, a.begin) < std::tie(b.buffer, b.begin); });
     for (const Run& r : all) {
         if (!t.runs.empty() && t.runs.back().buffer == r.buffer && r.begin <= t.runs.back().end + kMergeGap)
@@ -243,9 +335,12 @@ void CopyWindows(ID3D11DeviceContext* c, TaskData& t) {
 
 const uint8_t* Data(const TaskData& t, const Window& w) {
     if (w.buffer < 0 || !t.data) return nullptr;
-    for (const Run& r : t.runs)
-        if (r.buffer == w.buffer && w.at >= r.begin && w.at + w.bytes <= r.end) return t.data + r.to + (w.at - r.begin);
-    return nullptr;
+    // The last run that begins at or before the window; they are sorted.
+    const auto after = std::upper_bound(t.runs.begin(), t.runs.end(), std::pair(w.buffer, w.at),
+                                        [](const std::pair<int, UINT>& at, const Run& r) { return at < std::pair(r.buffer, r.begin); });
+    if (after == t.runs.begin()) return nullptr;
+    const Run& r = after[-1];
+    return r.buffer == w.buffer && w.at + w.bytes <= r.end ? t.data + r.to + (w.at - r.begin) : nullptr;
 }
 
 struct M4 {
@@ -371,11 +466,6 @@ double Percentile99(std::vector<double>& v) {
     return v[(v.size() - 1) * 99 / 100];
 }
 
-std::shared_ptr<const Reads> ReadsOf(const void* shader) {
-    std::lock_guard lock(g_readsM);
-    const auto it = g_reads.find(shader);
-    return it == g_reads.end() ? nullptr : it->second;
-}
 int SlotIndex(UINT slot) {
     for (int s = 0; s < kSlotCount; ++s)
         if (kSlots[s] == slot) return s;
@@ -388,180 +478,441 @@ struct ReadDraw {
     const Draw* d = nullptr;
     size_t index = 0;
     std::shared_ptr<const Reads> reads[2];
-    std::string key;  // shaders, arguments and the bytes read, without the eye's constants
-    bool camera = false, wvp = false;  // reads slot 12's camera, worldViewProj
+    bool wvp = false, worldView = false;  // the vertex shader reads worldViewProj, worldView
+    int run = 0;                          // the camera in use (CameraRun)
+    const std::vector<UINT>* bones = nullptr;  // the bones the mesh uses, null: not known
 };
-ReadDraw MakeReadDraw(const TaskData& t, size_t i) {
-    ReadDraw r;
-    r.d = &t.draws[i];
-    r.index = i;
-    auto add = [&](const void* p, size_t n) { r.key.append((const char*)p, n); };
-    add(&r.d->vs, sizeof(void*));
-    add(&r.d->ps, sizeof(void*));
-    add(&r.d->count, sizeof(UINT));
-    add(&r.d->start, sizeof(UINT));
-    const void* shaders[2] = {r.d->vs, r.d->ps};
-    for (int stage = 0; stage < 2; ++stage) {
-        r.reads[stage] = shaders[stage] ? ReadsOf(shaders[stage]) : nullptr;
-        if (!r.reads[stage]) continue;
-        for (const auto& c : r.reads[stage]->constants) {
-            const int s = SlotIndex(c.slot);
-            if (s < 0) continue;
-            const Field* f = FieldAt(s, c.at);
-            if (f && f->camera) {
-                r.camera = r.camera || s == kCamera;
-                r.wvp = r.wvp || (stage == 0 && s == kObject && f->at == kWvp);
-                continue;
+
+// Draws in a row that use one camera (slot 12). The engine binds slot 12 only to a stage whose shader reads it, so a stage
+// that does not read it may still hold the window of an earlier camera: only windows that are read count.
+struct CameraRun {
+    size_t first = 0, last = 0, draws = 0;  // draws: those that read the camera
+    const uint8_t* data = nullptr;
+    std::set<std::pair<int, UINT>> windows;  // buffer, offset
+};
+
+struct Task {
+    const TaskData* t = nullptr;
+    std::vector<ReadDraw> draws;
+    std::vector<CameraRun> runs;
+    size_t mixed = 0, stale = 0;  // draws whose stages read two cameras, whose unread window is another camera's
+    size_t noMesh = 0;            // draws with bones whose mesh was not read
+    std::map<std::tuple<int, UINT, UINT, int, UINT, INT>, std::vector<UINT>> bones;  // by mesh
+};
+
+// The bones a mesh's vertices name (BLENDINDICES), sorted. The weights are not looked at.
+bool MeshBones(const TaskData& t, const Draw& d, std::vector<UINT>& out) {
+    const uint8_t *index = Data(t, d.index), *vertex = Data(t, d.vertex);
+    if (!index || !vertex || !d.indexSize || !d.stride) return false;
+    std::set<UINT> bones;
+    UINT last = ~0u;
+    for (UINT i = 0; i + d.indexSize <= d.index.bytes; i += d.indexSize) {
+        UINT v = 0;
+        memcpy(&v, index + i, d.indexSize);
+        if (v == last) continue;
+        last = v;
+        const long long at = ((long long)v + d.base) * d.stride + d.boneAt;
+        if (at < 0 || at + 4 > (long long)d.vertex.bytes) return false;
+        for (int k = 0; k < 4; ++k) bones.insert(vertex[at + k]);
+    }
+    out.assign(bones.begin(), bones.end());
+    return !out.empty();
+}
+
+bool SameCamera(const uint8_t* a, const uint8_t* b) {
+    for (const Field& f : kCommon2)
+        if (f.camera && strncmp(f.name, "prev", 4) && memcmp(a + f.at, b + f.at, f.at == kCameraPos ? 12 : f.size)) return false;
+    return !memcmp(a + kPixels, b + kPixels, 16);
+}
+
+void ReadTask(const TaskData& t, Task& out) {
+    out.t = &t;
+    for (size_t i = 0; i < t.draws.size(); ++i) {
+        ReadDraw r;
+        r.d = &t.draws[i];
+        r.index = i;
+        const void* shaders[2] = {r.d->vs, r.d->ps};
+        const uint8_t* camera[2] = {};
+        bool reads[2] = {}, bones = false;
+        for (int stage = 0; stage < 2; ++stage) {
+            r.reads[stage] = shaders[stage] ? ReadsOf(shaders[stage]) : nullptr;
+            const Window& w = r.d->w[stage][kCamera];
+            camera[stage] = w.bytes >= kCommon2Bytes ? Data(t, w) : nullptr;
+            if (!r.reads[stage]) continue;
+            for (const auto& c : r.reads[stage]->constants) {
+                const Field* f = c.slot == 13 ? FieldAt(kObject, c.at) : nullptr;
+                reads[stage] = reads[stage] || c.slot == 12;
+                r.wvp = r.wvp || (stage == 0 && f && f->at == kWvp);
+                r.worldView = r.worldView || (stage == 0 && f && f->at == kWorldView);
             }
-            const Window& w = r.d->w[stage][s];
-            const uint8_t* p = Data(t, w);
-            const UINT have = p && c.at < w.bytes ? std::min(c.bytes, w.bytes - c.at) : 0;
-            add(&have, sizeof(have));
-            if (have) add(p + c.at, have);
+            bones = bones || r.reads[stage]->bones;
+        }
+        for (int stage = 0; stage < 2; ++stage) {
+            if (!reads[stage] || !camera[stage]) continue;
+            if (out.runs.empty() || !SameCamera(out.runs.back().data, camera[stage])) {
+                out.runs.push_back({});
+                out.runs.back().first = i;
+                out.runs.back().data = camera[stage];
+            }
+            CameraRun& run = out.runs.back();
+            if (!run.draws || run.last != i) ++run.draws;
+            run.last = i;
+            run.windows.insert({r.d->w[stage][kCamera].buffer, r.d->w[stage][kCamera].at});
+        }
+        out.mixed += reads[0] && reads[1] && camera[0] && camera[1] && !SameCamera(camera[0], camera[1]);
+        r.run = std::max(0, (int)out.runs.size() - 1);
+        for (int stage = 0; stage < 2; ++stage)
+            if (!reads[stage] && camera[stage] && !out.runs.empty() && !SameCamera(camera[stage], out.runs.back().data)) {
+                ++out.stale;
+                break;
+            }
+        if (bones) {
+            const Draw& d = *r.d;
+            const auto key = std::make_tuple(d.index.buffer, d.index.at, d.index.bytes, d.vertex.buffer, d.vertex.at, d.base);
+            auto it = out.bones.find(key);
+            if (it == out.bones.end()) {
+                std::vector<UINT> list;
+                if (!MeshBones(t, d, list)) list.clear();
+                it = out.bones.emplace(key, std::move(list)).first;
+            }
+            r.bones = it->second.empty() ? nullptr : &it->second;
+            out.noMesh += !r.bones;
+        }
+        out.draws.push_back(std::move(r));
+    }
+}
+
+// A constant that differs between the two draws of a pair.
+struct ConstantDiff {
+    size_t draws = 0;
+    double most = 0;
+    float l = 0, r = 0;  // where it is largest
+    size_t lastDraw = SIZE_MAX;
+};
+using Diffs = std::map<std::string, ConstantDiff>;
+
+// The constants two draws read, without the eye's camera fields: the mean difference of a number, 0 .. 1. Of an array read
+// by index only the entries the draw uses count. `diffs` gets what differs, `unused` whether entries not used differ.
+double Differ(const TaskData& tl, const ReadDraw& l, const TaskData& tr, const ReadDraw& r, Diffs* diffs, bool* unused) {
+    double sum = 0;
+    size_t numbers = 0;
+    for (int stage = 0; stage < 2; ++stage) {
+        if (!l.reads[stage]) continue;
+        for (const auto& c : l.reads[stage]->constants) {
+            const int s = SlotIndex(c.slot);
+            const Field* f = s < 0 ? nullptr : FieldAt(s, c.at);
+            if (s < 0 || (f && f->camera)) continue;
+            const Window &wl = l.d->w[stage][s], &wr = r.d->w[stage][s];
+            const uint8_t *pl = Data(tl, wl), *pr = Data(tr, wr);
+            const bool bones = c.indexed && c.name.find("oneTransforms") != std::string::npos;
+            const bool instances = c.indexed && c.name.find("InstanceData") != std::string::npos;
+            const UINT entry = bones ? kBoneBytes : instances ? kInstanceBytes : c.bytes;
+            auto used = [&](UINT i) {
+                if (bones) return !l.bones || std::binary_search(l.bones->begin(), l.bones->end(), i);
+                return !instances || i < l.d->instances;
+            };
+            const bool entries = bones || instances;
+            for (UINT at = 0; at + 4 <= c.bytes; at += 4) {
+                if (entries && !unused && at % entry == 0 && !used(at / entry)) {
+                    at += entry - 4;
+                    continue;
+                }
+                auto value = [&](const uint8_t* p, const Window& w) {
+                    float v = 0;  // past the window the shader reads 0
+                    if (p && c.at + at + 4 <= w.bytes) memcpy(&v, p + c.at + at, 4);
+                    return v;
+                };
+                const float a = value(pl, wl), b = value(pr, wr);
+                const bool same = !memcmp(&a, &b, 4);
+                if (!used(at / entry) || (entries && !(c.lanes >> (at % entry / 4) & 1))) {
+                    if (unused && !same) *unused = true;
+                    continue;
+                }
+                ++numbers;
+                if (same) continue;
+                const double d = std::isfinite(a) && std::isfinite(b) ? std::fabs((double)a - b) : 1e30;
+                sum += std::min(1.0, d);
+                if (!diffs) continue;
+                std::string name = (stage ? "PS " : "VS ") + (c.name.empty() ? "cb" + std::to_string(c.slot) + " c" + std::to_string(c.at / 16) : c.name);
+                if (entries)
+                    name += "[]._m" + std::to_string(at % entry / 16) + std::to_string(at % 16 / 4) + (bones && !l.bones ? " (mesh not read)" : "");
+                ConstantDiff& x = (*diffs)[name];
+                if (x.lastDraw != l.index) {
+                    ++x.draws;
+                    x.lastDraw = l.index;
+                }
+                if (d >= x.most) {
+                    x.most = d;
+                    x.l = a;
+                    x.r = b;
+                }
+            }
         }
     }
-    return r;
+    return numbers ? sum / numbers : 0;
+}
+
+// worldViewProj of the right eye from the left eye's, as the shader patch makes it.
+M4 RightClip(const M4& left, const dxbc::EyeMatrices& m) {
+    M4 got;
+    for (int i = 0; i < 4; ++i)
+        for (int c = 0; c < 4; ++c) {
+            float v = 0;
+            for (int k = 0; k < 4; ++k) v += (float)left.m[i][k] * m.clip[c][k];
+            got.m[i][c] = i == 3 ? v + m.clipOffset[c] : v;
+        }
+    return got;
+}
+
+bool Object(const TaskData& t, const ReadDraw& d, UINT at, M4& out) {
+    const Window& w = d.d->w[0][kObject];
+    const uint8_t* p = w.bytes >= at + 64 ? Data(t, w) : nullptr;
+    if (p) out = Load(p + at);
+    return p != nullptr;
+}
+
+// How far the right draw's object is from where the patch's matrices put the left draw's: the largest difference of a
+// number of the matrix, about metres. Draws that read no object matrix: 0.
+double Apart(const TaskData& tl, const ReadDraw& l, const TaskData& tr, const ReadDraw& r, const dxbc::EyeMatrices* m) {
+    M4 a, b;
+    if (m && l.wvp && Object(tl, l, kWvp, a) && Object(tr, r, kWvp, b)) {
+        const M4 got = RightClip(a, *m);
+        double d = 0;
+        for (int i = 0; i < 4; ++i)
+            for (const int c : {0, 1, 3}) d = std::max(d, std::fabs(got.m[i][c] - b.m[i][c]));
+        return std::isfinite(d) ? d : 1e30;
+    }
+    if (m && l.worldView && Object(tl, l, kWorldView, a) && Object(tr, r, kWorldView, b)) {
+        double d = 0;
+        for (int i = 0; i < 4; ++i)
+            for (int c = 0; c < 3; ++c) {
+                double v = i == 3 ? m->view[c][3] : 0;
+                for (int k = 0; k < 3; ++k) v += a.m[i][k] * m->view[c][k];
+                d = std::max(d, std::fabs(v - b.m[i][c]));
+            }
+        return std::isfinite(d) ? d : 1e30;
+    }
+    return 0;
+}
+
+std::string CameraText(const uint8_t* p) {
+    const M4 proj = Load(p + kProj);
+    float pixels[4], size[4], jitter[4], frustum[4];
+    memcpy(pixels, p + kPixels, 16);
+    memcpy(size, p + 384, 16);
+    memcpy(frustum, p + 400, 16);
+    memcpy(jitter, p + 944, 16);
+    const double a = proj.m[2][2], b = proj.m[3][2];
+    char s[400];
+    snprintf(s, sizeof(s), "projection scale (%.6g, %.6g), shift (%.7g, %.7g), depth %.8g * z %+.6g (0 at %.4g m, 1 at %.4g m), last row "
+             "(%.3g, %.3g, %.3g); viewportPixelDimensions (%g, %g, %g, %g), screenSpaceDimensions (%g, %g, %g, %g), frustumDimensions "
+             "(%g, %g, %g, %g), cameraJitter (%g, %g)", proj.m[0][0], proj.m[1][1], proj.m[2][0], proj.m[2][1], a, b, a ? -b / a : 0.0,
+             a != 1 ? b / (1 - a) : 0.0, proj.m[3][0], proj.m[3][1], proj.m[3][3], pixels[0], pixels[1], pixels[2], pixels[3], size[0],
+             size[1], size[2], size[3], frustum[0], frustum[1], frustum[2], frustum[3], jitter[0], jitter[1]);
+    return s;
+}
+
+std::string DrawText(const ReadDraw& d) {
+    char s[200];
+    snprintf(s, sizeof(s), "%s(%u, %u), VS %s PS %s", d.d->kind, d.d->count, d.d->start, SumOf(d.reads[0]), SumOf(d.reads[1]));
+    return s;
+}
+
+void ReportCameras(const Task& l, const Task& r, const std::vector<dxbc::EyeMatrices>& eyes, const std::vector<bool>& made) {
+    std::string at[2];
+    for (int e = 0; e < 2; ++e)
+        for (const CameraRun& run : (e ? r : l).runs) at[e] += (at[e].empty() ? "" : ", ") + std::to_string(run.first);
+    std::vector<const uint8_t*> different;
+    std::map<std::pair<int, UINT>, std::set<size_t>> windows;
+    for (const CameraRun& run : l.runs) {
+        size_t k = 0;
+        while (k < different.size() && !SameCamera(different[k], run.data)) ++k;
+        if (k == different.size()) different.push_back(run.data);
+        for (const auto& w : run.windows) windows[w].insert(k);
+    }
+    size_t shared = 0;
+    for (const auto& w : windows) shared += w.second.size() > 1;
+    Log("  cameras the shaders read: %zu different in %zu runs of draws, from draw %s (right eye: %s); %zu windows of slot 12, %zu "
+        "of them with two cameras; draws reading two cameras %zu, with an unread window of another camera %zu", different.size(),
+        l.runs.size(), at[0].c_str(), at[1].c_str(), windows.size(), shared, l.mixed, l.stale);
+    for (size_t k = 0; k < l.runs.size() && k < 6; ++k) {
+        const CameraRun& run = l.runs[k];
+        double apart = 0;
+        for (int i = 0; i < 4 && made[k] && made[0]; ++i) {
+            for (int j = 0; j < 4; ++j) apart = std::max(apart, (double)std::fabs(eyes[k].clip[i][j] - eyes[0].clip[i][j]));
+            apart = std::max(apart, (double)std::fabs(eyes[k].clipOffset[i] - eyes[0].clipOffset[i]));
+        }
+        std::string fields;
+        for (const Field& f : kCommon2)
+            if (k && memcmp(run.data + f.at, l.runs[0].data + f.at, f.size)) fields += std::string(fields.empty() ? "" : ", ") + f.name;
+        LogRaw(("    camera run " + std::to_string(k) + ": draws " + std::to_string(run.first) + ".." + std::to_string(run.last) + ", read by " +
+                std::to_string(run.draws) + ", first " + DrawText(l.draws[run.first])).c_str());
+        LogRaw(("      left: " + CameraText(run.data)).c_str());
+        if (k < r.runs.size()) LogRaw(("      right: " + CameraText(r.runs[k].data)).c_str());
+        char s[160];
+        snprintf(s, sizeof(s), "      the patch's object matrices %s, largest difference to run 0's %.3g", made[k] ? "made" : "NOT made", apart);
+        LogRaw((s + (k ? "; other than in run 0: " + (fields.empty() ? "nothing" : fields) : std::string())).c_str());
+    }
 }
 
 // The draws of a task by what their shaders read.
-void ReportReads(const TaskData& l, const TaskData& r) {
-    std::vector<ReadDraw> a, b;
+void ReportReads(const TaskData& tl, const TaskData& tr) {
+    Task l, r;
+    ReadTask(tl, l);
+    ReadTask(tr, r);
     size_t unknown = 0;
-    for (size_t i = 0; i < l.draws.size(); ++i) {
-        a.push_back(MakeReadDraw(l, i));
-        unknown += !a.back().reads[0] || (a.back().d->ps && !a.back().reads[1]);
-    }
-    for (size_t i = 0; i < r.draws.size(); ++i) b.push_back(MakeReadDraw(r, i));
-    if (unknown == a.size()) {
+    for (const ReadDraw& d : l.draws) unknown += !d.reads[0] || (d.d->ps && !d.reads[1]);
+    if (unknown == l.draws.size()) {
         if (!g_testCtx) Log("  what the shaders read is not known: set [debug] eye_constants before the game starts");
         return;
     }
-    std::multimap<std::string, size_t> free;  // by key: draws of the right eye
-    for (size_t i = 0; i < b.size(); ++i) free.emplace(b[i].key, i);
-    std::vector<std::pair<const ReadDraw*, const ReadDraw*>> pairs;
-    std::vector<const ReadDraw*> alone;
-    size_t moved = 0;
-    for (const ReadDraw& d : a) {
-        auto [first, last] = free.equal_range(d.key);
-        auto best = first;
-        for (auto it = first; it != last; ++it)  // the nearest place in the list
-            if (std::llabs((long long)it->second - (long long)d.index) < std::llabs((long long)best->second - (long long)d.index)) best = it;
-        if (first == last) {
-            alone.push_back(&d);
+    // The k-th camera of the left eye belongs to the k-th of the right eye.
+    std::vector<dxbc::EyeMatrices> eyes(l.runs.size());
+    std::vector<bool> made(l.runs.size());
+    for (size_t k = 0; k < l.runs.size() && k < r.runs.size(); ++k) {
+        const uint8_t *a = l.runs[k].data, *b = r.runs[k].data;
+        made[k] = dxbc::MakeEyeMatrices((const float*)(a + kView), (const float*)(a + kProj), (const float*)(b + kView),
+                                        (const float*)(b + kProj), eyes[k]);
+    }
+    auto eyeOf = [&](const ReadDraw& d) { return (size_t)d.run < made.size() && made[d.run] ? &eyes[d.run] : nullptr; };
+
+    // Pairs: draws with the same shaders, arguments and mesh, the ones whose object and constants fit best.
+    using Key = std::tuple<const void*, const void*, std::string, UINT, UINT, const void*, const void*, INT>;
+    auto keyOf = [](const ReadDraw& d) {
+        return Key(d.d->vs, d.d->ps, d.d->kind, d.d->count, d.d->start, d.d->indexBuffer, d.d->vertexBuffer, d.d->base);
+    };
+    std::map<Key, std::pair<std::vector<size_t>, std::vector<size_t>>> groups;
+    for (const ReadDraw& d : l.draws) groups[keyOf(d)].first.push_back(d.index);
+    for (const ReadDraw& d : r.draws) groups[keyOf(d)].second.push_back(d.index);
+    struct Candidate {
+        double cost;
+        size_t a, b;
+    };
+    std::vector<int> pair(l.draws.size(), -1);
+    std::vector<Candidate> all;
+    for (const auto& [key, g] : groups) {
+        all.clear();
+        const bool large = g.first.size() * g.second.size() > kMaxCandidates;
+        for (size_t i = 0; i < g.first.size(); ++i)
+            for (size_t j = 0; j < g.second.size(); ++j) {
+                if (large && i != j) continue;
+                const ReadDraw &a = l.draws[g.first[i]], &b = r.draws[g.second[j]];
+                double cost = 0;
+                if (g.first.size() > 1 || g.second.size() > 1)
+                    cost = Apart(tl, a, tr, b, eyeOf(a)) + Differ(tl, a, tr, b, nullptr, nullptr);
+                all.push_back({cost + 1e-9 * std::fabs((double)i - (double)j), a.index, b.index});
+            }
+        std::sort(all.begin(), all.end(), [](const Candidate& a, const Candidate& b) { return std::tie(a.cost, a.a, a.b) < std::tie(b.cost, b.a, b.b); });
+        std::set<size_t> taken;
+        for (const Candidate& c : all)
+            if (pair[c.a] < 0 && taken.insert(c.b).second) pair[c.a] = (int)c.b;
+    }
+
+    size_t alone = 0, equal = 0, moved = 0, onlyUnused = 0, noted = 0, objects = 0;
+    Diffs diffs;
+    std::map<std::string, size_t> kinds, single;
+    std::vector<double> moves, movesAway, movesFirst;
+    std::vector<std::string> notes;
+    double apart = 0;
+    for (const ReadDraw& a : l.draws) {
+        if (pair[a.index] < 0) {
+            ++alone;
+            ++single[DrawText(a)];
             continue;
         }
-        const ReadDraw& e = b[best->second];
-        moved += e.index != d.index;
-        pairs.push_back({&d, &e});
-        free.erase(best);
-    }
-    // One camera for the whole task?
-    std::set<std::string> cameras;
-    std::map<std::string, size_t> cameraFields;
-    const uint8_t* cam[2] = {};
-    for (int e = 0; e < 2; ++e) {
-        const TaskData& t = e ? r : l;
-        for (const ReadDraw& d : e ? b : a) {
-            const uint8_t* c = Data(t, d.d->w[0][kCamera]);
-            if (!c || d.d->w[0][kCamera].bytes < kCommon2Bytes || (!d.camera && !d.wvp)) continue;
-            if (!cam[e]) cam[e] = c;
-            if (e) continue;
-            std::string all;
-            for (const Field& f : kCommon2) {
-                if (!f.camera || !strncmp(f.name, "prev", 4)) continue;
-                const UINT size = f.at == 736 ? 12 : f.size;  // worldCameraPos has three values
-                all.append((const char*)c + f.at, size);
-                if (memcmp(c + f.at, cam[0] + f.at, size)) ++cameraFields[f.name];
+        const ReadDraw& b = r.draws[pair[a.index]];
+        moved += a.index != b.index;
+        Diffs own;
+        bool unused = false;
+        Differ(tl, a, tr, b, &own, &unused);
+        equal += own.empty();
+        onlyUnused += own.empty() && unused;
+        if (!own.empty()) {
+            std::string line = std::string("VS ") + SumOf(a.reads[0]) + " PS " + SumOf(a.reads[1]) + ":", last;
+            for (const auto& [name, d] : own) {
+                ConstantDiff& x = diffs[name];
+                ++x.draws;
+                if (d.most >= x.most) {
+                    x.most = d.most;
+                    x.l = d.l;
+                    x.r = d.r;
+                }
+                const std::string field = name.substr(0, name.find("[]"));
+                if (field != last) line += " " + field;
+                last = field;
             }
-            cameras.insert(all);
+            ++kinds[line];
         }
-    }
-    std::string list;
-    for (const auto& [name, n] : cameraFields) list += (list.empty() ? "" : ", ") + name + " in " + std::to_string(n);
-    // The right eye's vertices with the shader patch's matrices.
-    dxbc::EyeMatrices m;
-    std::vector<double> moves;
-    std::vector<std::string> notes;
-    size_t noted = 0;
-    const bool made = cam[0] && cam[1] &&
-                      dxbc::MakeEyeMatrices((const float*)(cam[0] + kView), (const float*)(cam[0] + kProj),
-                                            (const float*)(cam[1] + kView), (const float*)(cam[1] + kProj), m);
-    for (const auto& [x, y] : pairs) {
-        if (!made || !x->wvp) continue;
-        const uint8_t *oa = Data(l, x->d->w[0][kObject]), *ob = Data(r, y->d->w[0][kObject]);
-        if (!oa || !ob || x->d->w[0][kObject].bytes < 64 || y->d->w[0][kObject].bytes < 64) continue;
-        const M4 left = Load(oa + kWvp), right = Load(ob + kWvp);
-        M4 got;
-        for (int i = 0; i < 4; ++i)
-            for (int c = 0; c < 4; ++c) {
-                float v = 0;
-                for (int k = 0; k < 4; ++k) v += (float)left.m[i][k] * m.clip[c][k];
-                got.m[i][c] = i == 3 ? v + m.clipOffset[c] : v;
-            }
+        // The right eye's vertices with the shader patch's matrices.
+        M4 left, right;
+        const dxbc::EyeMatrices* m = eyeOf(a);
+        if (!m || !a.wvp || !Object(tl, a, kWvp, left) || !Object(tr, b, kWvp, right)) continue;
+        ++objects;
+        const M4 got = RightClip(left, *m), first = made[0] ? RightClip(left, eyes[0]) : got;
         float screen[2];
-        memcpy(screen, cam[1] + kPixels, sizeof(screen));
+        memcpy(screen, r.runs[a.run].data + kPixels, sizeof(screen));
         constexpr double kPoints[7][4] = {{0, 0, 0, 1}, {1, 0, 0, 1}, {-1, 0, 0, 1}, {0, 1, 0, 1},
                                           {0, -1, 0, 1}, {0, 0, 1, 1}, {0, 0, -1, 1}};
-        double worst = 0;
+        double worst = 0, away = 0, worstFirst = 0;
         for (const auto& p : kPoints) {
             double want[4], have[4];
             MulFloat(p, right, want);
             MulFloat(p, got, have);
-            worst = std::max(worst, Pixels(want, have, screen));
+            const double px = Pixels(want, have, screen);
+            worst = std::max(worst, px);
+            if (want[3] >= kNearObject) away = std::max(away, px);
+            MulFloat(p, first, have);
+            worstFirst = std::max(worstFirst, Pixels(want, have, screen));
         }
+        const double off = Apart(tl, a, tr, b, m);
+        apart = std::max(apart, off);
         moves.push_back(worst);
+        movesAway.push_back(away);
+        movesFirst.push_back(worstFirst);
         if (worst > kPixelNote && ++noted <= 8) {
-            char line[160];
-            snprintf(line, sizeof(line), "    draw %zu (right eye %zu), %s(%u, %u), VS %s: %.3f px", x->index, y->index, x->d->kind,
-                     x->d->count, x->d->start, SumOf(x->reads[0]), worst);
-            notes.push_back(line);
+            char line[200];
+            snprintf(line, sizeof(line), "    draw %zu (right eye %zu, of %zu alike): %.3f px, matrix off by %.3g, %.2f m away; ", a.index, b.index,
+                     groups[keyOf(a)].first.size(), worst, off, right.m[3][3]);
+            notes.push_back(line + DrawText(a));
         }
     }
     const double p99 = Percentile99(moves), most = moves.empty() ? 0 : moves.back();
-    Log("  by what the shaders read: %zu of %zu draws the same in both eyes (%zu at another place in the list), %zu not, %zu "
-        "with an unknown shader; cameras in the task %zu%s%s; the right eye's vertices with the shader patch's matrices: up to "
-        "%.4f px (99%%: %.4f) in %zu draws%s", pairs.size(), a.size(), moved, alone.size(), unknown, cameras.size(),
-        list.empty() ? "" : ", other than the first draw's: ", list.c_str(), most, p99, moves.size(), made ? "" : " (NO matrices)");
+    const double p99Away = Percentile99(movesAway), mostAway = movesAway.empty() ? 0 : movesAway.back();
+    Percentile99(movesFirst);
+    const double mostFirst = movesFirst.empty() ? 0 : movesFirst.back();
+    Log("  by what the shaders read: %zu of %zu draws paired (%zu at another place in the list); all constants used equal in %zu "
+        "(in %zu of them array entries the draw does not use differ), some differ in %zu; %zu without a pair, %zu with an unknown "
+        "shader, %zu with bones whose mesh was not read", l.draws.size() - alone, l.draws.size(), moved, equal, onlyUnused,
+        l.draws.size() - alone - equal, alone, unknown, l.noMesh);
+    Log("  the right eye's vertices with the shader patch's matrices: up to %.4f px (99%%: %.4f), %.1f m away or more up to %.4f px "
+        "(99%%: %.4f), with the first camera's matrices up to %.4f px, in %zu draws; matrices off by up to %.3g", most, p99,
+        kNearObject, mostAway, p99Away, mostFirst, objects, apart);
     for (const std::string& n : notes) LogRaw(n.c_str());
-    // Draws without a pair: against the first free draw of the right eye with the same shaders and arguments.
-    std::map<std::string, size_t> why;
-    std::set<size_t> open;
-    for (const auto& f : free) open.insert(f.second);
-    for (const ReadDraw* d : alone) {
-        const ReadDraw* e = nullptr;
-        for (const size_t i : open)
-            if (b[i].d->vs == d->d->vs && b[i].d->ps == d->d->ps && b[i].d->count == d->d->count && b[i].d->start == d->d->start) {
-                e = &b[i];
-                open.erase(i);
-                break;
-            }
-        std::string line = std::string("VS ") + SumOf(d->reads[0]) + " PS " + SumOf(d->reads[1]) + ": ";
-        if (!e) line += "no such draw in the right eye";
-        const void* shaders[2] = {d->d->vs, d->d->ps};
-        for (int stage = 0; stage < 2 && e; ++stage) {
-            if (!shaders[stage] || !d->reads[stage]) continue;
-            for (const auto& c : d->reads[stage]->constants) {
-                const int s = SlotIndex(c.slot);
-                const Field* f = s < 0 ? nullptr : FieldAt(s, c.at);
-                if (s < 0 || (f && f->camera)) continue;
-                const Window &wa = d->d->w[stage][s], &wb = e->d->w[stage][s];
-                const uint8_t *pa = Data(l, wa), *pb = Data(r, wb);
-                if (!pa || !pb || c.at + 4 > wa.bytes || c.at + 4 > wb.bytes) continue;
-                const UINT n = std::min({c.bytes, wa.bytes - c.at, wb.bytes - c.at});
-                if (!memcmp(pa + c.at, pb + c.at, n)) continue;
-                line += std::string(stage ? "PS" : "VS") + " cb" + std::to_string(c.slot) + " " + (c.name.empty() ? "c" + std::to_string(c.at / 16) : c.name) + ", ";
-            }
-        }
-        ++why[line];
+    if (noted > notes.size()) Log("    and %zu more draws", noted - notes.size());
+    ReportCameras(l, r, eyes, made);
+    for (const auto& [name, d] : diffs) {
+        char line[200];
+        snprintf(line, sizeof(line), "    differs: %s in %zu draws, by up to %.3g (%.7g / %.7g)", name.c_str(), d.draws, d.most, d.l, d.r);
+        LogRaw(line);
     }
-    size_t shown = 0;
-    for (const auto& [line, n] : why)
-        if (++shown <= 16) LogRaw(("    " + std::to_string(n) + " x " + line).c_str());
-    if (why.size() > 16) Log("    and %zu more kinds", why.size() - 16);
-    g_result.readPairs += pairs.size();
+    auto list = [](const std::map<std::string, size_t>& lines, const char* what) {
+        std::vector<std::pair<size_t, std::string>> v;
+        for (const auto& [line, n] : lines) v.push_back({n, line});
+        std::sort(v.begin(), v.end(), std::greater<>());
+        for (size_t i = 0; i < v.size() && i < 12; ++i) LogRaw(("    " + std::to_string(v[i].first) + " x " + what + v[i].second).c_str());
+        if (v.size() > 12) Log("    and %zu more kinds", v.size() - 12);
+    };
+    list(kinds, "");
+    list(single, "without a pair: ");
+    g_result.readPairs += l.draws.size() - alone;
+    g_result.readEqual += equal;
+    g_result.readUnused += onlyUnused;
     g_result.readMoved += moved;
-    g_result.readAlone += alone.size();
-    g_result.cameras = std::max(g_result.cameras, cameras.size());
+    g_result.readAlone += alone;
+    g_result.readNoMesh += l.noMesh;
+    g_result.readDiffs += diffs.size();
+    g_result.cameras = std::max(g_result.cameras, l.runs.size());
+    g_result.stale += l.stale;
     g_result.pixelsPatch = std::max(g_result.pixelsPatch, most);
 }
 
@@ -811,13 +1162,28 @@ void NoteShader(const void* shader, const void* code, size_t len, bool test) {
     uint32_t h[4];
     memcpy(h, (const uint8_t*)code + 4, sizeof(h));
     snprintf(reads->sum, sizeof(reads->sum), "%08x-%08x-%08x-%08x", h[0], h[1], h[2], h[3]);
+    for (const auto& c : reads->constants) reads->bones = reads->bones || (c.indexed && c.name.find("oneTransforms") != std::string::npos);
     std::lock_guard lock(g_readsM);
     g_reads[shader] = std::move(reads);
 }
 
-void OnDraw(ID3D11DeviceContext* c, const char* draw, UINT count, UINT start) {
+void NoteLayout(const void* layout, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, bool test) {
+    if ((!Cfg().eyeConstants && !test) || !layout) return;
+    std::lock_guard lock(g_readsM);
+    g_layouts.erase(layout);
+    for (UINT i = 0; i < n; ++i)
+        if (!_stricmp(e[i].SemanticName, "BLENDINDICES") && !e[i].SemanticIndex && e[i].AlignedByteOffset != D3D11_APPEND_ALIGNED_ELEMENT &&
+            (e[i].Format == DXGI_FORMAT_R8G8B8A8_UINT || e[i].Format == DXGI_FORMAT_R8G8B8A8_SINT))
+            g_layouts[layout] = {e[i].InputSlot, e[i].AlignedByteOffset};
+        else if (!_stricmp(e[i].SemanticName, "BLENDINDICES") && !g_layoutNoted) {
+            g_layoutNoted = true;
+            Log("Eye constants: BLENDINDICES of format %d at offset %d: these meshes' bones are not read", (int)e[i].Format, (int)e[i].AlignedByteOffset);
+        }
+}
+
+void OnDraw(ID3D11DeviceContext* c, const char* draw, UINT count, UINT start, UINT firstIndex, INT base) {
     if (!g_now || c != Context()) return;
-    Guard("draw", [&] { Capture(c, draw, count, start); });
+    Guard("draw", [&] { Capture(c, draw, count, start, firstIndex, base); });
 }
 
 void Shutdown() {
@@ -844,9 +1210,9 @@ Result TestReport() {
 
 namespace qvfr::drawprobe {
 
-void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw, UINT count, UINT start) {
+void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw, UINT count, UINT start, UINT firstIndex, INT base) {
     srprobe::OnDraw(c, caller, draw);
-    eyeconsts::OnDraw(c, draw, count, start);
+    eyeconsts::OnDraw(c, draw, count, start, firstIndex, base);
 }
 
 }  // namespace qvfr::drawprobe

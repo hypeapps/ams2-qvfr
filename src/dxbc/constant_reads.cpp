@@ -48,6 +48,7 @@ bool ReadConstants(const void* code, size_t size, std::vector<ConstantRead>& out
     memcpy(t.data(), shex->data.data(), shex->data.size());
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> regs;  // slot, register: components
     std::vector<uint32_t> relative;
+    std::map<uint32_t, uint32_t> indexed;  // slot: lanes
     std::vector<Operand> ops;
     for (size_t pc = 2; pc < t.size();) {
         const uint32_t op = Opcode(t[pc]), len = InstrLength(&t[pc], t.size() - pc);
@@ -60,14 +61,24 @@ bool ReadConstants(const void* code, size_t size, std::vector<ConstantRead>& out
         relative.insert(relative.end(), p.relativeConstants.begin(), p.relativeConstants.end());
         const uint32_t lanes = UsedLanes(op, ops);
         for (const Operand& o : ops) {
-            if (o.type != kOperandConstantBuffer || !o.immIndex2) continue;
+            if (o.type != kOperandConstantBuffer) continue;
             const uint32_t mode = (o.token >> 2) & 3, sel = (o.token >> 4) & 0xFF;
-            uint32_t& mask = regs[{o.index2[0], o.index2[1]}];
+            uint32_t mask = 0;
             for (uint32_t c = 0; c < 4; ++c)
                 if (mode == 2)
                     mask |= 1u << (sel & 3);
                 else if (lanes & (1u << c))
                     mask |= 1u << ((sel >> (2 * c)) & 3);
+            if (o.immIndex2) {
+                regs[{o.index2[0], o.index2[1]}] |= mask;
+                continue;
+            }
+            size_t at = o.at + 1;
+            for (bool ext = (o.token >> 31) != 0; ext && at < ins.size(); ++at) ext = (ins[at] >> 31) != 0;
+            if (at + 1 >= ins.size()) return false;
+            const uint32_t kind = (o.token >> 25) & 7;  // 2: a register, 3: a number and a register
+            const uint32_t row = kind == 3 ? ins[at + 1] : 0;
+            indexed[ins[at]] |= kind <= 3 && row < 8 ? mask << (4 * row) : ~0u;
         }
     }
     auto name = [&](uint32_t slot, uint32_t at) {
@@ -89,7 +100,7 @@ bool ReadConstants(const void* code, size_t size, std::vector<ConstantRead>& out
     relative.erase(std::unique(relative.begin(), relative.end()), relative.end());
     for (const uint32_t slot : relative)
         for (const auto& v : vars)
-            if (v.slot == slot && v.used) out.push_back({slot, v.start, v.size, v.name});
+            if (v.slot == slot && v.used) out.push_back({slot, v.start, v.size, v.name, true, indexed.count(slot) ? indexed[slot] : ~0u});
     std::sort(out.begin(), out.end(), [](const ConstantRead& a, const ConstantRead& b) { return std::pair(a.slot, a.at) < std::pair(b.slot, b.at); });
     return true;
 }

@@ -328,7 +328,7 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT n, UINT start) {
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT inst, UINT start, INT base,
                                               UINT startInst) {
     OnDraw(c);
-    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", n, inst);
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", n, inst, start, base);
     o_dii(c, n, inst, start, base, startInst);
 }
 
