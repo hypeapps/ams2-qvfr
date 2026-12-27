@@ -112,6 +112,17 @@ add_custom_command(
   DEPENDS ${QVFR_MVRMOTION_HLSL}
   COMMENT "fxc mvr_motion.hlsl"
   VERBATIM)
+set(QVFR_FOURVIEWS_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/four_views.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/four_views_rows_cs.h ${QVFR_SHADER_OUT}/four_views_sun_cs.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSRows /Vn kFourViewsRowsCS
+          /Fh ${QVFR_SHADER_OUT}/four_views_rows_cs.h ${QVFR_FOURVIEWS_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E CSSun /Vn kFourViewsSunCS
+          /Fh ${QVFR_SHADER_OUT}/four_views_sun_cs.h ${QVFR_FOURVIEWS_HLSL}
+  DEPENDS ${QVFR_FOURVIEWS_HLSL}
+  COMMENT "fxc four_views.hlsl"
+  VERBATIM)
 set(QVFR_FRAMEGEN_INPUTS_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/framegen_inputs.hlsl)
 add_custom_command(
   OUTPUT ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
@@ -178,6 +189,7 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/mvr_pass_blit_ps.h ${QVFR_SHADER_OUT}/mvr_pass_color_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
+            ${QVFR_SHADER_OUT}/four_views_rows_cs.h ${QVFR_SHADER_OUT}/four_views_sun_cs.h
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
             ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h
             ${QVFR_SHADER_OUT}/fixation_depth_cs.h
@@ -197,6 +209,7 @@ add_library(qvfr_render STATIC
   mvr_ps.cpp
   mvr_pass.cpp
   mvr_motion.cpp
+  four_views.cpp
   dlaa.cpp
   d3d12_bridge.cpp
   fsr.cpp

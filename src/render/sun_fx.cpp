@@ -255,6 +255,7 @@ uint8_t g_curArg = 0;  // KindBonnet: the shader's motionBlurMap_tex slot
 // O1 step 3 (CurrentPs): g_curPs's epoch (the latest NewPsEpoch when the hook saw it set) and the epoch now.
 uint32_t g_curPsEpoch = 0, g_psEpoch = 1;
 uint64_t g_psReads = 0;
+uint32_t g_psSets = 0;  // PsSets
 ID3D11RenderTargetView* g_curRt0 = nullptr;
 // Anchor learning in outer: after an effect draw, the first draw into another target is the anchor's pixel shader.
 ID3D11RenderTargetView* g_sunRtv = nullptr;
@@ -930,6 +931,7 @@ void STDMETHODCALLTYPE D_PSSetShader(ID3D11DeviceContext* c, ID3D11PixelShader* 
     }
     if (c != g_imm.load(std::memory_order_relaxed)) return;
     windscreen::OnPixelShaderSet(ps);
+    ++g_psSets;
     g_curPs = ps;
     g_curKind = Lookup(ps, &g_curArg);
     g_curPsEpoch = g_psEpoch;
@@ -1318,6 +1320,16 @@ void Shutdown() {
 }
 
 void NewPsEpoch() { ++g_psEpoch; }
+bool TracksPs(ID3D11DeviceContext* c) {
+    return g_installed && g_ctxHooked && c == g_imm.load(std::memory_order_relaxed);
+}
+uint32_t PsSets() { return g_psSets; }
+void SetPsRaw(ID3D11DeviceContext* c, ID3D11PixelShader* ps) {
+    if (o_psSet)
+        o_psSet(c, ps, nullptr, 0);
+    else
+        c->PSSetShader(ps, nullptr, 0);
+}
 ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c) {
     // The hook sees the game's calls only when its device uses the hooked functions (CheckContext). A fault that stops
     // the sun effects (g_dead) does not stop the hook.

@@ -18,6 +18,7 @@
 
 #include "common.h"
 #include "eye_consts.h"
+#include "four_views.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "dxbc.h"
@@ -316,7 +317,7 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
 HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* code, SIZE_T len,
                                                ID3D11ClassLinkage* link, ID3D11VertexShader** out) {
     const uintptr_t caller = (uintptr_t)_ReturnAddress();
-    if (t_inside || !g_on.load(std::memory_order_relaxed)) return o_createVs(dev, code, len, link, out);
+    if (t_inside || fourviews::Making() || !g_on.load(std::memory_order_relaxed)) return o_createVs(dev, code, len, link, out);
     ID3D11VertexShader* vs = nullptr;
     bool slotClash = false;
     t_inside = true;
@@ -335,6 +336,7 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
         g_shaders[*out] = info;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (IsPatchedRt) looks again
         eyeconsts::NoteShader(*out, code, len);
+        if (patched) fourviews::NoteVs(*out, code, len);
     }
     return hr;
 }
@@ -374,9 +376,13 @@ void MakeTwin(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, cons
 HRESULT STDMETHODCALLTYPE D_CreateInputLayout(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n,
                                               const void* code, SIZE_T len, ID3D11InputLayout** out) {
     const HRESULT hr = o_createIl(dev, e, n, code, len, out);
+    if (fourviews::Making()) return hr;
     if (SUCCEEDED(hr) && out && *out && e && n) eyeconsts::NoteLayout(*out, e, n);
     if (SUCCEEDED(hr) && out && *out && e && n && !g_dead.load(std::memory_order_relaxed))
-        Protect("CreateInputLayout", [&] { MakeTwin(dev, e, n, code, len, *out); });
+        Protect("CreateInputLayout", [&] {
+            MakeTwin(dev, e, n, code, len, *out);
+            if (DeviceApi(dev) != Api::None) fourviews::NoteLayout(*out, e, n, code, len);
+        });
     return hr;
 }
 

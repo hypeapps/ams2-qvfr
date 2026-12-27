@@ -69,6 +69,11 @@ uint64_t PsReads();  // CurrentPs calls that read the shader back, so far
 // The context's Draw and DrawIndexed below every detour (the context's own before the hooks are in).
 void DrawRaw(ID3D11DeviceContext* c, UINT count, UINT start);
 void DrawIndexedRaw(ID3D11DeviceContext* c, UINT count, UINT start, INT base);
+// The four views (mvr_pass): PSSetShader below this module's hook, so CurrentPs stays the game's; how often the hook ran
+// (the game's shader is bound again after each); whether CurrentPs comes from the hook on `c`.
+void SetPsRaw(ID3D11DeviceContext* c, ID3D11PixelShader* ps);
+uint32_t PsSets();
+bool TracksPs(ID3D11DeviceContext* c);
 
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line, with the session totals at the end

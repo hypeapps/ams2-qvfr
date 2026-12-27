@@ -17,6 +17,7 @@
 #include "common.h"
 #include "dxbc.h"
 #include "eye_consts.h"
+#include "four_views.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass_composite_ps.h"  // kMvrPassCompositePS (fxc from shaders/mvr_pass.hlsl)
@@ -283,7 +284,7 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
 // In the sun effects module's CreatePixelShader hook.
 HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D11ClassLinkage* link,
                           ID3D11PixelShader** out, sunfx::CreatePsFn create, uintptr_t caller) {
-    if (!g_on.load(std::memory_order_relaxed)) return create(dev, code, len, link, out);
+    if (!g_on.load(std::memory_order_relaxed) || fourviews::Making()) return create(dev, code, len, link, out);
     if (Cfg().mvrPsDump && !g_testing && code && len) Protect("DumpOriginal", [&] { DumpOriginal(code, len); });
     ID3D11PixelShader* ps = nullptr;
     Info made;
@@ -295,6 +296,7 @@ HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D1
         hr = create(dev, code, len, link, out);
     if (SUCCEEDED(hr) && out) eyeconsts::NoteShader(*out, code, len);
     if (SUCCEEDED(hr) && out && *out && made.kind != Kind::Unknown) {
+        fourviews::NotePs(*out, code, len);
         std::unique_lock lock(g_sm);
         g_shaders[*out] = made;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (InfoOfRt) looks again
