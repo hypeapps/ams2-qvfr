@@ -3300,9 +3300,8 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     // conservative copy (g_velOut).
                     // By instancing view 0 is drawn as the game draws it: exact.
                     // O3: slice 0 came in from outer's clone as CPhase3Render's pass left it: back as it is.
-                    const bool exact = p.inst || p.fourMain;
-                    const bool fwd = p.forward, stash = !exact && (!fwd || (!p.fwdT && g_fwdDepth == 2)),
-                               bias = !exact && (stash || (!p.fwdT && g_fwdDepth == 1));
+                    const bool fwd = p.forward, stash = !p.inst && (!fwd || (!p.fwdT && g_fwdDepth == 2)),
+                               bias = !p.inst && (stash || (!p.fwdT && g_fwdDepth == 1));
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
                     if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other && !p.inst) OuterVelocityDepth(c, cp);
@@ -3549,7 +3548,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     if (vs) vs->Release();
     p.vsPatched = patched;
     FillM(c);
-    if (e == 0 && FourStarts(lt)) {
+    if (e == 0 && (lt || !forward) && FourStarts(lt)) {  // not the forward passes: they read the G-buffer
         t_pass = true;
         samplers::BeginFocusPart(!p.fourOuters, c);
         const char* four = FourBegin(c);
