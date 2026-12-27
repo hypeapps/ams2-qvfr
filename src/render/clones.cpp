@@ -4264,14 +4264,18 @@ ID3D11Texture2D* CloneOf(ID3D11Resource* res, Set set) {
     return out;
 }
 
-void WantRight(ID3D11Resource* shared) {
-    if (!shared) return;
+bool WantRight(ID3D11Resource* shared) {
+    bool out = false;
+    if (!shared) return out;
     Protect("WantRight", [&] {
         std::lock_guard lock(g_cm);
-        if (g_failed || g_phase != Ready || g_dirty || g_rights.count(shared)) return;
-        if (!g_byRes.count(shared) && !g_byClone.count(shared)) return;
-        if (std::find(g_rightWant.begin(), g_rightWant.end(), shared) == g_rightWant.end()) g_rightWant.push_back(shared);
+        if (g_failed) return;
+        out = true;
+        if (g_phase != Ready || g_dirty || g_rights.count(shared)) return;
+        out = g_byRes.count(shared) || g_byClone.count(shared);
+        if (out && std::find(g_rightWant.begin(), g_rightWant.end(), shared) == g_rightWant.end()) g_rightWant.push_back(shared);
     });
+    return out;
 }
 ID3D11Texture2D* RightOf(ID3D11Resource* shared, UINT* slice) {
     ID3D11Texture2D* out = nullptr;

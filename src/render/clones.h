@@ -162,7 +162,7 @@ bool IsScratchArray(ID3D11Resource* res);
 // texture goes to the copy (as the bind fix; the engine's fields stay: both outers have one size). Dropped with the clones.
 // Render thread.
 constexpr UINT kRightSlice = 2;
-void WantRight(ID3D11Resource* shared);
+bool WantRight(ID3D11Resource* shared);  // false: a texture that cannot have one
 ID3D11Texture2D* RightOf(ID3D11Resource* shared, UINT* slice = nullptr);  // not referenced; null: none now
 void SetRight(ID3D11DeviceContext* imm, bool on);  // inside an outer group; no-op without copies
 bool RightIn();

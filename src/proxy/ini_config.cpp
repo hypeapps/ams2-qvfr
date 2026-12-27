@@ -364,7 +364,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackSkipKey = IniInt(ini, L"debug", L"mvr_livetrack_skip_key", c.mvrLiveTrackSkipKey);
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
     c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
-    c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", 0), 0, 2);
+    c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", 0), 0, 4);
     c.mvrForwardTransparent = std::clamp(IniInt(ini, L"debug", L"mvr_forward_transparent", 2), 0, 2);
     c.mvrForwardTransparentLate = IniInt(ini, L"debug", L"mvr_forward_transparent_late", 1) != 0;
     c.mvrEmptyQueue = IniInt(ini, L"debug", L"mvr_empty_queue", 0) != 0;

@@ -654,7 +654,8 @@ const ProfTask* ProfFind(uint8_t* task) {
     return &p->entries[p->entry[it - p->tasks.begin()]];
 }
 
-void EarlyFocus(int eye);
+void EarlyFocus(int eye, int group);
+void EarlyRight();
 void EarlyMap(int eye, int group);
 bool TaskClassName(void* task, char* out, size_t n);
 
@@ -958,7 +959,11 @@ void __fastcall RunTask(uint8_t* task) {
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
         mvrpass::KindOf(task) == mvrpass::Kind::Phase3) {
         hookprof::Orig o;  // the moved focus tasks (their D3D11 detours count on their own)
-        EarlyFocus(prof->group - OuterL);
+        EarlyFocus(prof->group - OuterL, prof->group);
+        if (prof->group == OuterL && mvrpass::FourLightsWanted()) {  // outer L's forward pass draws the right eye too
+            EarlyFocus(1, OuterL);
+            EarlyRight();
+        }
     }
     // Focus's live track map right before outer's G-buffer pass (EarlyMap).
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
@@ -2965,9 +2970,10 @@ bool WaitEngineIdle(uint8_t* ctx, const char** why, double* waitedMs) {
 // in as its CBeginEye detour does (without the focus culling: the G-buffer pass it culls is skipped), focus's clones go
 // in, the stash goes into them, then the focus group's CBeginEye, CSSAORender and CPhase2Render run without Finish;
 // afterwards outer's clones state, view and CBeginEye (view number, eye target, global slot 0x13) come back.
-void EarlyFocus(int eye) {
+// `og`: the outer group running now, the eye's own or outer L's (for focus R when outer L's forward pass draws its view).
+void EarlyFocus(int eye, int og) {
     if (!mvrpass::EarlyWanted(eye)) return;
-    const int og = OuterL + eye, fg = FocusL + eye;
+    const int fg = FocusL + eye;
     uint8_t *fBegin = nullptr, *oBegin = nullptr, *ssao = nullptr, *phase2 = nullptr;
     const char* why = nullptr;
     Run run{};
@@ -3044,6 +3050,8 @@ void EarlyFocus(int eye) {
     // Outer's set out (its clones in the corner layout, B20 K3; its scene clones with DLSS SR), focus's in (its clones,
     // its scene clones, or none at the game's size: the engine's textures); BeginGroup(Outer) below puts outer's back.
     clones::EndGroup(imm);
+    const bool other = eye != og - OuterL;
+    if (other) clones::SetFocusEye(eye);
     clones::BeginGroup(imm, clones::Focus);
     samplers::BeginFocusPart(false, imm);
     bool ran = false, ok = true;
@@ -3057,6 +3065,7 @@ void EarlyFocus(int eye) {
     }
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
+    if (other) clones::SetFocusEye(og - OuterL);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early focus (restore)", [&] {
         std::lock_guard lock(g_m);
@@ -3070,6 +3079,52 @@ void EarlyFocus(int eye) {
     if (!ok) {
         mvrpass::SetEarly(0);
         Log("Quad: MVR early SSAO and lights: ENGINE FAULT in an early task (frame %llu); the step is off",
+            (unsigned long long)g_frameNo);
+    }
+}
+
+// Outer R's SSAO and lights in outer L's group, right before its CPhase3Render, whose four views read them (mvr_pass.h). The
+// tasks take the view number, its camera slot and targets from the context when they run (CBeginEye sets the number), so
+// outer R's own CBeginEye before them and outer L's again after them is all the state they need: no view swap, both outers
+// have one size. Outer R's own copies of the shared targets go in at the D3D11 calls (clones::SetRight).
+void EarlyRight() {
+    uint8_t *rBegin = nullptr, *lBegin = nullptr, *ssao = nullptr, *phase2 = nullptr, *ctx = nullptr;
+    const char* why = nullptr;
+    Safe("early lights of outer R", [&] {
+        std::lock_guard lock(g_m);
+        rBegin = (uint8_t*)g_graph.begin[OuterR];
+        lBegin = (uint8_t*)g_graph.begin[OuterL];
+        ssao = g_eyeTasks[OuterR].ssao;
+        phase2 = g_eyeTasks[OuterR].phase2;
+        if (!g_graph.ok || !rBegin || !lBegin) {
+            why = "no eye groups";
+            return;
+        }
+        ctx = *(uint8_t**)(rBegin + g_taskCtx);
+        why = !ssao || !phase2 ? "outer R's group has no single CSSAORender and CPhase2Render"
+              : !(g_began & (1u << OuterL)) || (g_began & (1u << OuterR)) ? "outer L's group not running or outer R's already begun"
+              : g_swap.ctx                                                ? "a view swap is active"
+              : !clones::IsReady(true)                                    ? "the clones are not ready"
+              : !ctx || ctx != *(uint8_t**)(lBegin + g_taskCtx) || *(int*)(rBegin + g_taskView) != kSourceView[FocusR]
+                  ? "outer R's CBeginEye has another context or view"
+                  : nullptr;
+    });
+    if (g_fault.load(std::memory_order_relaxed)) why = "proxy fault";
+    double waited = 0;  // a recording must not see outer R's view number
+    if (!why && !WaitEngineIdle(ctx, &why, &waited) && !why) why = "the engine's workers busy";
+    if (why) return mvrpass::RightLightsRefused(why);
+    LARGE_INTEGER t0{}, t1{};
+    QueryPerformanceCounter(&t0);
+    if (!mvrpass::RightLightsBegin()) return;
+    gpu::SpanBegin(gpu::LitOuterR);
+    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) && ExecuteOnly(phase2, nullptr);
+    gpu::SpanEnd(gpu::LitOuterR);
+    ok &= ExecuteOnly(lBegin, o_beginExec);
+    QueryPerformanceCounter(&t1);
+    mvrpass::RightLightsEnd(g_qpcFreq ? (t1.QuadPart - t0.QuadPart) * 1000.0 / g_qpcFreq : 0, ok);
+    if (!ok) {
+        mvrpass::SetFourViews(mvrpass::GetFourViews() - 2);
+        Log("Quad: MVR four views: ENGINE FAULT in outer R's early SSAO and lights (frame %llu); the forward pass of four views is off",
             (unsigned long long)g_frameNo);
     }
 }
@@ -4377,7 +4432,7 @@ const Switch kSwitches[] = {
          g_mapNext = true;
          Log("Quad: MVR task map with PS resources in the next frame (switch)");
      }},
-    {"mvr_four_views", true, 0, 2, [] { return mvrpass::GetFourViews(); }, [](int v) { mvrpass::SetFourViews(v); }},
+    {"mvr_four_views", true, 0, mvrpass::kFourModes - 1, [] { return mvrpass::GetFourViews(); }, [](int v) { mvrpass::SetFourViews(v); }},
     // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
     {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
      [](int v) { mvrpass::SetOuterRSkip(v != 0); }},

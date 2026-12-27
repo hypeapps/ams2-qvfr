@@ -46,6 +46,7 @@ namespace qvfr::mvrpass {
 
 void LogOddViewport(ID3D11DeviceContext* c, const D3D11_VIEWPORT& v, void* caller);  // below
 bool OuterRSkipOn();  // below
+const char* LiveWanted(int e);  // below
 
 namespace {
 
@@ -58,7 +59,7 @@ using hooks::Id;
 constexpr int kExecuteSlot = 0x48 / 8, kFinishSlot = 0x38 / 8;
 constexpr int kVtSlots = 16;
 constexpr int kOuterL = 0, kOuterR = 1, kFocusL = 2, kFocusR = 3;
-constexpr int kMaxCopies = 32;   // two-slice copies (the G-buffer, the forward and the live track passes), the four views'
+constexpr int kMaxCopies = 48;   // two-slice copies (the G-buffer, the forward and the live track passes), the four views'
 constexpr int kMaxViews = 128;
 constexpr int kMaxTargets = 4;   // outer-size targets of the pass: 3 colors and the depth
 constexpr int kMaxMasks = 2;     // targets of the tail (the sun masks)
@@ -6078,7 +6079,7 @@ struct FourBlock {  // something in outer L's passes the four views cannot take,
     unsigned drawLo = 0, drawHi = 0, stops = 0;
 };
 struct FourLook {  // a watched frame of outer L's two passes
-    bool lt = false, tail = false, late = false, other = false, done = false;  // late: the G-buffer bound after the masks
+    bool lt = false, fwd = false, tail = false, late = false, other = false, done = false;  // late: the G-buffer bound after the masks
     UINT w = 0, h = 0;
     unsigned blocks = 0, pending = 0, draws = 0;
     std::vector<ID3D11Resource*> map, g, mask, bound;  // the targets so far, those bound now; only compared
@@ -6093,28 +6094,51 @@ struct FourStats {
     double passMs = 0, ltMs = 0, giveMs = 0, oldMs = 0;
     uint64_t oldPasses = 0;
     std::vector<Reason> reasons;
+    uint64_t lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those given back to its group
+    double litMs = 0;
 };
-struct FourState {
-    bool on = false;
-    bool observe = false;  // mvr_four_views 2: every frame is watched, none is drawn with four views
+// When outer L's passes may draw every view: the live track and the G-buffer pass (GateG), the forward pass (GateF), which
+// needs the first in the same frame and stops alone.
+enum { GateG, GateF };
+struct FourGate {
     // The passes are watched (drawn the old way) until every shader and target they use is ready.
-    bool ready = false, watch = false, watching = false, watchedLt = false;
+    bool ready = false, watch = false;
     uint64_t watchNext = 0;
     unsigned watchArrays = 0, arrayTries = 0;
     std::string watchBad;
+    uint64_t hold = 0;  // the pause ends at this frame
+    unsigned stops = 0, streak = 0, softRun = 0;
+    uint64_t good = 0;  // frames since the latest stop
+    bool modesOk = false;  // observe: the settings and the frame's data allow it
+    uint64_t okFrame = 0;  // observe: the latest frame without an obstacle
+    std::string why;       // of this frame
+    uint64_t whyFrame = 0;
+};
+// A target both outers draw into, whose copy of outer R's own the forward pass of four views needs (clones::WantRight): as
+// bound by the game, before any mapping (only compared).
+enum { SharedG = 1, SharedLit = 2, SharedFwd = 4, SharedMap = 8 };
+struct FourShared {
+    ID3D11Resource* res = nullptr;
+    unsigned in = 0;  // the tasks that draw into it
+};
+struct FourState {
+    bool on = false;
+    bool observe = false;  // mvr_four_views 2 and 4: every frame is watched, none is drawn with four views
+    bool forward = false;  // mvr_four_views 3 and 4: the forward pass too
+    FourGate g[2];
+    bool watching = false, watchedLt = false;  // a watched task runs now
     uint8_t* watchTask = nullptr;
     uint64_t want = 0, lt = 0, gbuf = 0, ltSkip = 0, buildSkip = 0;  // frames
-    uint64_t hold = 0;             // the pause ends at this frame
-    unsigned stops = 0, streak = 0, softRun = 0, draw = 0;  // draw: of the pass
-    uint64_t good = 0;             // frames since the latest stop
+    // Outer R's SSAO and lights ran in outer L's group, on its own copies; its images went back into the shared targets.
+    uint64_t lit = 0, litGiven = 0;
+    std::vector<FourShared> shared;
+    unsigned note = 0;             // the binds of the task running now are noted for `shared`
+    uint8_t* noteTask = nullptr;
+    unsigned draw = 0;             // of the pass
     bool fault = false;            // an exception: off until the setting goes on again
     std::vector<FourBlock> blocks;
     uint64_t blocksLost = 0;       // past kFourBlocks
     FourLook look;
-    bool modesOk = false;          // observe: the settings and the frame's data allow it
-    uint64_t okFrame = 0;          // observe: the latest frame without an obstacle
-    std::string why;  // of this frame
-    uint64_t whyFrame = 0;
     bool kept = false;
     std::vector<FourTarget> maps, targets, masks;
     std::vector<TailCopy> tail;
@@ -6155,10 +6179,24 @@ void WantFour(ID3D11Resource* r, bool ownClones) {
 }
 UINT FourSlice(unsigned view) { return g_p.fourOuters || g_p.part == PartTail ? view : kFourSlice[view]; }
 
-void FourWhyNot(const std::string& why) {
-    if (g_four.whyFrame == g_frame && !g_four.why.empty()) return;  // the first one counts
-    g_four.why = why;
-    g_four.whyFrame = g_frame;
+void FourWhyNot(int gate, const std::string& why) {
+    FourGate& g = g_four.g[gate];
+    if (g.whyFrame == g_frame && !g.why.empty()) return;  // the first one counts
+    g.why = why;
+    g.whyFrame = g_frame;
+}
+// The gate of the pass running now.
+int PassGate() { return g_p.part != PartNone && g_p.forward && !g_p.lt ? GateF : GateG; }
+
+// The smoke's stand-ins for clones::WantRight, RightOf and SetRight.
+RightFns g_rightFns;
+bool WantRight(ID3D11Resource* r) { return g_rightFns.want ? g_rightFns.want(r) : clones::WantRight(r); }
+ID3D11Texture2D* RightOf(ID3D11Resource* r, UINT* slice = nullptr) { return g_rightFns.of ? g_rightFns.of(r, slice) : clones::RightOf(r, slice); }
+void SetRight(bool on) {
+    if (g_rightFns.set)
+        g_rightFns.set(on);
+    else
+        clones::SetRight(Imm(), on);
 }
 
 // Where the passes are now, for the obstacles: set at each draw and bind.
@@ -6231,37 +6269,39 @@ FourBlock* FourNote(const char* pass, const std::string& why, const FourAt* at, 
     if (log && b->n == 1 && !soft) Log("MVR four views: obstacle in frame %llu: %s", (unsigned long long)g_frame, FourBlockText(*b).c_str());
     return b;
 }
-const char* FourPassName() { return g_p.lt ? "live track" : g_p.part == PartTail ? "G-buffer (masks)" : "G-buffer"; }
+const char* FourPassName() { return PassGate() == GateF ? "forward" : g_p.lt ? "live track" : g_p.part == PartTail ? "G-buffer (masks)" : "G-buffer"; }
 
 // The four views end in this pass: the reason, and for one that does not go away by itself a pause. here: at the draw or the
 // bind of g_fourAt.
 void FourStop(const char* why, bool here) {
     FourState& f = g_four;
+    const int gate = PassGate();
+    FourGate& g = f.g[gate];
     const std::string text = why ? why : "?";
     bool soft = g_fourSoft;
     g_fourSoft = false;
-    f.softRun = soft ? f.softRun + 1 : 0;
-    if (f.softRun >= kFourSoftRun) {
-        f.softRun = 0;
+    g.softRun = soft ? g.softRun + 1 : 0;
+    if (g.softRun >= kFourSoftRun) {
+        g.softRun = 0;
         soft = false;
     }
-    FourWhyNot(text);
+    FourWhyNot(gate, text);
     ++f.st.falls;
     ++f.tot.falls;
-    f.ready = false;
-    f.watchNext = g_frame + 1;
-    if (f.good >= kFourGood) f.streak = 0;
-    f.good = 0;
+    g.ready = false;
+    g.watchNext = g_frame + 1;
+    if (g.good >= kFourGood) g.streak = 0;
+    g.good = 0;
     FourBlock* b = FourNote(FourPassName(), text, here ? &g_fourAt : nullptr, soft, false);
     if (b) ++b->stops;
     if (soft) return;
-    const uint64_t pause = std::min(kFourPause << std::min(f.streak, 10u), kFourPauseMax);
-    ++f.streak;
-    ++f.stops;
-    f.hold = g_frame + pause;
+    const uint64_t pause = std::min(kFourPause << std::min(g.streak, 10u), kFourPauseMax);
+    ++g.streak;
+    ++g.stops;
+    g.hold = g_frame + pause;
     if (b && b->stops <= kFourStopLogs)
-        Log("MVR four views: WARNING: stopped in frame %llu at %s; outer R draws its own G-buffer in this frame and the next %llu",
-            (unsigned long long)g_frame, FourBlockText(*b).c_str(), (unsigned long long)pause);
+        Log("MVR four views: WARNING: stopped in frame %llu at %s; outer R draws its own %s in this frame and the next %llu",
+            (unsigned long long)g_frame, FourBlockText(*b).c_str(), gate == GateF ? "forward pass" : "G-buffer", (unsigned long long)pause);
 }
 
 // Whether this device and context can do it, asked once per device.
@@ -6296,7 +6336,7 @@ const char* FourModesWhy() {
         : g_ltMapFrame                                 ? "task map frame"
         : eyeconsts::Probing()                         ? "the eye constants probe runs"
         : f.fault                                      ? "off after an exception until the setting goes on again"
-        : f.hold > g_frame                             ? "a pause after a stop"
+        : f.g[GateG].hold > g_frame                    ? "a pause after a stop"
         : !l.valid || l.frame != g_frame || !r.valid || r.frame != g_frame ? "no focus window of both eyes"
                                                                            : fourviews::FaultWhy();
     if (!why) why = fourviews::EyesWhy();
@@ -6310,9 +6350,62 @@ const char* FourWhy() {
     FourState& f = g_four;
     if (!f.on) return "";
     const char* why = FourModesWhy();
-    if (!why && !f.ready) why = f.watchBad.empty() ? "the passes are watched first" : f.watchBad.c_str();
+    const FourGate& g = f.g[GateG];
+    if (!why && !g.ready) why = g.watchBad.empty() ? "the passes are watched first" : g.watchBad.c_str();
     return why;
 }
+
+// ---- the forward pass: outer R's own copies, its SSAO and lights in outer L's group
+
+constexpr const char kFourNoOwn[] = "a target both outers draw into cannot have a copy of outer R's own";
+// From the binds and clears of a noted task, with the game's views.
+void FourNoteTarget(ID3D11View* v) {
+    FourState& f = g_four;
+    if (!v) return;
+    ComPtr<ID3D11Resource> r;
+    v->GetResource(&r);
+    if (f.note == SharedG) {  // not the masks, the pass's tail
+        const D3D11_TEXTURE2D_DESC d = SeenDescOf(r.Get());
+        const Sizes cur = Cur();
+        if (d.Width != (OuterCloned() ? cur.ow : g_win[0].w) || d.Height != (OuterCloned() ? cur.oh : g_win[0].h)) return;
+    }
+    for (FourShared& s : f.shared)
+        if (s.res == r.Get()) {
+            s.in |= f.note;
+            return;
+        }
+    if (f.shared.size() < 32) f.shared.push_back({r.Get(), f.note});
+}
+// Null: every target both outers draw into has outer R's own copy (asked for where not).
+const char* FourSharedWhy() {
+    FourState& f = g_four;
+    bool ready = true;
+    unsigned in = 0;
+    for (const FourShared& s : f.shared) {
+        in |= s.in;
+        if (RightOf(s.res)) continue;
+        if (!WantRight(s.res)) return kFourNoOwn;
+        ready = false;
+    }
+    return (in & (SharedG | SharedLit)) != (SharedG | SharedLit) ? "the targets of SSAO and the lights are not known yet"
+           : !ready                                              ? "outer R's own copies are being made"
+                                                                 : nullptr;
+}
+// Why outer L's forward pass of this frame does not draw every view (null: it does; "": the setting is off). Asked right
+// before outer L's CPhase3Render.
+const char* FourFwdWhy() {
+    FourState& f = g_four;
+    const FourGate& g = f.g[GateF];
+    if (!f.on || !f.forward || f.observe) return "";
+    if (f.gbuf != g_frame) return "outer R's G-buffer did not come from outer L";
+    if (g.hold > g_frame) return "a pause after a stop";
+    if (!g_ssaoVt || !g_phase2Vt || !g_phase3Vt || !g_phase3BuildVt) return "a task of the forward pass was not found";
+    if (const char* why = LiveWanted(0)) return *why ? why : "the live forward pass is off (mvr_forward)";
+    if (!TwinsReady()) return "focus R's own clones are not made yet";
+    if (const char* why = FourSharedWhy()) return why;
+    return nullptr;
+}
+
 
 // ---- copies
 
@@ -7036,11 +7129,11 @@ bool FourStarts(bool lt) {
     FourState& f = g_four;
     if (f.want != g_frame) return false;
     if (!lt && f.lt != g_frame) {
-        FourWhyNot("outer L's live track pass did not draw every view's map");
+        FourWhyNot(GateG, "outer L's live track pass did not draw every view's map");
         return false;
     }
     if (!lt && (g_ltEarlyFrame[0] != g_frame || g_ltEarlyFrame[1] != g_frame)) {
-        FourWhyNot("no live track map of focus before outer L's G-buffer pass");
+        FourWhyNot(GateG, "no live track map of focus before outer L's G-buffer pass");
         return false;
     }
     p.family = p.fourTried = true;
@@ -7125,8 +7218,8 @@ void FourFinish(ID3D11DeviceContext* c) {
         st->sr[1] += p.sr;
     }
     f.gbuf = g_frame;
-    f.softRun = 0;
-    ++f.good;
+    f.g[GateG].softRun = 0;
+    ++f.g[GateG].good;
 }
 
 // The live track pass at a draw that reads one of its targets (its last draw, in screen space): the MVR part ends, the
@@ -7286,9 +7379,18 @@ void FourLtEnd(ID3D11DeviceContext* c) {
 
 // Outer R's images into the game's targets (outer's clones in the corner layout). Its depth is made conservative as focus's
 // is: the group's forward pass draws with the engine's own matrices, which round differently.
-bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool lastOnly) {
+// own: into outer R's own copies instead, the depth as drawn (a copy that is the image's slice has it).
+bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool lastOnly, bool own = false) {
     for (const FourTarget& t : list) {
         if (lastOnly && !t.last) continue;
+        ID3D11Resource* into = t.orig;
+        if (own) {
+            UINT slice = 0;
+            into = RightOf(t.orig, &slice);
+            if (!into) return false;
+            if (into == (ID3D11Resource*)t.arr.Get() && slice == t.slice) continue;
+            if (slice) return false;  // a slice of another array than the pass drew into
+        }
         if (t.depth) {
             DXGI_FORMAT dsvF, srvF;
             DepthFormats(t.desc.Format, dsvF, srvF);
@@ -7300,12 +7402,12 @@ bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool 
             dd.Format = dsvF;
             dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
             ComPtr<ID3D11Texture2D> to;
-            if (dsvF == DXGI_FORMAT_UNKNOWN || FAILED(t.orig->QueryInterface(IID_PPV_ARGS(&to)))) return false;
+            if (dsvF == DXGI_FORMAT_UNKNOWN || FAILED(into->QueryInterface(IID_PPV_ARGS(&to)))) return false;
             auto* srv = static_cast<ID3D11ShaderResourceView*>(CloneViewOf(t.arr.Get(), 2, &sd, sizeof(sd)));
             auto* dsv = static_cast<ID3D11DepthStencilView*>(CloneViewOf(to.Get(), 1, &dd, sizeof(dd)));
             if (!srv || !dsv) return false;
             clones::RawScope raw;
-            DepthPass(c, srv, dsv, t.desc.Width, t.desc.Height, DepthBias(), DepthSlope(), DepthDilate(), nullptr, 0);
+            DepthPass(c, srv, dsv, t.desc.Width, t.desc.Height, own ? 0 : DepthBias(), own ? 0 : DepthSlope(), !own && DepthDilate(), nullptr, 0);
             continue;
         }
         Internal in;
@@ -7313,10 +7415,33 @@ bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool 
         const D3D11_TEXTURE2D_DESC a = DescOf(t.arr.Get());
         for (UINT m = 0; m < t.desc.MipLevels; ++m) {
             const D3D11_BOX box{0, 0, 0, std::max(1u, t.desc.Width >> m), std::max(1u, t.desc.Height >> m), 1};
-            c->CopySubresourceRegion(t.orig, m, 0, 0, 0, t.arr.Get(), D3D11CalcSubresource(m, t.slice, a.MipLevels), &box);
+            c->CopySubresourceRegion(into, m, 0, 0, 0, t.arr.Get(), D3D11CalcSubresource(m, t.slice, a.MipLevels), &box);
         }
     }
     return true;
+}
+
+// Outer R's SSAO and lights ran in outer L's group, but its forward pass did not come from there: the images go from its own
+// copies into the shared targets, where the rest of its group reads and draws. The lights are in the G-buffer's color
+// already, so they must not run again. The depth goes back in FourGive.
+void FourGiveLit(ID3D11DeviceContext* c) {
+    FourState& f = g_four;
+    Internal in;
+    clones::RawScope raw;
+    for (const FourShared& s : f.shared) {
+        if (!(s.in & (SharedG | SharedLit))) continue;
+        UINT slice = 0;
+        ID3D11Texture2D* own = RightOf(s.res, &slice);
+        if (!own) continue;
+        const D3D11_TEXTURE2D_DESC d = DescOf(own), to = DescOf(s.res);
+        if (d.BindFlags & D3D11_BIND_DEPTH_STENCIL) continue;
+        for (UINT m = 0; m < d.MipLevels; ++m)
+            c->CopySubresourceRegion(s.res, D3D11CalcSubresource(m, 0, to.MipLevels), 0, 0, 0, own, D3D11CalcSubresource(m, slice, d.MipLevels),
+                                     nullptr);
+    }
+    f.litGiven = g_frame;
+    ++f.st.litGiven;
+    ++f.tot.litGiven;
 }
 
 // Outer R's tasks: true = skip it, outer L's passes drew what it draws.
@@ -7324,10 +7449,11 @@ bool FourSkipsR(uintptr_t vt) {
     FourState& f = g_four;
     if (f.observe) {
         if (vt != g_phase1Vt) return false;
-        const std::string why = f.whyFrame == g_frame && !f.why.empty() ? f.why : "outer L's passes were not watched";
+        const FourGate& g = f.g[GateG];
+        const std::string why = g.whyFrame == g_frame && !g.why.empty() ? g.why : "outer L's passes were not watched";
         for (FourStats* st : {&f.st, &f.tot}) {
             ++st->frames;
-            if (f.okFrame == g_frame)
+            if (g.okFrame == g_frame)
                 ++st->would;
             else
                 AddReason(st->reasons, why);
@@ -7353,10 +7479,12 @@ bool FourSkipsR(uintptr_t vt) {
         f.buildSkip = g_frame;
         return true;
     }
+    if (vt == g_ssaoVt || vt == g_phase2Vt) return f.litGiven == g_frame;
     if (vt != g_phase1Vt) return false;
     for (FourStats* st : {&f.st, &f.tot}) ++st->frames;
     if (f.buildSkip != g_frame) {
-        const std::string why = f.whyFrame == g_frame && !f.why.empty() ? f.why : "outer L's G-buffer pass did not draw outer R";
+        const FourGate& g = f.g[GateG];
+        const std::string why = g.whyFrame == g_frame && !g.why.empty() ? g.why : "outer L's G-buffer pass did not draw outer R";
         AddReason(f.st.reasons, why);
         AddReason(f.tot.reasons, why);
         return false;
@@ -7364,6 +7492,7 @@ bool FourSkipsR(uintptr_t vt) {
     const double t0 = NowMs();
     gpu::SpanBegin(gpu::CopyBackR);
     if (!FourGive(Imm(), f.targets, false) || !FourGive(Imm(), f.masks, false)) FourStop("outer R's depth could not go back");
+    if (f.lit == g_frame) FourGiveLit(Imm());
     gpu::SpanEnd(gpu::CopyBackR);
     const double ms = NowMs() - t0;
     for (FourStats* st : {&f.st, &f.tot}) {
@@ -7385,9 +7514,10 @@ void FourLookNote(const std::string& why) {
     FourState& f = g_four;
     FourLook& l = f.look;
     ++l.blocks;
-    FourNote(l.lt ? "live track" : l.tail ? "G-buffer (masks)" : "G-buffer", why, &g_fourAt, false, true);
-    if (f.watchBad.empty()) f.watchBad = why;
-    if (f.observe) FourWhyNot(why);
+    FourNote(l.fwd ? "forward" : l.lt ? "live track" : l.tail ? "G-buffer (masks)" : "G-buffer", why, &g_fourAt, false, true);
+    FourGate& g = f.g[l.fwd ? GateF : GateG];
+    if (g.watchBad.empty()) g.watchBad = why;
+    if (f.observe) FourWhyNot(l.fwd ? GateF : GateG, why);
 }
 bool Has(const std::vector<ID3D11Resource*>& v, ID3D11Resource* r) { return std::find(v.begin(), v.end(), r) != v.end(); }
 
@@ -7586,34 +7716,35 @@ void FourWatchTargets() {
         if (!cp.used || cp.tw != p.w || cp.th != p.h || cp.desc.MipLevels != 1) continue;
         if (cp.desc.ArraySize == 4 && IsScratch(cp.orig) == !p.lt) continue;
         WantFour(cp.orig, !p.lt);
-        ++g_four.watchArrays;
+        ++g_four.g[GateG].watchArrays;
     }
 }
 void FourWatchEnd() {
     FourState& f = g_four;
+    FourGate& g = f.g[GateG];
     f.watching = false;
-    f.watchNext = g_frame + 1;
+    g.watchNext = g_frame + 1;
     if (!f.look.draws) {
-        f.watchBad = "no draws in outer L's passes";
-    } else if (!f.watchBad.empty()) {
-        f.watchNext = g_frame + kFourWatchAgain;
+        g.watchBad = "no draws in outer L's passes";
+    } else if (!g.watchBad.empty()) {
+        g.watchNext = g_frame + kFourWatchAgain;
     } else if (f.look.pending) {
-        f.watchBad = "the patched shaders are being made";
+        g.watchBad = "the patched shaders are being made";
     } else if (!f.watchedLt) {
-        f.watchBad = "no live track pass of outer L";
-        f.watchNext = g_frame + kFourWatchAgain;
-    } else if (f.watchArrays && ++f.arrayTries < 8) {
-        f.watchBad = "the game's targets become four-slice arrays";
-        f.watchNext = g_frame + 2;
+        g.watchBad = "no live track pass of outer L";
+        g.watchNext = g_frame + kFourWatchAgain;
+    } else if (g.watchArrays && ++g.arrayTries < 8) {
+        g.watchBad = "the game's targets become four-slice arrays";
+        g.watchNext = g_frame + 2;
     } else {
-        f.ready = !f.observe;
-        f.arrayTries = 0;
+        g.ready = !f.observe;
+        g.arrayTries = 0;
     }
     if (!f.observe) return;
-    if (!f.watchBad.empty())
-        FourWhyNot(f.watchBad);
-    else if (f.modesOk)
-        f.okFrame = g_frame;
+    if (!g.watchBad.empty())
+        FourWhyNot(GateG, g.watchBad);
+    else if (g.modesOk)
+        g.okFrame = g_frame;
 }
 void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
@@ -7633,18 +7764,25 @@ void FourFrameStart(bool clonesNew) {
         return;
     }
     if (clonesNew) {
-        f.ready = false;
+        for (FourGate& g : f.g) g.ready = false;
         f.targets.clear();
         f.maps.clear();
         f.masks.clear();
+        f.shared.clear();
     }
     f.watching = false;
-    f.watch = g_enabled && (f.observe || (!f.ready && g_frame >= f.watchNext && !f.fault && f.hold <= g_frame));
-    if (!f.watch) return;
+    f.note = 0;
+    f.noteTask = nullptr;
+    for (FourGate& g : f.g) {
+        if (&g == &f.g[GateF] && !f.forward) break;
+        g.watch = g_enabled && (f.observe || (!g.ready && g_frame >= g.watchNext && !f.fault && g.hold <= g_frame));
+        if (!g.watch) continue;
+        g.modesOk = false;
+        g.watchArrays = 0;
+        g.watchBad.clear();
+    }
+    if (!f.g[GateG].watch) return;
     f.look = FourLook{};
-    f.modesOk = false;
-    f.watchArrays = 0;
-    f.watchBad.clear();
     f.watchedLt = false;
 }
 void FourRelease() {
@@ -7652,6 +7790,7 @@ void FourRelease() {
     g_four = FourState{};
     g_four.on = old.on;
     g_four.observe = old.observe;
+    g_four.forward = old.forward;
     g_four.st = old.st;
     g_four.tot = old.tot;
     g_four.blocks = std::move(old.blocks);
@@ -7707,8 +7846,8 @@ void FourPassMs(double ms, bool four) {
 bool FourDecides() {
     if (g_four.observe) {
         const char* why = FourModesWhy();
-        g_four.modesOk = !why;
-        if (why) FourWhyNot(why);
+        g_four.g[GateG].modesOk = !why;
+        if (why) FourWhyNot(GateG, why);
         return false;
     }
     const char* why = FourWhy();
@@ -7716,7 +7855,7 @@ bool FourDecides() {
         g_four.want = g_frame;
         return true;
     }
-    if (*why) FourWhyNot(why);
+    if (*why) FourWhyNot(GateG, why);
     return false;
 }
 
@@ -8512,6 +8651,7 @@ bool EarlyWanted(int eye) {
     if (!On() || !g_early || !g_enabled || eye < 0 || eye > 1) return false;
     if (eye == 1 && !(g_forwardOn && g_early == 1)) return false;
     if (!g_ssaoVt || !g_phase2Vt || !g_phase3Vt) return false;      // logged at the start
+    if (g_earlyOk[eye] == g_frame) return false;  // focus R's: it ran in outer L's group (the four views)
     const char* why = nullptr;
     if (g_mode != Mode::Skip)
         why = "a diagnosis mode of the G-buffer is on";
@@ -8905,26 +9045,53 @@ bool GetOuterRSkip() { return g_rSkip.on; }
 
 void SetFourViews(int mode) {
     FourState& f = g_four;
-    mode = std::clamp(mode, 0, 2);
+    mode = std::clamp(mode, 0, kFourModes - 1);
     if (mode == GetFourViews()) return;
     const bool on = mode != 0;
+    if (f.forward && !f.observe && mode != 3 && !g_rightFns.want) clones::DropRight();  // outer R's own copies go
     f.on = on;
-    f.observe = mode == 2;
-    f.ready = f.fault = false;
-    f.stops = f.streak = f.softRun = 0;
-    f.good = f.hold = f.watchNext = 0;
-    f.arrayTries = 0;
-    f.watchBad.clear();
-    f.why.clear();
+    f.observe = mode == 2 || mode == 4;
+    f.forward = mode >= 3;
+    f.fault = false;
+    for (FourGate& g : f.g) g = FourGate{};
     f.look = FourLook{};
+    f.shared.clear();
+    f.note = 0;
     if (on) fourviews::ResetFault();
-    Log("MVR four views: %s (frame %llu)",
+    Log("MVR four views: %s%s (frame %llu)",
         f.observe ? "ONLY WATCHED (the frames are drawn as without them, every obstacle is counted)"
         : on      ? "ON"
                   : "OFF (outer R draws its own G-buffer)",
-        (unsigned long long)g_frame);
+        f.forward ? ", the forward pass too" : "", (unsigned long long)g_frame);
 }
-int GetFourViews() { return !g_four.on ? 0 : g_four.observe ? 2 : 1; }
+int GetFourViews() { return !g_four.on ? 0 : (g_four.observe ? 2 : 1) + (g_four.forward ? 2 : 0); }
+bool FourLightsWanted() {
+    const char* why = FourFwdWhy();
+    if (why && *why) FourWhyNot(GateF, why);
+    return !why;
+}
+bool RightLightsBegin() {
+    bool ok = false;
+    FourGuard("outer R's early SSAO and lights", [&] {
+        if (g_earlyOk[1] != g_frame) return FourWhyNot(GateF, "focus R's SSAO and lights did not run early in this frame");
+        if (!FourGive(Imm(), g_four.targets, false, true)) return FourWhyNot(GateF, "outer R's G-buffer could not go into its own copies");
+        SetRight(true);
+        ok = true;
+    });
+    return ok;
+}
+void RightLightsEnd(double ms, bool ok) {
+    FourState& f = g_four;
+    SetRight(false);
+    if (!ok) return FourWhyNot(GateF, "an engine fault in outer R's early SSAO and lights");
+    f.lit = g_frame;
+    for (FourStats* st : {&f.st, &f.tot}) {
+        ++st->lit;
+        st->litMs += ms;
+    }
+}
+void RightLightsRefused(const char* why) { FourWhyNot(GateF, why); }
+void TestRight(const RightFns& fns) { g_rightFns = fns; }
 bool FourViewsWanted() { return g_four.on && On() && g_enabled; }
 bool FourMapOfR() {
     return g_four.want == g_frame && g_four.lt == g_frame && g_ltOuters && g_ltEarlyFrame[0] == g_frame && g_ltEarlyFrame[1] != g_frame;
@@ -8936,8 +9103,11 @@ void TestFour(WantFourFn want, NativeFn scratch) {
 void TestFourFault(int draw) { g_testFourFault = draw; }
 TestFourState TestFourGet() {
     const FourStats& s = g_four.tot;
-    TestFourState t{s.frames, s.ran, s.falls, s.draws, s.ltDraws, s.tailDraws, s.sunDraws, s.would, g_four.ready, g_four.stops,
-                    g_four.whyFrame == g_frame ? g_four.why : g_four.watchBad};
+    const FourGate& g = g_four.g[GateG];
+    TestFourState t{s.frames, s.ran, s.falls, s.draws, s.ltDraws, s.tailDraws, s.sunDraws, s.would, g.ready, g.stops,
+                    g.whyFrame == g_frame ? g.why : g.watchBad};
+    t.lit = s.lit;
+    t.litGiven = s.litGiven;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
     return t;
 }
@@ -9126,7 +9296,14 @@ bool BeforeTask(uint8_t* task, int group) {
         FourGuard("outer R's task", [&] { skipR = FourSkipsR(vt); });
         if (skipR) return true;
     }
-    if (group == kOuterL && g_four.watch && ((g_ltRenderVt && vt == g_ltRenderVt) || vt == g_phase1Vt)) {
+    if (group == kOuterL && g_four.on && g_four.forward) {  // the targets both outers draw into
+        g_four.note = vt == g_phase1Vt                               ? SharedG
+                      : vt == g_ssaoVt || vt == g_phase2Vt           ? SharedLit
+                      : g_phase3Vt && vt == g_phase3Vt               ? SharedFwd
+                                                                     : 0;
+        g_four.noteTask = task;
+    }
+    if (group == kOuterL && g_four.g[GateG].watch && ((g_ltRenderVt && vt == g_ltRenderVt) || vt == g_phase1Vt)) {
         g_four.watching = EnsureGpu(Imm());
         g_four.watchedLt = g_four.watchedLt || vt == g_ltRenderVt;
         g_four.watchTask = task;
@@ -9329,6 +9506,7 @@ void AfterTask(uint8_t* task) {
         return;
     }
     if (g_ff.task && task == g_ff.task) FocusForwardEnd();
+    if (g_four.note && task == g_four.noteTask) g_four.note = 0;
     struct WatchEnd {
         uint8_t* task;
         ~WatchEnd() {
@@ -9539,6 +9717,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
                 ID3D11RenderTargetView** rtvOut, ID3D11DepthStencilView** dsvOut) {
     MapBind(c, n, rtv, dsv);
     if (g_keep.armed && c == Imm()) Protect("MapTargets (O3 keep)", [&] { KeepBind(n, rtv, dsv); });
+    if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted bind", [&] {
+        for (UINT i = 0; i < n && rtv; ++i) FourNoteTarget(rtv[i]);
+        FourNoteTarget(dsv);
+    });
     if (g_track && !t_internal && c == Imm()) {  // B9d: an early run's writes into focus's clones
         for (UINT i = 0; i < n && rtv; ++i) NoteWritten(rtv[i]);
         NoteWritten(dsv);
@@ -9807,6 +9989,7 @@ ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView*
     if (g_keep.armed && v && c == Imm())
         Protect("ClearRenderTargetView (O3 keep)", [&] { KeepLose(KeepViewBits(v, false), KeepLostClear); });
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
+    if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted clear", [&] { FourNoteTarget(v); });
     StartAtClear(c, v);
     if (!InPass(c) || !v) return v;
     if (g_p.forward && !OuterSize(v) && !OtherCopyView(v)) {
@@ -9842,6 +10025,7 @@ ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView*
         if (r.Get() == g_fwdPair[g_p.eye & 1][1]) g_p.depthWritten = true;
     }
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
+    if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted clear", [&] { FourNoteTarget(v); });
     StartAtClear(c, v);
     if (!InPass(c) || !v) return v;
     if (g_p.forward && !OuterSize(v) && !OtherCopyView(v)) {

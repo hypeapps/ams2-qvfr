@@ -315,8 +315,21 @@ bool GetOuterRSkip();
 //   after a pause that grows from stop to stop; only an exception keeps them off until the setting goes on again.
 // - Mode 2 draws every frame the old way, watches both passes with the same conditions and counts all obstacles and the frames
 //   without any. Its checks cost CPU time.
-void SetFourViews(int mode);  // 0 off, 1 on, 2 only watched
+// - Mode 3: outer L's CPhase3Render draws every view too, and outer R's group skips CSSAORender, CPhase2Render,
+//   CPhase3BuildCommandThread and CPhase3Render. The forward pass reads SSAO and the lights, so focus R's and outer R's run
+//   in outer L's group before it, outer R's on its own copies of the targets both outers share (clones::WantRight). Its
+//   group then runs on these copies (SetRight), so its G-buffer and depth need no copy. A stop in the forward pass costs
+//   only that pass: outer R's images go into the shared targets and its group draws its own forward pass, as in mode 1.
+// - Mode 4 watches all three passes, as mode 2.
+constexpr int kFourModes = 5;
+void SetFourViews(int mode);  // 0 off, 1 the G-buffer, 2 it only watched, 3 the forward pass too, 4 both only watched
 int GetFourViews();
+// Quad, before outer L's CPhase3Render, after focus L's early SSAO and lights: focus R's and outer R's run there now.
+bool FourLightsWanted();
+// Quad, around the engine's CBeginEye, CSSAORender and CPhase2Render of outer R in outer L's group. False: not now.
+bool RightLightsBegin();
+void RightLightsEnd(double ms, bool ok);  // ok = false: an engine fault
+void RightLightsRefused(const char* why);  // quad could not run them (static text)
 bool FourViewsWanted();  // quad, at outer L's CBeginEye: this frame's eyes are asked for (fourviews::SetEyes)
 bool FourMapOfR();       // quad, before outer L's CPhase1Render: focus R's early live track map runs there too
 void SetLiveTrackEarly(bool on);
@@ -535,6 +548,12 @@ void TestSetGbufferWithForward(bool on);
 // The four views in the smoke: stand-ins for clones::WantFourSlices and clones::IsScratchArray, an exception at the n-th
 // draw with several views, the session's counters.
 using WantFourFn = void (*)(ID3D11Resource* res, bool ownClones);
+struct RightFns {  // stand-ins for clones::WantRight, RightOf and SetRight
+    bool (*want)(ID3D11Resource* shared) = nullptr;
+    ID3D11Texture2D* (*of)(ID3D11Resource* shared, UINT* slice) = nullptr;
+    void (*set)(bool on) = nullptr;
+};
+void TestRight(const RightFns& fns);
 void TestFour(WantFourFn want, NativeFn scratch);
 void TestFourFault(int draw);
 struct TestFourState {
@@ -549,6 +568,7 @@ struct TestFourState {
         bool soft;
     };
     std::vector<Block> blocks;
+    unsigned long long lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those its group got back
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.

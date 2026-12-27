@@ -5,7 +5,8 @@
 // constants lie in one large buffer whose windows the draws bind to slots 0, 12 and 13, slot 12 only for the stage that reads
 // it (another camera's window is left there), and the shaders have the game's constant buffers by name. The G-buffer has three
 // targets and a depth; its tail draws the sun's mask, objects into the mask with a second camera (another size, so another
-// jitter) and the rays. The eye's CPhase3Render then binds its color with the G-buffer's depth, draws the clouds into a
+// jitter) and the rays. CSSAORender and CPhase2Render draw the ambient occlusion, lay it over the G-buffer's color and draw the
+// lights, for focus early in outer's group as quad runs them. The eye's CPhase3Render then binds its color with the G-buffer's depth, draws the clouds into a
 // target of half the size and objects whose pixel shader reads the G-buffer and the live track map by screen position.
 // Every frame is drawn the old way (each eye's own passes with focus) and with the four views, and all four views are
 // compared: outer L bit for bit, the others but for the rounding of the right eye's matrices at edges.
@@ -59,6 +60,9 @@ cbuffer _GLOBAL_ : register(b0) { float3 sunScreenPos; float exposure; float4 ti
 Texture2D GLOBAL_liveTrackTextureMap_tex : register(t3);
 Texture2D<float> globalTexture2 : register(t0);
 Texture2D globalTexture0 : register(t6);
+Texture2D<float> globalTexture3 : register(t7);
+Texture2D globalTexture1 : register(t8);
+Texture2D globalTexture4 : register(t9);
 Texture2D<float> sunlightMaskMap_tex : register(t1);
 Texture2D inputTextureMap_tex : register(t4);
 Texture2D maskTextureMap_tex : register(t5);
@@ -143,7 +147,13 @@ float4 PSLtLast(V i) : SV_Target {
 }
 float4 PSFwd(V i) : SV_Target {
   float4 g = globalTexture0.Load(int3(i.pos.xy, 0)), m = GLOBAL_liveTrackTextureMap_tex.Sample(smp, i.pos.xy * screenSpaceDimensions.zw);
-  return float4(g.xyz * 0.6 + m.xyz * 0.3, 1);
+  float ao = globalTexture3.Sample(smp, i.pos.xy * screenSpaceDimensions.zw);
+  return float4((g.xyz * 0.5 + m.xyz * 0.2 + globalTexture4.Load(int3(i.pos.xy, 0)).xyz * 0.3) * (0.5 + 0.5 * ao), 1);
+}
+float PSAo(V i) : SV_Target { return 0.3 + 0.7 * saturate(globalTexture2.Load(int3(i.pos.xy * 2, 0)) * 12); }
+float4 PSOver(V i) : SV_Target { return globalTexture3.Load(int3(i.pos.xy / 2, 0)); }
+float4 PSLights(V i) : SV_Target {
+  int3 p = int3(i.pos.xy, 0); return float4(globalTexture1.Load(p).xyz * saturate(1 - globalTexture2.Load(p) * 4), 1);
 }
 float4 PSGself(V i) : SV_Target { return globalTexture0.Load(int3(i.pos.xy, 0)); }
 float PSSun(V i) : SV_Target {
@@ -229,12 +239,13 @@ bool Make(Tex& x, UINT w, UINT h, DXGI_FORMAT f, UINT slices = 1) {
            SUCCEEDED(g_dev->CreateShaderResourceView(x.t.Get(), &s, &x.srv));
 }
 
-enum { Color, Normal, Lin, Depth, LtA, LtB, LtMap, LtDepth, Mask, Rays, Fwd, Half, kTex };
+enum { Color, Normal, Lin, Depth, LtA, LtB, LtMap, LtDepth, Mask, Rays, Fwd, Half, Ao, Lit, kTex };
 constexpr DXGI_FORMAT kFormat[kTex] = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_UNORM, DXGI_FORMAT_R32_FLOAT,
                                        DXGI_FORMAT_R32_TYPELESS,   DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM,
                                        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_TYPELESS,       DXGI_FORMAT_R16_FLOAT,
-                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM};
-const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", "", "", "live track map", "", "mask", "rays", "forward", "clouds"};
+                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM,     DXGI_FORMAT_R8G8B8A8_UNORM,
+                                       DXGI_FORMAT_R16_FLOAT,      DXGI_FORMAT_R8G8B8A8_UNORM};
+const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", "", "", "live track map", "", "mask", "rays", "forward", "clouds", "occlusion", "lights"};
 struct Set {
     Tex x[kTex];
     UINT w = 0, h = 0, lw = 0, lh = 0;
@@ -243,7 +254,7 @@ struct Set {
         bool ok = true;
         for (int k = 0; k < kTex; ++k) {
             const bool lt = k >= LtA && k <= LtDepth;
-            const UINT part = k == Mask || k == Rays ? 4 : k == Half ? 2 : 1;
+            const UINT part = k == Mask || k == Rays ? 4 : k == Half || k == Ao ? 2 : 1;
             ok = ok && ::Make(x[k], (lt ? lw : w) / part, (lt ? lh : h) / part, kFormat[k], k >= Mask ? 1 : slices);
         }
         return ok;
@@ -262,16 +273,50 @@ struct World {
     Kind kind = Kind::Plain;
     Set game, focus[2];  // the engine's targets, each focus eye's clones
     Set outer;           // Sr: outer's clones
+    Set right;           // outer R's own copies: slice 2 of the arrays, else textures of their own
+    bool want[kTex] = {}, have[kTex] = {};  // asked for, made at the next frame start
     UINT ow = 0, oh = 0, fw = 0, fh = 0;
-    const Set& Out() const { return kind == Kind::Sr ? outer : game; }
+    const Set& Shared() const { return kind == Kind::Sr ? outer : game; }
+    const Set& Out() const;
 };
 World* g_w = nullptr;
+bool g_rightIn = false;  // clones::SetRight
+Set g_mixed;             // what the engine's views reach then
+const Set& World::Out() const { return g_rightIn ? g_mixed : Shared(); }
 std::vector<ID3D11Resource*> g_wanted;
 
 ID3D11Resource* Original(ID3D11Resource* r) {
+    for (int k = 0; k < kTex; ++k)
+        if (g_w->right.x[k].t.Get() == r) r = g_w->Shared().x[k].t.Get();
     if (g_w->kind == Kind::Sr)
         if (ID3D11Texture2D* t = g_w->game.Of(g_w->outer, r)) return t;
     return r;
+}
+bool IsArray(ID3D11Resource* r);
+int SharedIndex(ID3D11Resource* r) {
+    for (int k = 0; k < kTex; ++k)
+        if (g_w->Shared().x[k].t.Get() == r) return k;
+    return -1;
+}
+bool WantRight(ID3D11Resource* r) {
+    const int k = SharedIndex(r);
+    if (k >= 0) g_w->want[k] = true;
+    return k >= 0;
+}
+ID3D11Texture2D* RightOf(ID3D11Resource* r, UINT* slice) {
+    const int k = SharedIndex(r);
+    if (slice) *slice = 0;
+    if (k < 0 || !g_w->have[k]) return nullptr;
+    if (slice) *slice = IsArray(r) ? 2 : 0;
+    return g_w->right.x[k].t.Get();
+}
+void SetRight(bool on) {
+    g_rightIn = false;
+    if (!on) return;
+    g_mixed = g_w->Shared();
+    for (int k = 0; k < kTex; ++k)
+        if (g_w->have[k]) g_mixed.x[k] = g_w->right.x[k];
+    g_rightIn = true;
 }
 bool IsArray(ID3D11Resource* r) {
     if (g_w->kind != Kind::Arrays) return false;
@@ -447,13 +492,13 @@ void MakeFrame(const World& w, double cant) {
 
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
     ComPtr<ID3D11SamplerState> smp;
     ComPtr<ID3D11DepthStencilState> less, off;
     ComPtr<ID3D11RasterizerState> rs;
-    ComPtr<ID3D11BlendState> add;
+    ComPtr<ID3D11BlendState> add, mul;
 };
 Shaders g_s;
 
@@ -635,6 +680,47 @@ void DrawLt(int e, const Set& s, UINT cam, int o) {
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
+// CSSAORender and CPhase2Render on set `s`: the occlusion, over the G-buffer's color, the lights.
+void DrawAo(const Set& s) {
+    Shaders& k = g_s;
+    ID3D11DeviceContext* c = g_ctx.Get();
+    ID3D11ShaderResourceView* none = nullptr;
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->IASetInputLayout(nullptr);
+    c->RSSetState(k.rs.Get());
+    c->OMSetBlendState(nullptr, nullptr, ~0u);
+    c->OMSetDepthStencilState(k.off.Get(), 0);
+    Window(false, 0, g_f.global[0][kObjects], 256);
+    c->OMSetRenderTargets(1, s.x[Ao].rtv.GetAddressOf(), nullptr);
+    Viewport(s.w / 2, s.h / 2);
+    c->PSSetShaderResources(0, 1, s.x[Lin].srv.GetAddressOf());
+    Shade(k.plain.Get(), k.ao.Get());
+    c->Draw(3, 0);
+    c->PSSetShaderResources(0, 1, &none);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+}
+void DrawLights(const Set& s) {
+    Shaders& k = g_s;
+    ID3D11DeviceContext* c = g_ctx.Get();
+    ID3D11ShaderResourceView* none[2] = {};
+    c->OMSetRenderTargets(1, s.x[Color].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    Viewport(s.w, s.h);
+    c->OMSetBlendState(k.mul.Get(), nullptr, ~0u);
+    c->PSSetShaderResources(7, 1, s.x[Ao].srv.GetAddressOf());
+    Shade(k.plain.Get(), k.over.Get());
+    c->Draw(3, 0);
+    c->PSSetShaderResources(7, 1, none);
+    c->OMSetBlendState(nullptr, nullptr, ~0u);
+    c->OMSetRenderTargets(1, s.x[Lit].rtv.GetAddressOf(), nullptr);
+    c->PSSetShaderResources(0, 1, s.x[Lin].srv.GetAddressOf());
+    c->PSSetShaderResources(8, 1, s.x[Normal].srv.GetAddressOf());
+    Shade(k.plain.Get(), k.lights.Get());
+    c->Draw(3, 0);
+    c->PSSetShaderResources(0, 1, none);
+    c->PSSetShaderResources(8, 1, none);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
 void DrawForward(int e, const Set& s) {
     Frame& f = g_f;
     Shaders& k = g_s;
@@ -666,26 +752,28 @@ void DrawForward(int e, const Set& s) {
     Viewport(s.w, s.h);
     c->PSSetShaderResources(6, 1, s.x[Color].srv.GetAddressOf());
     c->PSSetShaderResources(3, 1, s.x[LtMap].srv.GetAddressOf());
+    c->PSSetShaderResources(7, 1, s.x[Ao].srv.GetAddressOf());
+    c->PSSetShaderResources(9, 1, s.x[Lit].srv.GetAddressOf());
     for (const int o : {0, 1, 4}) {
         Window(false, 13, f.object[e][o][0], 464);
         Shade(o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
     }
     ID3D11ShaderResourceView* none = nullptr;
-    c->PSSetShaderResources(6, 1, &none);
-    c->PSSetShaderResources(3, 1, &none);
+    for (const UINT slot : {3u, 6u, 7u, 9u}) c->PSSetShaderResources(slot, 1, &none);
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
 // ---------------------------------------------------------------- tasks
 
 using TaskFn = void(__fastcall*)(void*);
-void *g_vtLtBuild[32], *g_vtLt[32], *g_vtBuild[32], *g_vtP1[32], *g_vtP3[32], *g_vtNone[32];
+void *g_vtLtBuild[32], *g_vtLt[32], *g_vtBuild[32], *g_vtP1[32], *g_vtP3[32], *g_vtSsao[32], *g_vtP2[32], *g_vtP3Build[32];
 struct Task {
     void** vt;
     int eye;  // -1: a focus group's (must not run)
 };
-int g_ran[2][4] = {}, g_focusRan = 0, g_forwardRan[2] = {}, g_focusForward = 0;
+enum { RanLtBuild, RanLt, RanBuild, RanP1, RanSsao, RanP2, RanP3Build, kRan };
+int g_ran[2][kRan] = {}, g_focusRan = 0, g_forwardRan[2] = {}, g_focusForward = 0;
 void __fastcall Finish(void*) {}
 void __fastcall LtBuildExecute(void* t) { ++g_ran[static_cast<Task*>(t)->eye][0]; }
 void __fastcall LtExecute(void* t) {
@@ -730,6 +818,23 @@ void __fastcall P3Execute(void* t) {
     ++g_forwardRan[e];
     DrawForward(e, g_w->Out());
 }
+void __fastcall SsaoExecute(void* t) {
+    const int e = static_cast<Task*>(t)->eye;
+    if (e < 0) return void(++g_focusRan);
+    ++g_ran[e][RanSsao];
+    DrawAo(g_w->Out());
+}
+void __fastcall P2Execute(void* t) {
+    const int e = static_cast<Task*>(t)->eye;
+    if (e < 0) return void(++g_focusRan);
+    ++g_ran[e][RanP2];
+    DrawLights(g_w->Out());
+}
+void __fastcall P3BuildExecute(void* t) {
+    const int e = static_cast<Task*>(t)->eye;
+    if (e < 0) return void(++g_focusForward);
+    ++g_ran[e][RanP3Build];
+}
 void Run(void** vt, int group, int eye) {
     Task t{vt, eye};
     if (!mp::BeforeTask(reinterpret_cast<uint8_t*>(&t), group)) (*(TaskFn**)&t)[0x48 / 8](&t);
@@ -763,19 +868,20 @@ Image Read(ID3D11Texture2D* t, UINT slice = 0) {
 
 struct Shot {
     Image view[4][kTex];  // outer L, outer R, focus L, focus R
-    int ran[2][4] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
+    int ran[2][kRan] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
     bool outerSkippedAll = false;
 };
 bool g_noImages = false;  // only what ran; the frame still waits for the GPU, as the game's do
 
 Shot RunFrame() {
     Shot s;
-    const World& w = *g_w;
+    World& w = *g_w;
+    memcpy(w.have, w.want, sizeof(w.have));
     memset(g_ran, 0, sizeof(g_ran));
     g_focusRan = g_focusForward = g_forwardRan[0] = g_forwardRan[1] = 0;
     for (int k = 0; k < kTex; ++k) {  // what an earlier frame left must not show
         const float junk[4] = {1, 0, 1, 1};
-        for (const Set* t : {&w.game, &w.outer, &w.focus[0], &w.focus[1]}) {
+        for (const Set* t : {&w.game, &w.outer, &w.focus[0], &w.focus[1], &w.right}) {
             if (t->x[k].rtv) g_ctx->ClearRenderTargetView(t->x[k].rtv.Get(), junk);
             if (t->x[k].dsv) g_ctx->ClearDepthStencilView(t->x[k].dsv.Get(), D3D11_CLEAR_DEPTH, 0.3f, 0);
         }
@@ -801,6 +907,7 @@ Shot RunFrame() {
         Run(g_vtLtBuild, e, e);
         Run(g_vtLt, e, e);
         Run(g_vtBuild, e, e);
+        Run(g_vtP3Build, e, e);
         const auto early = [&](int i) {  // quad's EarlyMap
             if (!mp::EarlyMapWanted(i)) return;
             qvfr::clones::SetFocusEye(i);
@@ -811,7 +918,27 @@ Shot RunFrame() {
         early(e);
         if (!e && mp::FourMapOfR()) early(1);
         Run(g_vtP1, e, e);
-        mp::TestEarlyMark(e);  // focus's SSAO and lights
+        Run(g_vtSsao, e, e);
+        Run(g_vtP2, e, e);
+        const auto lights = [&](int i) {  // quad's EarlyFocus
+            if (!mp::EarlyWanted(i)) return;
+            qvfr::clones::SetFocusEye(i);
+            if (mp::EarlyBegin(i, true)) {
+                DrawAo(w.focus[i]);
+                DrawLights(w.focus[i]);
+                mp::EarlyEnd(i, 0, true);
+            }
+            qvfr::clones::SetFocusEye(e);
+        };
+        lights(e);
+        if (!e && mp::FourLightsWanted()) {
+            lights(1);
+            if (mp::RightLightsBegin()) {  // quad's EarlyRight
+                DrawAo(w.Out());
+                DrawLights(w.Out());
+                mp::RightLightsEnd(0, true);
+            }
+        }
         Run(g_vtP3, e, e);
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && !g_noImages) s.view[e][k] = Read(w.Out().x[k].t.Get());
@@ -820,7 +947,10 @@ Shot RunFrame() {
         qvfr::clones::SetFocusEye(e);
         mp::FocusGroup(e, true);
         Run(g_vtBuild, 2 + e, -1);
+        Run(g_vtP3Build, 2 + e, -1);
         Run(g_vtP1, 2 + e, -1);
+        Run(g_vtSsao, 2 + e, -1);
+        Run(g_vtP2, 2 + e, -1);
         Run(g_vtP3, 2 + e, -1);
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
@@ -854,7 +984,7 @@ double Differ(const Image& a, const Image& b, int tex) {
             float x, y;
             memcpy(&x, p, 4), memcpy(&y, q, 4);
             d = std::fabs(x - y) > (tex == Depth ? 2e-4f : 5e-4f);
-        } else if (tex == Mask || tex == Rays) {
+        } else if (tex == Mask || tex == Rays || tex == Ao) {
             uint16_t x, y;
             memcpy(&x, p, 2), memcpy(&y, q, 2);
             d = std::fabs(HalfToFloat(x) - HalfToFloat(y)) > 0.01f;
@@ -880,15 +1010,16 @@ bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all 
         for (int k = 0; k < kTex; ++k) {
             const Image &a = want.view[v][k], &b = got.view[v][k];
             if (a.px.empty() && b.px.empty()) continue;
-            // Outer R's forward pass draws with the engine's matrices over the depth of the derived ones: it needs the depth
-            // the game gets, a little behind (g_gameDepth), and only without that the depth itself can be compared.
-            if (!all && v == 1 && k == (g_gameDepth ? Depth : Fwd)) continue;
+            // The forward pass of the right eye draws with the engine's matrices over the depth of the derived ones: it needs
+            // the depth the game gets, a little behind (g_gameDepth), and only without that outer R's depth can be compared.
+            if (!all && g_gameDepth && v == 1 && k == Depth) continue;
+            if (!all && !g_gameDepth && (v == 1 || v == 3) && k == Fwd) continue;
             const bool bits = a.px == b.px;
             const double d = Differ(a, b, k);
             // With NVIDIA's Multi-View Rendering the old way moves outer into the corner by a matrix, which rounds.
             const bool exact = all || (v == 0 && (g_smokeInstancing || g_w->kind != Kind::Sr));
             // Another shader compiler than NVIDIA's rounds the interpolated value of its own patched shader.
-            const bool rounds = AmdCard() && !all && k == Lin && d < 1e-4;
+            const bool rounds = AmdCard() && !all && (k == Lin || k == Ao) && d < 1e-4;
             const bool good = exact ? bits || rounds : d <= limit;
             if (!good || print)
                 printf("    %-8s %-14s %s%.3f%% of the pixels%s\n", kView[v], kTexName[k], bits ? "the same bits, " : "", 100 * d, good ? "" : "  <-- FAIL");
@@ -896,10 +1027,11 @@ bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all 
         }
     return ok;
 }
-bool Drawn(const Shot& s, int k) {  // which of outer R's tasks ran: 0 none, 1 all
-    for (int i = 0; i < 4; ++i)
+// Which of outer R's tasks up to the G-buffer ran: 0 none, 1 all; lit: its SSAO and lights ran in its own group.
+bool Drawn(const Shot& s, int k, int lit = 1) {
+    for (int i = 0; i <= RanP1; ++i)
         if (s.ran[1][i] != k || s.ran[0][i] != 1) return false;
-    return s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 1 && s.focusForward == 0;
+    return s.ran[0][RanSsao] == 1 && s.ran[0][RanP2] == 1 && s.ran[1][RanSsao] == lit && s.ran[1][RanP2] == lit && s.ran[1][RanP3Build] == 1 && s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 1 && s.focusForward == 0;
 }
 
 bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow, UINT oh) {
@@ -909,6 +1041,21 @@ bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow,
     bool ok = w.game.Make(gw, gh, gw, gh, kind == Kind::Arrays ? 4 : 1);
     for (Set& f : w.focus) ok = ok && f.Make(fw, fh, gw, gh);
     if (kind == Kind::Sr) ok = ok && w.outer.Make(ow, oh, ow, oh);
+    const Set& s = w.Shared();
+    ok = ok && w.right.Make(s.w, s.h, s.lw, s.lh);
+    for (int k = 0; k <= LtDepth && kind == Kind::Arrays && ok; ++k) {
+        Tex& x = w.right.x[k];
+        x.t = s.x[k].t;
+        if (x.dsv) {
+            const CD3D11_DEPTH_STENCIL_VIEW_DESC v(D3D11_DSV_DIMENSION_TEXTURE2DARRAY, k == LtDepth ? DXGI_FORMAT_D16_UNORM : DXGI_FORMAT_D32_FLOAT, 0, 2, 1);
+            ok = SUCCEEDED(g_dev->CreateDepthStencilView(x.t.Get(), &v, x.dsv.ReleaseAndGetAddressOf()));
+        } else {
+            const CD3D11_RENDER_TARGET_VIEW_DESC r(D3D11_RTV_DIMENSION_TEXTURE2DARRAY, kFormat[k], 0, 2, 1);
+            const CD3D11_SHADER_RESOURCE_VIEW_DESC v(D3D11_SRV_DIMENSION_TEXTURE2DARRAY, kFormat[k], 0, 1, 2, 1);
+            ok = SUCCEEDED(g_dev->CreateRenderTargetView(x.t.Get(), &r, x.rtv.ReleaseAndGetAddressOf())) &&
+                 SUCCEEDED(g_dev->CreateShaderResourceView(x.t.Get(), &v, x.srv.ReleaseAndGetAddressOf()));
+        }
+    }
     return ok;
 }
 void Use(World& w) {
@@ -917,14 +1064,14 @@ void Use(World& w) {
     mp::SetSizes(w.game.w, w.game.h, w.game.w, w.game.h, w.fw, w.fh);
     mp::SetSceneSizes(sr ? w.ow : 0, sr ? w.oh : 0, sr ? w.fw : 0, sr ? w.fh : 0);
     mp::SetSrActive(sr);
-    mp::TestOriginal(sr ? &Original : nullptr);
+    mp::TestOriginal(&Original);
     mp::TestNative(&IsArray, &WantArray, &Slice);
 }
 
 // Frames until outer R's passes come from outer L's (at most `max`); 0: they never did.
-int WarmUp(int max = 40) {
+int WarmUp(int max = 40, int lit = 1) {
     for (int i = 1; i <= max; ++i)
-        if (Drawn(RunFrame(), 0)) return i;
+        if (Drawn(RunFrame(), 0, lit)) return i;
     return 0;
 }
 
@@ -951,6 +1098,7 @@ bool MakeShaders() {
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
     ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSGself", s.gSelf);
+    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights);
     if (!ok) return false;
     const D3D11_INPUT_ELEMENT_DESC el{"PLACE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1};
     const float places[3][4] = {{-0.6f, 0.4f, 0, 0.2f}, {0.5f, 0.5f, 0.1f, 0.6f}, {0.2f, -0.6f, 0, 0.9f}};
@@ -968,6 +1116,9 @@ bool MakeShaders() {
     rd.CullMode = D3D11_CULL_NONE;
     CD3D11_BLEND_DESC bd{CD3D11_DEFAULT()};
     bd.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
+    CD3D11_BLEND_DESC md{CD3D11_DEFAULT()};
+    md.RenderTarget[0] = {TRUE, D3D11_BLEND_ZERO, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
+    ok = ok && SUCCEEDED(g_dev->CreateBlendState(&md, &s.mul));
     CD3D11_SAMPLER_DESC sd{CD3D11_DEFAULT()};
     ok = ok && SUCCEEDED(g_dev->CreateDepthStencilState(&dd, &s.off)) && SUCCEEDED(g_dev->CreateRasterizerState(&rd, &s.rs)) &&
          SUCCEEDED(g_dev->CreateBlendState(&bd, &s.add)) && SUCCEEDED(g_dev->CreateSamplerState(&sd, &s.smp));
@@ -1030,20 +1181,25 @@ int RunFourViewsSmoke() {
         !qvfr::ctxhooks::Create(g_ctx.Get(), 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") ||
         !qvfr::ctxhooks::Create(g_ctx.Get(), 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports"))
         return printf("Four views: FAIL (context hooks)\n"), 1;
-    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtNone})
+    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtSsao, g_vtP2, g_vtP3Build})
         for (int i = 0; i < 32; ++i) vt[i] = (void*)&Finish;
     g_vtLtBuild[0x48 / 8] = (void*)&LtBuildExecute;
     g_vtLt[0x48 / 8] = (void*)&LtExecute;
     g_vtBuild[0x48 / 8] = (void*)&BuildExecute;
     g_vtP1[0x48 / 8] = (void*)&P1Execute;
     g_vtP3[0x48 / 8] = (void*)&P3Execute;
+    g_vtSsao[0x48 / 8] = (void*)&SsaoExecute;
+    g_vtP2[0x48 / 8] = (void*)&P2Execute;
+    g_vtP3Build[0x48 / 8] = (void*)&P3BuildExecute;
     mp::TestSetup(g_ctx.Get(), g_vtP1, g_vtBuild, &CloneOf, &JitterOf);
     mp::SetLiveTrackVtables((uintptr_t)g_vtLt, (uintptr_t)g_vtLtBuild);
     mp::SetLiveTrackMvr(1);
     mp::SetLiveTrackEarly(true);
     mp::SetForward(true);
-    mp::TestEarly(g_vtNone, g_vtNone, g_vtP3);
+    mp::TestEarly(g_vtSsao, g_vtP2, g_vtP3);
+    mp::SetPhase3BuildVtable((uintptr_t)g_vtP3Build);
     mp::TestFour(&Want, &IsScratch);
+    mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
     fv::TestSync(true);
 
@@ -1119,6 +1275,14 @@ int RunFourViewsSmoke() {
             const Shot fourDepth = RunFrame();
             printf("    outer R  forward        %.3f%% of the pixels\n", 100 * Differ(oldDepth.view[1][Fwd], fourDepth.view[1][Fwd], Fwd));
             check(Drawn(fourDepth, 0) && Same(oldDepth, fourDepth, kLimit, false), "all four views, the forward pass of outer R too");
+        }
+        // The forward pass too: outer R's SSAO and lights run in outer L's group.
+        mp::SetFourViews(3);
+        const mp::TestFourState st0 = mp::TestFourGet();
+        if (check(WarmUp(60, 0) > 0, "the forward pass too: outer R's SSAO and lights in outer L's group")) {
+            const Shot lit = RunFrame();
+            const mp::TestFourState st1 = mp::TestFourGet();
+            check(Drawn(lit, 0, 0) && Same(oldDepth, lit, kLimit, true) && st1.litGiven > st0.litGiven, "its group gets the images back, all four views");
         }
         mp::SetFourViews(false);
         mp::TestDepthBias(0, 0, false);
