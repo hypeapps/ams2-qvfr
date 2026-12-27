@@ -2245,6 +2245,47 @@ int RunClones() {
             }
             ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), red);  // what slice 0 has to keep
             ID3D11Texture2D* const small4 = V.at<ID3D11Texture2D*>(0x58);
+            // Outer R's own copy: a texture of its own, or slice 2 of the array of four slices.
+            ID3D11Texture2D* taken = tex(64, 48);
+            const auto right = [&](ID3D11Texture2D* shared, bool sliced) {
+                cl::WantRight(shared);
+                expect(!cl::RightOf(shared), "outer R's copy: made at the frame start");
+                cl::OnFrameStart(ctx, true);
+                UINT slice = 9;
+                ID3D11Texture2D* const own2 = cl::RightOf(shared, &slice);
+                expect(own2 && (sliced ? own2 == shared && slice == cl::kRightSlice : own2 != shared && slice == 0), "outer R's copy: there");
+                if (!own2) return;
+                ID3D11ShaderResourceView *view = nullptr, *got = nullptr, *none = nullptr;
+                const CD3D11_SHADER_RESOURCE_VIEW_DESC like(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1);  // as the engine's
+                expect(SUCCEEDED(dev->CreateShaderResourceView(shared, &like, &view)), "outer R's copy: a view");
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), red);
+                cl::BeginGroup(ctx, cl::Outer);
+                ctx->PSSetShaderResources(0, 1, &view);
+                const auto boundTo = [&](ID3D11Texture2D* t, UINT s) {
+                    ctx->PSGetShaderResources(0, 1, &got);
+                    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+                    if (got) got->GetDesc(&d);
+                    const bool ok = got && resOf(got) == t && (d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice : 0) == s;
+                    if (got) got->Release();
+                    return ok;
+                };
+                cl::SetRight(ctx, true);
+                expect(cl::RightIn() && boundTo(own2, slice), "outer R's copy: the bound view goes to it");
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), blue);
+                ctx->PSSetShaderResources(0, 1, &none);
+                ctx->PSSetShaderResources(0, 1, &view);
+                expect(boundTo(own2, slice), "outer R's copy: a bind goes to it");
+                ctx->CopyResource(taken, shared);
+                cl::SetRight(ctx, false);
+                expect(!cl::RightIn() && boundTo(shared, 0), "outer R's copy: outer L's view is back");
+                ctx->PSSetShaderResources(0, 1, &none);
+                cl::EndGroup(ctx);
+                expect(slicePixel(shared, 0) == 0xFF0000FFu && slicePixel(own2, slice) == 0xFFFF0000u && pixel(taken) == 0xFFFF0000u,
+                       "outer R's copy: written and read, the shared texture kept");
+                expect(sliced || cl::Original(own2) == shared, "outer R's copy: its original");
+                view->Release();
+            };
+            if (from == 1) right(small4, false);
             cl::WantFourSlices(small4, own != 0);
             expect(V.at<void*>(0x58) == small4, "four slices: nothing changes before the frame start");
             cl::OnFrameStart(ctx, true);
@@ -2289,6 +2330,10 @@ int RunClones() {
                            slicePixel(arr4, 2) == kPass,
                        "four slices: focus L writes slice 1, focus R slice 3, slice 2 keeps the pass's image");
             expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: focus leaves slice 0");
+            right(arr4, true);
+            cl::DropRight();
+            expect(!cl::RightOf(arr4), "outer R's copy: dropped");
+            taken->Release();
             // Asked again: the same array stays.
             cl::WantFourSlices(arr4, own != 0);
             cl::OnFrameStart(ctx, true);

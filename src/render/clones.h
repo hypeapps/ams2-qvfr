@@ -155,6 +155,18 @@ void WantArray(ID3D11Resource* original, UINT slices = 2, bool outerSlice = fals
 void WantFourSlices(ID3D11Resource* original, bool ownClones);
 // Any thread, lock-free: `res` is an array whose slices from 1 on are no clones (WantFourSlices with ownClones).
 bool IsScratchArray(ID3D11Resource* res);
+// Outer R's own copies of targets both outers draw into (mvr_pass, the four views of the forward pass): outer R's SSAO and
+// lights run in outer L's group, whose forward pass still reads outer L's images. `shared`: the texture as outer L has it
+// bound (the engine's, an array of ours or outer's clone). Its copy is slice kRightSlice of an array of four slices, else a
+// texture of its own, made at the next frame start. While SetRight is on, every bind, clear, copy and resolve of the shared
+// texture goes to the copy (as the bind fix; the engine's fields stay: both outers have one size). Dropped with the clones.
+// Render thread.
+constexpr UINT kRightSlice = 2;
+void WantRight(ID3D11Resource* shared);
+ID3D11Texture2D* RightOf(ID3D11Resource* shared, UINT* slice = nullptr);  // not referenced; null: none now
+void SetRight(ID3D11DeviceContext* imm, bool on);  // inside an outer group; no-op without copies
+bool RightIn();
+void DropRight();
 // B20 K5b with DLSS SR (docs/mvr.md): `original`'s focus scene clone becomes a three-slice array of ours (single-sample,
 // one mip, focus's render size) when the clones are made again at the next frame start. Focus L's swapped fields and
 // translated views see slice 1, focus R's (its twin, no memory of its own) slice 2; slice 0 is the MVR pass's scratch

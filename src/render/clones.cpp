@@ -411,6 +411,21 @@ void UnpublishSceneArrayLocked(ID3D11Resource* r) {
         if (p.load(std::memory_order_relaxed) == r) p.store(nullptr, std::memory_order_relaxed);
 }
 std::vector<ID3D11Texture2D*> g_resolveTmp;  // textures of a slice's size for them (single-sample; dropped with the clones)
+// Outer R's own copies (clones.h WantRight), by the texture outer L uses in their place: the engine's, an array of ours or
+// outer's clone. slice: the copy is that slice of the array itself.
+struct RightRec {
+    ID3D11Texture2D* tex = nullptr;
+    UINT slice = 0;
+    uint32_t w = 0, h = 0;  // outer's part of it
+};
+std::unordered_map<ID3D11Resource*, RightRec> g_rights;
+std::unordered_map<ID3D11Resource*, ID3D11Resource*> g_rightBase;  // a copy with a texture of its own -> the texture
+std::unordered_map<void*, void*> g_rightFwd, g_rightBack;          // views: the shared texture's <-> the copy's
+std::vector<IUnknown*> g_rightRefs;                                // both sides of g_rightFwd
+std::vector<ID3D11Resource*> g_rightWant;                          // only compared
+std::atomic<bool> g_right{false};                                  // outer R's copies are in (SetRight)
+int g_rightLogs = 0;
+uint64_t g_rightIns = 0, g_rightInsTot = 0;
 int g_arrLogs = 0;
 uint64_t g_arrMade = 0;                            // arrays made in this process
 
@@ -674,10 +689,16 @@ void RestoreObjectLocked(uint8_t* obj) {
 }
 
 void DestroyArraysOfLocked(uint8_t* obj, bool rt);
+void DropRightsLocked();
 
 void DestroyLocked(uint8_t* obj, bool rt) {
     g_pending.erase(obj);
     if (g_swapped) RestoreObjectLocked(obj);
+    if (auto it = g_tex.find(obj); !rt && it != g_tex.end()) {  // outer R's copy of it goes too
+        bool copied = g_rights.count(it->second.res) != 0;
+        for (ID3D11Texture2D* c : it->second.clone) copied = copied || (c && g_rights.count(c));
+        if (copied) DropRightsLocked();
+    }
     DestroyArraysOfLocked(obj, rt);  // B17: then the engine's own texture and views
     bool listed = false;
     for (SetState& s : g_set) {
@@ -721,7 +742,22 @@ void DropSetLocked(SetState& s) {
 
 std::atomic<uint32_t> g_cloneGen{0};  // Generation(): the clones dropped this many times
 
+void DropRightsLocked() {
+    if (g_right.exchange(false)) StateChanged();
+    g_rightWant.clear();
+    if (g_rights.empty()) return;
+    for (IUnknown* u : g_rightRefs) g_grave.push_back(u);
+    g_rightRefs.clear();
+    for (auto& [base, r] : g_rights) g_grave.push_back(r.tex);
+    g_rights.clear();
+    g_rightBase.clear();
+    g_rightFwd.clear();
+    g_rightBack.clear();
+    MapsChanged();
+}
+
 void DropClonesLocked() {
+    DropRightsLocked();
     g_cloneGen.fetch_add(1, std::memory_order_relaxed);
     for (IUnknown* u : g_owned) g_grave.push_back(u);
     g_owned.clear();
@@ -923,6 +959,41 @@ bool OneSlice(D3D11_UNORDERED_ACCESS_VIEW_DESC& d, UINT slice) {
     case D3D11_UAV_DIMENSION_TEXTURE2DARRAY: d.Texture2DArray.FirstArraySlice = slice; d.Texture2DArray.ArraySize = 1; return true;
     default: return false;
     }
+}
+
+// The first array slice a target or shader view sees (0 for a view without slices).
+UINT FirstSliceOf(void* v) {
+    IUnknown* u = static_cast<IUnknown*>(v);
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    ID3D11UnorderedAccessView* uav = nullptr;
+    UINT n = 0;
+    if (SUCCEEDED(u->QueryInterface(__uuidof(ID3D11ShaderResourceView), (void**)&srv)) && srv) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+        srv->GetDesc(&d);
+        srv->Release();
+        if (d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) n = d.Texture2DArray.FirstArraySlice;
+        if (d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY) n = d.Texture2DMSArray.FirstArraySlice;
+    } else if (SUCCEEDED(u->QueryInterface(__uuidof(ID3D11RenderTargetView), (void**)&rtv)) && rtv) {
+        D3D11_RENDER_TARGET_VIEW_DESC d{};
+        rtv->GetDesc(&d);
+        rtv->Release();
+        if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY) n = d.Texture2DArray.FirstArraySlice;
+        if (d.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY) n = d.Texture2DMSArray.FirstArraySlice;
+    } else if (SUCCEEDED(u->QueryInterface(__uuidof(ID3D11DepthStencilView), (void**)&dsv)) && dsv) {
+        D3D11_DEPTH_STENCIL_VIEW_DESC d{};
+        dsv->GetDesc(&d);
+        dsv->Release();
+        if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY) n = d.Texture2DArray.FirstArraySlice;
+        if (d.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY) n = d.Texture2DMSArray.FirstArraySlice;
+    } else if (SUCCEEDED(u->QueryInterface(__uuidof(ID3D11UnorderedAccessView), (void**)&uav)) && uav) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC d{};
+        uav->GetDesc(&d);
+        uav->Release();
+        if (d.ViewDimension == D3D11_UAV_DIMENSION_TEXTURE2DARRAY) n = d.Texture2DArray.FirstArraySlice;
+    }
+    return n;
 }
 
 // A view with v's description on `tex` (the caller owns it), or null with the result in *hrOut. `mip`: a target
@@ -1443,6 +1514,60 @@ bool BuildLocked(ID3D11DeviceContext* imm) {
     return any;
 }
 
+// Outer R's copies asked for (WantRight): a slice of an array of four slices, else a texture like the shared one that
+// starts with its contents. One of an array with fewer slices stays asked for.
+void BuildRightsLocked(ID3D11DeviceContext* imm) {
+    std::vector<ID3D11Resource*> later;
+    ID3D11Device* dev = nullptr;
+    imm->GetDevice(&dev);
+    if (!dev) return;
+    int made = 0, slices = 0, failed = 0;
+    double mb = 0;
+    for (ID3D11Resource* base : g_rightWant) {
+        const auto owner = [&]() -> const Tex* {
+            if (auto it = g_byRes.find(base); it != g_byRes.end()) return &g_tex[it->second];
+            if (auto it = g_byClone.find(base); it != g_byClone.end()) return &g_tex[it->second];
+            return nullptr;
+        }();
+        if (!owner || g_rights.count(base)) continue;
+        D3D11_TEXTURE2D_DESC d = DescOfRes(base);
+        RightRec rec;
+        rec.w = owner->oslice && base == owner->res ? owner->osw : d.Width;
+        rec.h = owner->oslice && base == owner->res ? owner->osh : d.Height;
+        if (d.ArraySize == 4) {
+            base->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&rec.tex);
+            rec.slice = kRightSlice;
+            ++slices;
+        } else if (d.ArraySize != 1) {
+            later.push_back(base);
+            continue;
+        } else {
+            d.MiscFlags &= ~(UINT)(D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX |
+                                   D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_GDI_COMPATIBLE);
+            if (FAILED(dev->CreateTexture2D(&d, nullptr, &rec.tex))) rec.tex = nullptr;
+            if (rec.tex) {
+                t_internal = true;
+                imm->CopyResource(rec.tex, base);
+                t_internal = false;
+                g_rightBase[rec.tex] = base;
+                mb += Megabytes(d);
+            }
+        }
+        if (!rec.tex) {
+            ++failed;
+            continue;
+        }
+        g_rights[base] = rec;
+        ++made;
+    }
+    dev->Release();
+    g_rightWant = std::move(later);
+    if (made) MapsChanged();
+    if ((made || failed) && g_rightLogs++ < kMaxResetLogs)
+        Log("Clones: outer R's own copies: %d new (%d slices of arrays, %.0f MB)%s, %zu in all", made, slices, mb,
+            failed ? ", some FAILED" : "", g_rights.size());
+}
+
 // Focus R's twins wanted since the last frame start: a texture like the focus clone, starting with its contents (what
 // focus R saw in the shared clone), and a twin of each of focus's views of the clone.
 void BuildTwinsLocked(ID3D11DeviceContext* imm) {
@@ -1526,17 +1651,12 @@ void BuildTwinsLocked(ID3D11DeviceContext* imm) {
     }
 }
 
-// The D3D11 state bound now, with every view found in `map` replaced (RTVs, DSV, SRVs of all stages, CS UAVs).
-// Returns the bound target after it (the first RTV, else the DSV). `eye` 1: a translation to a focus clone view gives
-// its twin when it has one.
-void* TranslateLocked(ID3D11DeviceContext* imm, const std::unordered_map<void*, void*>& map, int eye = 0) {
+// The D3D11 state bound now, with every view replaced by tr(view) (RTVs, DSV, SRVs of all stages, CS UAVs). Returns the
+// bound target after it (the first RTV, else the DSV). none: tr replaces nothing.
+template <class F>
+void* TranslateWith(ID3D11DeviceContext* imm, bool none, F&& tr) {
     if (!imm) return nullptr;
     t_internal = true;
-    auto tr = [&](void* p) -> void* {
-        if (!p) return p;
-        auto it = map.find(p);
-        return it == map.end() ? p : ForEye(it->second, eye);
-    };
     bool any = false;
     ID3D11RenderTargetView* rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* dsv = nullptr;
@@ -1552,7 +1672,7 @@ void* TranslateLocked(ID3D11DeviceContext* imm, const std::unordered_map<void*, 
     ID3D11DepthStencilView* ndsv = (ID3D11DepthStencilView*)tr(dsv);
     ch |= ndsv != dsv;
     if (!bound) bound = ndsv;
-    if (ch && !map.empty()) {
+    if (ch && !none) {
         imm->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, nrtv, ndsv, 0,
                                                        D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
         any = true;
@@ -1560,7 +1680,7 @@ void* TranslateLocked(ID3D11DeviceContext* imm, const std::unordered_map<void*, 
     for (ID3D11RenderTargetView* v : rtv)
         if (v) v->Release();
     if (dsv) dsv->Release();
-    if (map.empty()) {
+    if (none) {
         t_internal = false;
         return bound;
     }
@@ -1615,6 +1735,14 @@ void* TranslateLocked(ID3D11DeviceContext* imm, const std::unordered_map<void*, 
     if (any) ++g_c.translated;
     t_internal = false;
     return bound;
+}
+// The bound views found in `map` replaced. `eye` 1: a translation to a focus clone view gives its twin when it has one.
+void* TranslateLocked(ID3D11DeviceContext* imm, const std::unordered_map<void*, void*>& map, int eye = 0) {
+    return TranslateWith(imm, map.empty(), [&](void* p) -> void* {
+        if (!p) return p;
+        auto it = map.find(p);
+        return it == map.end() ? p : ForEye(it->second, eye);
+    });
 }
 
 // ---------------------------------------------------------------- B17: two-slice arrays in place of engine textures
@@ -2156,6 +2284,7 @@ void RestoreLocked(ID3D11DeviceContext* imm) {
     SetLive(LiveOff);
     MsDimsUnbind();
     if (!g_swapped) return;
+    if (g_right) TranslateLocked(imm, g_rightBack);  // the shared views first: only those are in the maps below
     g_swapped = false;
     g_vpActive = false;
     SetState& s = g_set[g_cur];
@@ -2228,7 +2357,8 @@ void Fail(const char* where, unsigned long code) {
 // ---------------------------------------------------------------- bind fix
 
 bool Live(ID3D11DeviceContext* c) {
-    return (g_live.load(std::memory_order_relaxed) != LiveOff || g_arrOn.load(std::memory_order_relaxed)) &&
+    return (g_live.load(std::memory_order_relaxed) != LiveOff || g_arrOn.load(std::memory_order_relaxed) ||
+            g_right.load(std::memory_order_relaxed)) &&
            c == g_imm && !t_internal;
 }
 
@@ -2277,7 +2407,7 @@ void NoteFixLocked(bool toClone, const char* method, void* caller, void* item, b
 
 // The view to bind instead of v (v itself when nothing to translate).
 bool IsArrayFast(ID3D11Resource* r);  // below (B17)
-void* MapViewLocked(void* v, const char* method, void* caller) {
+void* MapSharedViewLocked(void* v, const char* method, void* caller) {
     if (!v) return v;
     v = ArrViewLocked(v, method, caller);  // B17: a replaced texture's own view goes to its array first
     const int live = g_live.load(std::memory_order_relaxed);
@@ -2358,7 +2488,50 @@ void* MapViewLocked(void* v, const char* method, void* caller) {
     return twinOf(v, cv);
 }
 
-ID3D11Resource* MapResLocked(ID3D11Resource* r, const char* method, void* caller) {
+// While outer R's copies are in: the same view on outer R's copy of the view's texture (made at its first use), or v.
+UINT FirstSliceOf(void* v);  // below
+void* RightViewLocked(void* v) {
+    if (!v || g_rightBack.count(v)) return v;
+    if (auto it = g_rightFwd.find(v); it != g_rightFwd.end()) return it->second;
+    ID3D11Resource* r = nullptr;
+    static_cast<ID3D11View*>(v)->GetResource(&r);
+    if (!r) return v;
+    const auto it = g_rights.find(r);
+    r->Release();
+    if (it == g_rights.end()) return v;
+    const RightRec& rec = it->second;
+    // A view of other slices than the first is a pass's own (mvr_pass), not a view of outer.
+    if (rec.slice && (FirstSliceOf(v) != 0 || SlicesOfView(v) > 1)) return v;
+    ID3D11Device* dev = nullptr;
+    g_imm->GetDevice(&dev);
+    int mip = -1;
+    HRESULT hr = S_OK;
+    IUnknown* nv = dev ? ViewLike(dev, v, rec.tex, mip, &hr, rec.slice) : nullptr;
+    if (dev) dev->Release();
+    if (!nv) {
+        if (g_rightLogs++ < kMaxResetLogs)
+            Log("Clones: WARNING: no view like %p on outer R's copy (slice %u, 0x%08lX); outer L's is used", v, rec.slice, (unsigned long)hr);
+        return v;
+    }
+    static_cast<IUnknown*>(v)->AddRef();  // its address stays its own
+    g_rightRefs.push_back(static_cast<IUnknown*>(v));
+    g_rightRefs.push_back(nv);
+    g_rightFwd[v] = nv;
+    g_rightBack[nv] = v;
+    for (SetState& s : g_set)  // its size for the viewport check
+        if (auto t = s.targets.find(v); t != s.targets.end()) {
+            const Target tg = t->second;
+            s.targets[nv] = tg;
+        }
+    MapsChanged();
+    return nv;
+}
+void* MapViewLocked(void* v, const char* method, void* caller) {
+    if (!g_right) return MapSharedViewLocked(v, method, caller);
+    return g_rightBack.count(v) ? v : RightViewLocked(MapSharedViewLocked(v, method, caller));
+}
+
+ID3D11Resource* MapSharedResLocked(ID3D11Resource* r, const char* method, void* caller) {
     if (!r) return r;
     r = ArrResLocked(r, method, caller);  // B17
     const int live = g_live.load(std::memory_order_relaxed);
@@ -2414,10 +2587,20 @@ ID3D11Resource* MapResLocked(ID3D11Resource* r, const char* method, void* caller
     return r;
 }
 
+ID3D11Resource* MapResLocked(ID3D11Resource* r, const char* method, void* caller) {
+    if (g_right && r && g_rightBase.count(r)) return r;
+    ID3D11Resource* const out = MapSharedResLocked(r, method, caller);
+    if (!g_right) return out;
+    const auto it = g_rights.find(out);
+    return it == g_rights.end() ? out : (ID3D11Resource*)it->second.tex;  // a slice: the array itself (GroupSliceLocked)
+}
+
 // kMapViews: the state a view's mapping depends on besides the maps. LiveOff and LiveBack map by the maps alone (the
 // arrays, every set's views back); LiveSwap by the set in, the eye of the swap and the post phase.
 uint32_t StateBit() {
     const int live = g_live.load(std::memory_order_relaxed);
+    if (g_right.load(std::memory_order_relaxed))  // outer groups only
+        return live == LiveOff ? 1u << 20 : live == LiveBack ? 1u << 21 : 1u << (22 + ((int)g_cur & 2) + (g_post ? 1 : 0));
     if (live == LiveOff) return 1u;
     if (live == LiveBack) return 2u;
     return 4u << ((int)g_cur * 4 + (g_swapEye == 1 ? 2 : 0) + (g_post ? 1 : 0));
@@ -2499,7 +2682,7 @@ V* const* MapViews(ID3D11DeviceContext* c, V* const* views, UINT n, V** tmp, con
     bool changed = false;
     Protect(method, [&] {
         std::lock_guard lock(g_cm);
-        if (g_live.load(std::memory_order_relaxed) == LiveOff && g_arrs.empty()) return;
+        if (g_live.load(std::memory_order_relaxed) == LiveOff && g_arrs.empty() && !g_right) return;
         // No change while the lock is held, but MapViewLocked may start a new generation: then no entry.
         const uint32_t gen = g_mapGen.load(std::memory_order_acquire);
         const uint32_t cgen = g_contentGen.load(std::memory_order_acquire);
@@ -2996,6 +3179,8 @@ bool TwinNowLocked(const Tex& t, ID3D11Texture2D* u) {
     return g_swapEye == 1 && k >= 0 && t.twin[k];
 }
 UINT GroupSliceLocked(ID3D11Resource* r) {
+    if (g_right && r)
+        if (auto it = g_rights.find(r); it != g_rights.end() && it->second.slice) return it->second.slice;
     if (!r || g_live.load(std::memory_order_relaxed) != LiveSwap || !g_swapped) return 0;
     ID3D11Texture2D* u = nullptr;
     const Tex* t = SliceTexLocked(r, u);
@@ -3033,6 +3218,13 @@ void STDMETHODCALLTYPE D_Copy(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D1
 // B20 K5 (spec-compliant resolve): in a group whose clone of `src` is one of its slices (outer's slice 0 in the corner,
 // focus's slice 1, focus R's twin slice 2): that slice and its corner (w x h). False: not such a source.
 bool SliceResolveLocked(ID3D11Resource* src, UINT& slice, uint32_t& w, uint32_t& h) {
+    if (g_right)
+        if (auto it = g_rights.find(src); it != g_rights.end() && it->second.slice) {
+            slice = it->second.slice;
+            w = it->second.w;
+            h = it->second.h;
+            return true;
+        }
     if (g_live.load(std::memory_order_relaxed) != LiveSwap || !g_swapped) return false;
     ID3D11Texture2D* u = nullptr;
     const Tex* tp = SliceTexLocked(src, u);
@@ -3622,6 +3814,12 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
         if (g_phase == Learning && g_set[Outer].learned >= kLearnGroups && focusDone && g_enabled && imm)
             BuildLocked(imm);
         if (g_phase == Ready && !g_dirty && g_twinPending && imm) BuildTwinsLocked(imm);
+        if (g_right) {  // a group that did not end
+            TranslateLocked(g_imm, g_rightBack);
+            g_right = false;
+            StateChanged();
+        }
+        if (g_phase == Ready && !g_dirty && !g_rightWant.empty() && imm) BuildRightsLocked(imm);
         // The view cache outlives the groups: any change of the lists here starts a new generation, also one whose
         // own steps missed it.
         uint64_t sig = (uint64_t)g_phase * 0x9E3779B97F4A7C15ull;
@@ -3633,6 +3831,8 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
         mix(g_arrs.size());
         mix(g_arrView.size());
         mix(g_lazyFailed.size());
+        mix(g_rights.size());
+        mix(g_rightFwd.size());
         for (const SetState& s : g_set) {
             mix(s.fwd.size());
             mix(s.back.size());
@@ -3688,6 +3888,7 @@ void MsDimsBindLocked(ID3D11DeviceContext* imm, uint32_t w, uint32_t h) {
     g_msDimsBinds.fetch_add(1, std::memory_order_relaxed);
 }
 
+void RightInLocked(ID3D11DeviceContext* imm);  // below
 bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     SetState& s = g_set[set];
     for (const Entry& e : s.entries) {
@@ -3715,6 +3916,7 @@ bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     g_c.devSizes += MapDeviceSizes(g_gameW, g_gameH, s.w, s.h);
     g_c.postSizes += MapPostSize(g_gameW, g_gameH, s.w, s.h);
     g_bound = TranslateLocked(imm, s.fwd, g_swapEye);
+    if (g_right) RightInLocked(imm);
     // The viewport the engine set last, checked against the bound target.
     g_vpN = 0;
     if (imm) {
@@ -3730,6 +3932,12 @@ bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     g_watch = s.proofLeft > 0 && g_d3dHooked;
     if (set == Outer) MsDimsBindLocked(imm, s.w, s.h);
     return true;
+}
+
+// The bound views of textures with a copy of outer R's become the copies'.
+void RightInLocked(ID3D11DeviceContext* imm) {
+    void* bound = TranslateWith(imm, false, [](void* p) { return RightViewLocked(p); });
+    if (g_swapped) g_bound = bound;
 }
 
 // The proof of `set` counts one more group (at its swap out).
@@ -3888,6 +4096,16 @@ int CarryList(ID3D11Texture2D** clone, ID3D11Resource** dest, int max, UINT* src
                     ID3D11Texture2D* pc = t.clone[g_kind];
                     dstSlice[n] = pc ? SliceOfLocked(t, g_kind, pc, TwinNowLocked(t, pc)) : 0;
                 }
+                if (g_right) {  // outer R's own copies
+                    if (auto it = g_rights.find(clone[n]); it != g_rights.end()) {
+                        clone[n] = it->second.tex;
+                        if (srcSlice) srcSlice[n] = it->second.slice;
+                    }
+                    if (auto it = g_rights.find(dest[n]); it != g_rights.end()) {
+                        dest[n] = it->second.tex;
+                        if (dstSlice) dstSlice[n] = it->second.slice;
+                    }
+                }
                 ++n;
             }
     });
@@ -3985,6 +4203,7 @@ bool SceneEnd(ID3D11DeviceContext* imm) {
         bool post = false;
         if (!g_dirty && !g_set[g_kind].entries.empty()) post = SwapInLocked(imm, g_kind);
         if (!post && Cfg().clonesBindFix && !g_byClone.empty()) SetLive(LiveBack);
+        if (!post && g_right) RightInLocked(imm);
         g_postVp = true;
         if (imm) PostRefixLocked(imm, nullptr);
         ++g_sceneEnds;
@@ -4024,7 +4243,8 @@ void* Original(void* res) {
     if (!res) return out;
     Protect("Original", [&] {
         std::lock_guard lock(g_cm);
-        if (auto it = g_byClone.find((ID3D11Resource*)res); it != g_byClone.end()) out = g_tex[it->second].res;
+        if (auto it = g_rightBase.find((ID3D11Resource*)res); it != g_rightBase.end()) out = it->second;
+        if (auto it = g_byClone.find((ID3D11Resource*)out); it != g_byClone.end()) out = g_tex[it->second].res;
     });
     return out;
 }
@@ -4042,6 +4262,55 @@ ID3D11Texture2D* CloneOf(ID3D11Resource* res, Set set) {
         }
     });
     return out;
+}
+
+void WantRight(ID3D11Resource* shared) {
+    if (!shared) return;
+    Protect("WantRight", [&] {
+        std::lock_guard lock(g_cm);
+        if (g_failed || g_phase != Ready || g_dirty || g_rights.count(shared)) return;
+        if (!g_byRes.count(shared) && !g_byClone.count(shared)) return;
+        if (std::find(g_rightWant.begin(), g_rightWant.end(), shared) == g_rightWant.end()) g_rightWant.push_back(shared);
+    });
+}
+ID3D11Texture2D* RightOf(ID3D11Resource* shared, UINT* slice) {
+    ID3D11Texture2D* out = nullptr;
+    if (slice) *slice = 0;
+    if (!shared) return out;
+    Protect("RightOf", [&] {
+        std::lock_guard lock(g_cm);
+        if (g_failed || g_phase != Ready || g_dirty) return;
+        const auto it = g_rights.find(shared);
+        if (it == g_rights.end()) return;
+        out = it->second.tex;
+        if (slice) *slice = it->second.slice;
+    });
+    return out;
+}
+void SetRight(ID3D11DeviceContext* imm, bool on) {
+    Protect("SetRight", [&] {
+        std::lock_guard lock(g_cm);
+        if (on == g_right || !imm || imm != g_imm || (on && (g_failed || g_rights.empty()))) return;
+        if (on) {
+            g_right = true;
+            StateChanged();
+            RightInLocked(imm);
+            ++g_rightIns;
+        } else {
+            void* bound = TranslateLocked(imm, g_rightBack);
+            g_right = false;
+            StateChanged();
+            if (g_swapped) g_bound = bound;
+        }
+    });
+}
+bool RightIn() { return g_right.load(std::memory_order_relaxed); }
+void DropRight() {
+    Protect("DropRight", [&] {
+        std::lock_guard lock(g_cm);
+        if (g_right) TranslateLocked(g_imm, g_rightBack);
+        DropRightsLocked();
+    });
 }
 
 int FocusEye() {
@@ -4307,11 +4576,18 @@ std::string Describe() {
                 snprintf(sets[s], sizeof(sets[s]), "; %s %u x %u: %d clones %.0f MB%s%s", kSetNames[s], st.w, st.h,
                          clones[s], mb[s], tw, st.failed ? " (FAILED)" : "");
         }
-        char arrs[64] = "";
+        char arrs[160] = "";
         if (!g_arrs.empty()) {
             double amb = 0;
             for (const ArrRec& a : g_arrs) amb += a.mb;
             snprintf(arrs, sizeof(arrs), "; two-slice arrays in place of %zu engine textures %.0f MB", g_arrs.size(), amb);
+        }
+        if (!g_rights.empty()) {
+            double rmb = 0;
+            for (const auto& [base, r] : g_rights)
+                if (!r.slice) rmb += Megabytes(DescOf(r.tex));
+            const size_t n = strlen(arrs);
+            snprintf(arrs + n, sizeof(arrs) - n, "; outer R's own copies %zu, %.0f MB", g_rights.size(), rmb);
         }
         snprintf(buf, sizeof(buf), "clones %s (%s; %zu textures, %zu render targets listed%s%s%s%s%s)",
                  g_enabled ? "on" : "off", kPhaseNames[g_phase], g_tex.size(), g_rt.size(), sets[0], sets[1], sets[2],
