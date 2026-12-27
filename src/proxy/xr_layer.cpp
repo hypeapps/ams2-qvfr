@@ -428,10 +428,11 @@ bool DeliverLate(Session& s, uint64_t frame, double* doneMs = nullptr) {
 }
 
 // Whether this frame's lookup may go to the gaze thread. A gaze located through LOCAL takes more calls, and a layer of
-// another maker below ours may not expect a second thread.
+// another maker below ours may not expect a second thread. Once used, the thread stays: a mean round the limit would switch
+// to and fro.
 bool WantsThread(const Session& s, bool sync) {
     return !sync && !s.lateOff && s.gazeSync.GetMode() == GazeSync::Mode::OnDemand && !s.gazeViaLocal &&
-           s.lookupMs.Mean() >= kThreadFromMs && !runtime::MovedLayerHasGaze();
+           (s.threaded || s.lookupMs.Mean() >= kThreadFromMs) && !runtime::MovedLayerHasGaze();
 }
 
 // After xrWaitFrame: our own sync, unless OpenComposite syncs the game's input itself, then the gaze at the display time,

@@ -3765,7 +3765,8 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             g_fovY[2 + i] = std::fabs(std::atan(e.fb) - std::atan(e.ft));
         }
         if (g_graph.ok) {
-            if (g_window.frame == g_frameNo) --g_st.bySource[g_window.src];  // placed again in this frame
+            // Placed again in this frame: counted once (not at all when the stats started over in between).
+            if (g_window.frame == g_frameNo && g_st.bySource[g_window.src]) --g_st.bySource[g_window.src];
             ++g_st.bySource[src];
         }
         g_window.frame = g_frameNo;
