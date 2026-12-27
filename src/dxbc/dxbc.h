@@ -42,6 +42,18 @@ struct SigElement {
 bool ReadSignature(const Chunk& chunk, std::vector<SigElement>& out, std::string* err);
 Chunk WriteSignature(uint32_t fourcc, const std::vector<SigElement>& elements);
 
+// A variable of a constant buffer, from the reflection chunk.
+struct ConstantVariable {
+    std::string buffer, name;
+    uint32_t slot = 0;             // of the constant buffer
+    uint32_t start = 0, size = 0;  // bytes
+    bool used = false;
+    bool columnMajor = false;  // a matrix stored by columns
+};
+// The constant buffers' variables (without a reflection chunk: false, `err` empty). The variables of a buffer the shader
+// does not bind are left out.
+bool ReadConstantVariables(std::vector<Chunk>& chunks, std::vector<ConstantVariable>& out, std::string* err);
+
 // Whether an output signature of the shader (OSGN, OSG5 or OSG1) has an element with this system value (D3D_NAME).
 bool HasOutputSystemValue(const void* code, size_t size, uint32_t systemValue);
 

@@ -147,6 +147,8 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     const bool instanced = opt.api == MvrApi::Instanced;
     if (instanced && (opt.clip || opt.view0))
         return SetErr(err, "Instanced takes no clip distances and no view 0 transform"), false;
+    if (opt.eyes && (!instanced || opt.extraViews != kEyeViews - 1))
+        return SetErr(err, "eyes takes Instanced with 3 extra views"), false;
     if (instanced && opt.extraViews == 2) return SetErr(err, "Instanced takes 1 or 3 extra views"), false;
     std::vector<Chunk> chunks;
     if (!Parse(code, size, chunks, err)) return false;
@@ -280,7 +282,29 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     if (!lastOutput) return SetErr(err, "no output declarations"), false;
     if (!haveTemps) inf.tempReg = 0;
     inf.scratchReg = opt.view0 || instanced ? inf.tempReg + 1 : 0;
-    const uint32_t newTemps = instanced ? (ownInstance ? 5 : 4) : opt.view0 ? 3 : 1;
+    uint32_t newTemps = instanced ? (ownInstance ? 5 : 4) : opt.view0 ? 3 : 1;
+    EyeConstants eyes;
+    std::vector<uint32_t> eyePrologue;
+    if (opt.eyes) {
+        EyeConstants::Options eo;
+        eo.cbSlot = opt.cbSlot;
+        eo.cameraRow = opt.EyeCameraRow();
+        eo.object = true;
+        eo.clipRow = opt.EyeClipRow();
+        eo.clipOffsetRow = opt.EyeClipOffsetRow();
+        eo.viewRow = opt.EyeViewRow();
+        if (!eyes.Scan(chunks, in, firstInstr, eo, err)) return false;
+        inf.eyeConstants = eyes.Count();
+        if (eyes.Count()) {
+            // ieq e.y, cb[K].x, l(magic); and e.x, v_instance.x, l(1); and e.x, e.x, e.y
+            const uint32_t e = inf.tempReg + newTemps;
+            newTemps += 1 + eyes.Count();
+            eyePrologue = {kOpIeq | (8u << 24), DstTempComp(1), e, kSrcCbX, opt.cbSlot, opt.ViewKeyRow(), kSrcImm1, kMvrVsMagic,
+                           kOpAnd | (7u << 24), kDstTempX, e, kSrcInputX, instanceReg, kSrcImm1, 1,
+                           kOpAnd | (7u << 24), kDstTempX, e, SrcTempSel(0), e, SrcTempSel(1), e};
+            eyes.Prologue(e + 1, e, eyePrologue);
+        }
+    }
     const size_t cbInsert = lastCb ? lastCb : globalFlagsEnd;
     // The instance number the shader itself gets: i.y = the key; i.x = i.y ? v_instance.x / views : v_instance.x.
     const uint32_t ownTemp = ownInstance ? inf.tempReg + 4 : 0;
@@ -326,6 +350,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             // movc g.w, g.gate, cb[K].yzw[v], g.w; dp4 s.c, cb[M_v + c], t; movc p, g.gate, s, p
             add({kOpMovc | (10u << 24), DstTempComp(3), g, SrcTempSel(gate), g, SrcCbSel(v + 1), opt.cbSlot, key,
                  SrcTempSel(3), g});
+            if (opt.eyes && !FocusView(v + 1)) continue;  // outer R: the position is the right eye's already
             dp4Rows(s, rows * v, true);
             add({kOpMovc | (9u << 24), kDstTempXyzw, p, SrcTempRep(gate), g, kSrcTempXyzw, s, kSrcTempXyzw, p});
         }
@@ -375,6 +400,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             if (!haveTemps) res.insert(res.end(), {kOpDclTemps | (2u << 24), newTemps});
         }
         if (pc == firstInstr && ownTemp) res.insert(res.end(), prologue.begin(), prologue.end());
+        if (pc == firstInstr) res.insert(res.end(), eyePrologue.begin(), eyePrologue.end());
         const uint32_t op = Opcode(in[pc]);
         const uint32_t len = InstrLength(&in[pc], in.size() - pc);
         if (len == 0 || pc + len > in.size()) return SetErr(err, "bad instruction length"), false;
@@ -389,6 +415,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
                 return SetErr(err, "cannot parse the operands of opcode " + std::to_string(op) + " at token " +
                                        std::to_string(pc)),
                        false;
+            if (eyes.Count() && !eyes.Rewrite(ins, err)) return false;
             if (op == kOpRet || op == kOpRetc) {
                 res.insert(res.end(), epilogue.begin(), epilogue.end());
                 ++inf.returns;

@@ -29,12 +29,19 @@
 // draws with their own instance count. Set the key only for draws with the multiplied count, and bind input layouts whose
 // per-instance step rates are multiplied too. Create the result with CreateVertexShader on a device with the D3D11.3
 // option VPAndRTArrayIndexFromAnyShaderFeedingRasterizer.
+//
+// With eyes (Instanced with 3 extra views) one draw makes outer and focus of both eyes: view 1 is outer R, view 2 focus L,
+// view 3 focus R (mvr_eyes.h). The right eye's constants are made in the shader, so view 1 has no matrix of its own and M_2
+// and M_3 turn the clip space of outer into focus's, each for its eye. The place of M_1 holds EyeMatrices::clip; the
+// other rows of the right eye follow the key row: EyeClipOffsetRow(), EyeViewRow() and EyeCameraRow().
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "mvr_eyes.h"
 
 namespace qvfr::dxbc {
 
@@ -51,6 +58,7 @@ struct MvrVsPatchOptions {
     uint32_t extraViews = 1;  // 1..3
     bool clip = false;        // add per-view clip distances
     bool view0 = false;       // view 0's gated transform M_0 (and C_0 with clip), see above
+    bool eyes = false;        // Instanced: views 0..3 are outer L, outer R, focus L, focus R, see above
     // Buffer layout: view n (1..3) has M_n at rows R*(n-1) .. R*(n-1)+3 and, with clip, C_n at the next 4 rows,
     // where R = RowsPerView(clip). With view0, view 0's rows follow at View0Row(): M_0 (4 rows), with clip C_0
     // (4 rows), then the key row K (K.x = kMvrVsMagic as uint bits turns them on). With Instanced: M_1..M_n (4 rows
@@ -60,7 +68,14 @@ struct MvrVsPatchOptions {
     uint32_t View0Row() const { return RowsPerView(clip) * extraViews; }
     uint32_t View0KeyRow() const { return View0Row() + (clip ? 8 : 4); }
     constexpr uint32_t ViewKeyRow() const { return 4 * extraViews; }
-    uint32_t Rows() const { return View0Row() + (view0 ? View0Rows(clip) : api == MvrApi::Instanced ? 1 : 0); }
+    constexpr uint32_t EyeClipRow() const { return 0; }
+    constexpr uint32_t EyeClipOffsetRow() const { return ViewKeyRow() + 1; }
+    constexpr uint32_t EyeViewRow() const { return ViewKeyRow() + 2; }
+    constexpr uint32_t EyeCameraRow() const { return ViewKeyRow() + 5; }
+    uint32_t Rows() const {
+        return eyes ? EyeCameraRow() + kEyeCameraRows
+                    : View0Row() + (view0 ? View0Rows(clip) : api == MvrApi::Instanced ? 1 : 0);
+    }
 };
 
 // The refusal reason (start of `err`) of a shader that declares the patch's constant buffer slot itself; the same text
@@ -80,6 +95,7 @@ struct MvrVsPatchInfo {
     uint32_t scratchReg = 0;  // with view0: view 0's transform (this temp) and its gate (the next one, .x)
     uint32_t returns = 0;           // epilogues inserted
     uint32_t rewrittenOperands = 0;  // writes to the position register redirected to the temp
+    uint32_t eyeConstants = 0;       // with eyes: constant registers that get the right eye's value
 };
 
 // The semantic name of view n's position output, as the HLSL MVR shaders declare it.
