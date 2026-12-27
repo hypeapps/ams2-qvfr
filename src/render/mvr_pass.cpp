@@ -6157,6 +6157,11 @@ struct FourStats {
     uint64_t lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those given back to its group
     uint64_t fwd = 0, fwdDraws = 0;  // frames whose forward pass drew every view, its draws
     double litMs = 0, fwdMs = 0;
+    uint64_t fwdWould = 0;  // observe: frames whose forward pass too could have drawn every view
+    std::vector<Reason> fwdReasons;
+    // Draws of outer L's SSAO and lights, those with a G-buffer depth bound they may write, those that do.
+    uint64_t litSeen = 0, litDraws = 0, litDepth = 0, litWrites = 0;
+    uint64_t effects[2][2][3] = {};  // draws of rays, flare and screen dirt: by outer eye, inside CPhase3Render or not
 };
 // When outer L's passes may draw every view: the live track and the G-buffer pass (GateG), the forward pass (GateF), which
 // needs the first in the same frame and stops alone.
@@ -6196,6 +6201,10 @@ struct FourState {
     std::vector<FourShared> shared;
     unsigned note = 0;             // the binds of the task running now are noted for `shared`
     uint8_t* noteTask = nullptr;
+    uint8_t* fwdTask = nullptr;    // an outer eye's CPhase3Render running now
+    bool litAsk = false, litDsv = false;  // the lights' depth view is to be asked for; it is the G-buffer's and writable
+    uint64_t litBad = 0;           // the latest frame whose SSAO or lights wrote the G-buffer's depth
+    bool sharedLogged = false;
     unsigned draw = 0;             // of the pass
     bool fault = false;            // an exception: off until the setting goes on again
     std::vector<FourBlock> blocks;
@@ -6444,6 +6453,67 @@ void FourNoteTarget(ID3D11View* v) {
         }
     if (f.shared.size() < 32) f.shared.push_back({r.Get(), f.note});
 }
+// SSAO and the lights must not write the G-buffer's depth: the forward pass of four views starts from the depth the G-buffer
+// pass left in every view's slice. Every draw with a writable view of it is looked at.
+constexpr const char kFourLitDepth[] = "SSAO or the lights write the G-buffer's depth or stencil";
+bool FourLitWatched() { return g_four.note == SharedLit; }
+bool FourGbufDsv(ID3D11DepthStencilView* v) {
+    if (!v) return false;
+    void* res = OriginalOf(v);
+    ComPtr<ID3D11Resource> r;
+    v->GetResource(&r);
+    return std::any_of(g_four.shared.begin(), g_four.shared.end(),
+                       [&](const FourShared& s) { return (s.in & SharedG) && (s.res == r.Get() || (void*)s.res == res); });
+}
+void FourLitBad() {
+    FourState& f = g_four;
+    FourNote("SSAO and lights", kFourLitDepth, &g_fourAt, false, true);
+    f.litBad = g_frame;
+    f.g[GateF].ready = false;
+    if (f.g[GateF].watchBad.empty()) f.g[GateF].watchBad = kFourLitDepth;
+    if (f.observe) FourWhyNot(GateF, kFourLitDepth);
+}
+void FourLitDraw(ID3D11DeviceContext* c) {
+    FourState& f = g_four;
+    if (f.litAsk) {
+        f.litAsk = false;
+        ComPtr<ID3D11DepthStencilView> ds;
+        c->OMGetRenderTargets(0, nullptr, &ds);
+        f.litDsv = FourGbufDsv(ds.Get()) && !DsvReadOnly(ds.Get());
+    }
+    const bool writes = f.litDsv && DsWrites(c);
+    for (FourStats* st : {&f.st, &f.tot}) {
+        ++st->litDraws;
+        st->litDepth += f.litDsv;
+        st->litWrites += writes;
+    }
+    if (!writes) return;
+    g_fourAt = FourAt{};
+    ComPtr<ID3D11DepthStencilView> ds;
+    c->OMGetRenderTargets(0, nullptr, &ds);
+    g_fourAt.Texture(ds.Get(), -1);
+    FourLitBad();
+}
+void FourLitClear(ID3D11DepthStencilView* v) {
+    if (!FourGbufDsv(v)) return;
+    for (FourStats* st : {&g_four.st, &g_four.tot}) ++st->litWrites;
+    g_fourAt = FourAt{};
+    g_fourAt.Texture(v, -1);
+    FourLitBad();
+}
+// Rays, flare and screen dirt go over the picture after the forward pass; one drawn inside it stops the four views.
+void FourCountEffect() {
+    int group = -1;
+    const sunfx::Kind k = sunfx::ScreenEffect(group);
+    if (k == sunfx::KindNone || group < kOuterL || group > kOuterR) return;
+    const int at = k == sunfx::KindRays ? 0 : k == sunfx::KindFlare ? 1 : 2;
+    for (FourStats* st : {&g_four.st, &g_four.tot}) ++st->effects[group][g_four.fwdTask != nullptr][at];
+}
+bool FourEffect() {
+    int group = -1;
+    return sunfx::ScreenEffect(group) != sunfx::KindNone;
+}
+constexpr const char kFourEffect[] = "a sun effect or the screen dirt inside the forward pass";
 // Null: every target both outers draw into has outer R's own copy (asked for where not).
 const char* FourSharedWhy() {
     FourState& f = g_four;
@@ -6467,6 +6537,7 @@ const char* FourFwdWhy() {
     if (!f.on || !f.forward || f.observe) return "";
     if (f.gbuf != g_frame) return "outer R's G-buffer did not come from outer L";
     if (g.hold > g_frame) return "a pause after a stop";
+    if (f.litBad == g_frame) return kFourLitDepth;
     if (!g_ssaoVt || !g_phase2Vt || !g_phase3Vt || !g_phase3BuildVt) return "a task of the forward pass was not found";
     if (const char* why = LiveWanted(0)) return *why ? why : "the live forward pass is off (mvr_forward)";
     if (!TwinsReady()) return "focus R's own clones are not made yet";
@@ -7138,6 +7209,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (p.four == 2 && call->instances > 1) return kFourInstances;
     if (!d.vs) return kFourNoVs;
     if (p.lt) FourFill(c);
+    if (p.live && FourEffect()) return kFourEffect;
     if (p.live)
         if (const char* why = FourForwardFill(c)) return why;
     // PSSetShader binds the game's shader: ours goes back over it.
@@ -7926,6 +7998,13 @@ bool FourSkipsR(uintptr_t vt) {
                 ++st->would;
             else
                 AddReason(st->reasons, why);
+            if (!f.forward) continue;
+            const FourGate& gf = f.g[GateF];
+            if (g.okFrame == g_frame && gf.okFrame == g_frame)
+                ++st->fwdWould;
+            else
+                AddReason(st->fwdReasons, gf.okFrame == g_frame ? "the G-buffer pass could not" :
+                          gf.whyFrame == g_frame && !gf.why.empty() ? gf.why : "outer L's forward pass was not watched");
         }
         return false;
     }
@@ -7951,7 +8030,13 @@ bool FourSkipsR(uintptr_t vt) {
     if (vt == g_ssaoVt || vt == g_phase2Vt) return f.litGiven == g_frame || f.fwd == g_frame;
     if ((g_phase3Vt && vt == g_phase3Vt) || (g_phase3BuildVt && vt == g_phase3BuildVt)) return f.fwd == g_frame;
     if (vt != g_phase1Vt) return false;
-    for (FourStats* st : {&f.st, &f.tot}) ++st->frames;
+    for (FourStats* st : {&f.st, &f.tot}) {
+        ++st->frames;
+        if (!f.forward || f.fwd == g_frame) continue;
+        const FourGate& gf = f.g[GateF];
+        AddReason(st->fwdReasons, f.buildSkip != g_frame ? "the G-buffer pass did not" :
+                  gf.whyFrame == g_frame && !gf.why.empty() ? gf.why : "outer L's forward pass did not draw outer R");
+    }
     if (f.buildSkip != g_frame) {
         const FourGate& g = f.g[GateG];
         const std::string why = g.whyFrame == g_frame && !g.why.empty() ? g.why : "outer L's G-buffer pass did not draw outer R";
@@ -8134,6 +8219,7 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         }
         if (l.done) return FourLookNote(kFourLtLate);
     }
+    if (l.fwd && FourEffect()) FourLookNote(kFourEffect);
     if (l.fwd && gamePs) {
         const mvrps::Info info = mvrps::InfoOfRt(gamePs);
         if (info.msDims) return FourLookNote("a pixel shader that reads a multisampled texture's size");
@@ -8258,9 +8344,25 @@ void FourWatchTargets() {
         ++g_four.g[GateG].watchArrays;
     }
 }
+void FourLogShared() {
+    FourState& f = g_four;
+    if (f.sharedLogged || f.shared.empty()) return;
+    f.sharedLogged = true;
+    std::string s;
+    for (const FourShared& t : f.shared) {
+        const D3D11_TEXTURE2D_DESC d = SeenDescOf(t.res);
+        char b[96];
+        snprintf(b, sizeof(b), "%s%u x %u fmt %d x%u (%s%s%s)", s.empty() ? "" : ", ", d.Width, d.Height, (int)d.Format, d.SampleDesc.Count,
+                 t.in & SharedG ? "G" : "", t.in & SharedLit ? "L" : "", t.in & SharedFwd ? "F" : "");
+        s += b;
+    }
+    Log("MVR four views: %zu targets both outers draw into (G-buffer, SSAO and lights, forward), outer R's own copy each: %s", f.shared.size(),
+        s.c_str());
+}
 void FourWatchEnd(int gate) {
     FourState& f = g_four;
     FourGate& g = f.g[gate];
+    if (gate == GateF) FourLogShared();
     f.watching = false;
     g.watchNext = g_frame + 1;
     if (!f.look.draws) {
@@ -8313,7 +8415,7 @@ void FourFrameStart(bool clonesNew) {
     f.checkTask = nullptr;
     g_four_rightIn = false;
     f.note = 0;
-    f.noteTask = nullptr;
+    f.noteTask = f.fwdTask = nullptr;
     for (FourGate& g : f.g) {
         if (&g == &f.g[GateF] && !f.forward) break;
         g.watch = g_enabled && (f.observe || (!g.ready && g_frame >= g.watchNext && !f.fault && g.hold <= g_frame));
@@ -9670,6 +9772,11 @@ TestFourState TestFourGet() {
     t.litGiven = s.litGiven;
     t.fwd = s.fwd;
     t.fwdDraws = s.fwdDraws;
+    t.fwdWould = s.fwdWould;
+    t.litDraws = s.litDraws;
+    t.litWrites = s.litWrites;
+    for (int e = 0; e < 2; ++e)
+        for (int k = 0; k < 3; ++k) t.effectsIn += s.effects[e][1][k], t.effectsOut += s.effects[e][0][k];
     t.fwdStops = g_four.g[GateF].stops;
     t.fwdWhy = g_four.g[GateF].whyFrame == g_frame ? g_four.g[GateF].why : g_four.g[GateF].watchBad;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
@@ -9866,7 +9973,12 @@ bool BeforeTask(uint8_t* task, int group) {
                       : g_phase3Vt && vt == g_phase3Vt               ? SharedFwd
                                                                      : 0;
         g_four.noteTask = task;
+        g_four.litAsk = FourLitWatched();
+        g_four.litDsv = false;
+        if (g_four.litAsk && vt == g_phase2Vt)
+            for (FourStats* st : {&g_four.st, &g_four.tot}) ++st->litSeen;
     }
+    if (g_four.forward && group <= kOuterR) g_four.fwdTask = g_phase3Vt && vt == g_phase3Vt ? task : nullptr;
     if (group == kOuterL && g_four.g[GateG].watch && ((g_ltRenderVt && vt == g_ltRenderVt) || vt == g_phase1Vt)) {
         g_four.watching = EnsureGpu(Imm());
         g_four.watchedLt = g_four.watchedLt || vt == g_ltRenderVt;
@@ -9877,6 +9989,11 @@ bool BeforeTask(uint8_t* task, int group) {
         g_four.watching = EnsureGpu(Imm());
         g_four.watchTask = task;
         if (g_four.watching) FourLookStart(false, true);
+        if (g_four.observe) {
+            const char* why = !g_ssaoVt || !g_phase2Vt || !g_phase3BuildVt ? "a task of the forward pass was not found" : LiveWanted(0);
+            g_four.g[GateF].modesOk = !why;
+            if (why) FourWhyNot(GateF, *why ? why : "the live forward pass is off (mvr_forward)");
+        }
     }
     if (group == kOuterR && (g_rSkip.on || g_rSkip.gbuf == g_frame)) {
         bool skipR = false;
@@ -10082,6 +10199,7 @@ void AfterTask(uint8_t* task) {
     }
     if (g_ff.task && task == g_ff.task) FocusForwardEnd();
     if (g_four.note && task == g_four.noteTask) g_four.note = 0;
+    if (task == g_four.fwdTask) g_four.fwdTask = nullptr;
     if (task == g_four.checkTask) g_four.checkTask = nullptr;
     struct WatchEnd {
         uint8_t* task;
@@ -10296,6 +10414,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
     if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted bind", [&] {
         for (UINT i = 0; i < n && rtv; ++i) FourNoteTarget(rtv[i]);
         FourNoteTarget(dsv);
+        if (FourLitWatched()) {
+            g_four.litAsk = false;
+            g_four.litDsv = FourGbufDsv(dsv) && !DsvReadOnly(dsv);
+        }
     });
     if (g_track && !t_internal && c == Imm()) {  // B9d: an early run's writes into focus's clones
         for (UINT i = 0; i < n && rtv; ++i) NoteWritten(rtv[i]);
@@ -10617,7 +10739,10 @@ ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView*
         if (r.Get() == g_fwdPair[g_p.eye & 1][1]) g_p.depthWritten = true;
     }
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
-    if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted clear", [&] { FourNoteTarget(v); });
+    if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted clear", [&] {
+        FourNoteTarget(v);
+        if (FourLitWatched()) FourLitClear(v);
+    });
     StartAtClear(c, v);
     if (!InPass(c) || !v) return v;
     if (g_p.forward && !OuterSize(v) && !OtherCopyView(v)) {
@@ -10673,6 +10798,10 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             });
         }
     }
+    if (g_four.forward && !t_internal && c == Imm()) FourGuard("the four views' counters", [&] {
+        FourCountEffect();
+        if (FourLitWatched()) FourLitDraw(c);
+    });
     if (g_p.fwdT && g_p.halfBound && !t_internal && c == Imm()) ++g_p.halfDraws;
     if (g_p.fwdT && g_p.lateColorBound && !t_internal && c == Imm()) ++g_p.lateColorDraws;
     if (g_ff.task && !t_internal && c == Imm()) {
@@ -11198,8 +11327,8 @@ void LogStats(bool totals) {
         }
         const auto per = [](double sum, uint64_t n) { return n ? sum / (double)n : 0.0; };
         if (g_four.observe) {
-            Log("MVR four views%s (mvr_four_views 2, only watched): %llu of %llu frames could come from outer L's passes, %llu not%s%s%s; %s",
-                totals ? " (session)" : "", (unsigned long long)v.would, (unsigned long long)v.frames,
+            Log("MVR four views%s (mvr_four_views %d, only watched): %llu of %llu frames could come from outer L's passes, %llu not%s%s%s; %s",
+                totals ? " (session)" : "", GetFourViews(), (unsigned long long)v.would, (unsigned long long)v.frames,
                 (unsigned long long)(v.frames - v.would), why.empty() ? "" : " (", why.c_str(), why.empty() ? "" : ")",
                 fourviews::Describe().c_str());
         } else {
@@ -11212,6 +11341,33 @@ void LogStats(bool totals) {
             (unsigned long long)v.falls, per((double)v.draws, v.ran), per((double)v.ltDraws, v.ran), per((double)v.tailDraws, v.ran),
             per((double)v.sunDraws, v.ran), per(v.passMs, v.ran), per(v.oldMs, v.oldPasses), per(v.ltMs, v.ran), per(v.giveMs, v.ran),
             fourviews::Describe().c_str());
+        }
+        if (g_four.forward || v.lit) {
+            std::string fwhy;
+            for (const Reason& r : v.fwdReasons)
+                fwhy += (fwhy.empty() ? "" : "; ") + r.text + " " + std::to_string(r.n);
+            if (!fwhy.empty()) fwhy = " (" + fwhy + ")";
+            if (g_four.observe)
+                Log("MVR four views%s, forward pass (mvr_four_views 4, only watched): %llu of %llu frames could draw every view, %llu not%s",
+                    totals ? " (session)" : "", (unsigned long long)v.fwdWould, (unsigned long long)v.frames,
+                    (unsigned long long)(v.frames - v.fwdWould), fwhy.c_str());
+            else
+                Log("MVR four views%s, forward pass (mvr_four_views 3): outer R from outer L's pass in %llu of %llu frames, its own pass in "
+                    "%llu%s; outer R's early SSAO and lights in %llu frames, given back to its group in %llu; per frame: draws with every "
+                    "view %.0f; CPU: the pass %.3f ms, outer R's early SSAO and lights %.3f",
+                    totals ? " (session)" : "", (unsigned long long)v.fwd, (unsigned long long)v.frames,
+                    (unsigned long long)(v.frames - std::min(v.fwd, v.frames)), fwhy.c_str(), (unsigned long long)v.lit,
+                    (unsigned long long)v.litGiven, per((double)v.fwdDraws, v.fwd), per(v.fwdMs, v.fwd), per(v.litMs, v.lit));
+            const auto& e = v.effects;
+            Log("MVR four views%s, what the forward pass takes for granted: SSAO and lights of outer L in %llu frames, %llu draws, %llu with a "
+                "writable G-buffer depth, %llu that write it (must be 0); draws of rays / flare / screen dirt inside CPhase3Render: outer L "
+                "%llu / %llu / %llu, outer R %llu / %llu / %llu (must be 0), outside it: outer L %llu / %llu / %llu, outer R %llu / %llu / %llu",
+                totals ? " (session)" : "", (unsigned long long)v.litSeen, (unsigned long long)v.litDraws, (unsigned long long)v.litDepth,
+                (unsigned long long)v.litWrites, (unsigned long long)e[0][1][0], (unsigned long long)e[0][1][1],
+                (unsigned long long)e[0][1][2], (unsigned long long)e[1][1][0], (unsigned long long)e[1][1][1],
+                (unsigned long long)e[1][1][2], (unsigned long long)e[0][0][0], (unsigned long long)e[0][0][1],
+                (unsigned long long)e[0][0][2], (unsigned long long)e[1][0][0], (unsigned long long)e[1][0][1],
+                (unsigned long long)e[1][0][2]);
         }
         for (FourBlock& b : g_four.blocks) {
             if (!totals && b.n == b.shown) continue;

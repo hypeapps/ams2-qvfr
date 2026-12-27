@@ -39,6 +39,11 @@ constexpr double kPixelNote = 0.5;     // a vertex moved further than this: the 
 constexpr double kNearObject = 0.3;    // metres
 constexpr UINT kMaxVertices = 8u << 20;      // bytes of a vertex buffer that is still copied for its bones
 constexpr uint64_t kMaxMeshes = 32u << 20;   // bytes of a task's meshes
+// Whether these follow the eye decides if one draw may use the left eye's for both: how often they are read and equal is
+// reported even where nothing differs.
+constexpr const char* kWatched[] = {"mirrorsVOffset", "mirror1Pos", "mirror2Pos", "mirror3Pos", "mirror4Pos", "ambientShadowStrength",
+                                    "distancefadeparams", "emissionControl", "frameTransition", "frameA", "frameB", "dustiness",
+                                    "angularVelocity", "axialRotation"};
 constexpr UINT kBoneBytes = 48, kInstanceBytes = 64;  // an entry of boneTransforms, InstanceData
 constexpr size_t kMaxCandidates = 250000;    // left times right draws of one mesh; above: paired by their place
 
@@ -652,6 +657,20 @@ double Differ(const TaskData& tl, const ReadDraw& l, const TaskData& tr, const R
     return numbers ? sum / numbers : 0;
 }
 
+// The non-camera constants a draw reads, by the name Differ gives them, once per draw.
+void CountReads(const ReadDraw& d, std::map<std::string, size_t>& read) {
+    std::set<std::string> names;
+    for (int stage = 0; stage < 2; ++stage) {
+        if (!d.reads[stage]) continue;
+        for (const auto& c : d.reads[stage]->constants) {
+            const int s = SlotIndex(c.slot);
+            const Field* f = s < 0 ? nullptr : FieldAt(s, c.at);
+            if (s >= 0 && !(f && f->camera) && !c.name.empty()) names.insert((stage ? "PS " : "VS ") + c.name);
+        }
+    }
+    for (const std::string& n : names) ++read[n];
+}
+
 // worldViewProj of the right eye from the left eye's, as the shader patch makes it.
 M4 RightClip(const M4& left, const dxbc::EyeMatrices& m) {
     M4 got;
@@ -810,7 +829,7 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
 
     size_t alone = 0, equal = 0, moved = 0, onlyUnused = 0, noted = 0, objects = 0;
     Diffs diffs;
-    std::map<std::string, size_t> kinds, single;
+    std::map<std::string, size_t> kinds, single, read;
     std::vector<double> moves, movesAway, movesFirst;
     std::vector<std::string> notes;
     double apart = 0;
@@ -825,6 +844,7 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
         Diffs own;
         bool unused = false;
         Differ(tl, a, tr, b, &own, &unused);
+        CountReads(a, read);
         equal += own.empty();
         onlyUnused += own.empty() && unused;
         if (!own.empty()) {
@@ -894,6 +914,18 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
         char line[200];
         snprintf(line, sizeof(line), "    differs: %s in %zu draws, by up to %.3g (%.7g / %.7g)", name.c_str(), d.draws, d.most, d.l, d.r);
         LogRaw(line);
+    }
+    for (const auto& [name, n] : read) {
+        const std::string field = name.substr(3, name.find('[') == std::string::npos ? std::string::npos : name.find('[') - 3);
+        if (std::none_of(std::begin(kWatched), std::end(kWatched), [&](const char* w) { return field == w; })) continue;
+        const auto d = diffs.find(name);
+        const size_t differ = d == diffs.end() ? 0 : d->second.draws;
+        char line[200];
+        snprintf(line, sizeof(line), "    of the eye or not: %s read in %zu draws, equal in both eyes in %zu, difference up to %.3g", name.c_str(),
+                 n, n - std::min(n, differ), differ ? d->second.most : 0.0);
+        LogRaw(line);
+        g_result.watchedReads += n;
+        g_result.watchedEqual += n - std::min(n, differ);
     }
     auto list = [](const std::map<std::string, size_t>& lines, const char* what) {
         std::vector<std::pair<size_t, std::string>> v;

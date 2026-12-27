@@ -99,11 +99,15 @@ void SetBonnetOneImage(bool on);
 // had it last (not referenced; null: not known, all views then read outer L's); one: the left eye's views read it too. False:
 // the setting is off, each view reads the image of its own eye, which is not known here.
 bool BonnetForViews(ID3D11ShaderResourceView*& right, bool& one);
+// The effect of the pixel shader bound now that goes over the whole picture (rays, flare, screen dirt; else KindNone), and the
+// eye group running now (-1: none).
+enum Kind : int;
+Kind ScreenEffect(int& group);
 // Outer R's group ended without car paint draws of its own: its image is of this frame, as if they had read it.
 void KeepBonnet();
 
 // qvfr_proxy_smoke --sun-fx: hooks on the test device and pixel shaders registered as effect shaders.
-enum Kind { KindNone = 0, KindRays = 1, KindFlare = 2, KindBonnet = 3, KindDirt = 4 };
+enum Kind : int { KindNone = 0, KindRays = 1, KindFlare = 2, KindBonnet = 3, KindDirt = 4 };
 bool TestInstall(ID3D11Device* dev, ID3D11DeviceContext* ctx);
 void TestRegister(ID3D11PixelShader* ps, Kind kind);
 struct TestState {

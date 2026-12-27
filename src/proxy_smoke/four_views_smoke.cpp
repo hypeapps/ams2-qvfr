@@ -523,7 +523,7 @@ void MakeFrame(const World& w, double cant) {
 
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds, glass, display;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, fwdSun, gSelf, ao, over, lights, paint, clouds, glass, display;
     Tex screen;  // a cockpit display's texture
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
@@ -540,6 +540,8 @@ struct Extra {
     bool refusedG = false, refusedLt = false, refusedTail = false, newShader = false, clouds = true;
     bool selfRead = false;            // the G-buffer pass: a pixel shader that reads globalTexture0
     bool refusedFwd = false, refusedHalf = false;  // the forward pass: its last draw, the one into the target of half the size
+    bool litDepth = false;                         // the lights write the G-buffer's depth
+    bool effect = false;                           // the forward pass's last draw has the pixel shader of the sun's rays
     bool display = false;                          // the forward pass draws a cockpit display last
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
@@ -743,7 +745,9 @@ void DrawLights(const Set& s) {
     c->OMSetBlendState(k.mul.Get(), nullptr, ~0u);
     c->PSSetShaderResources(7, 1, s.x[Ao].srv.GetAddressOf());
     Shade(k.plain.Get(), k.over.Get());
+    if (g_extra.litDepth) c->OMSetDepthStencilState(k.less.Get(), 0);
     c->Draw(3, 0);
+    if (g_extra.litDepth) c->OMSetDepthStencilState(k.off.Get(), 0);
     c->PSSetShaderResources(7, 1, none);
     c->OMSetBlendState(nullptr, nullptr, ~0u);
     c->OMSetRenderTargets(1, s.x[Lit].rtv.GetAddressOf(), nullptr);
@@ -801,7 +805,7 @@ void DrawForward(int e, const Set& s) {
     c->PSSetShaderResources(9, 1, s.x[Lit].srv.GetAddressOf());
     for (const int o : {0, 1, 4}) {
         Window(false, 13, f.object[e][o][0], 464);
-        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : k.fwd.Get());
+        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : o == 4 && g_extra.effect ? k.fwdSun.Get() : k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
     }
     ID3D11ShaderResourceView* none = nullptr;
@@ -1227,7 +1231,7 @@ bool MakeShaders() {
     };
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
-    ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSGself", s.gSelf);
+    ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSFwd", s.fwdSun), ps("PSGself", s.gSelf);
     ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass), ps("PSDisplay", s.display);
     {
         ok = ok && Make(s.screen, 300, 170, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -1431,6 +1435,24 @@ int RunFourViewsSmoke() {
             printf("    outer R  forward        %.3f%% of the pixels\n", 100 * Differ(oldDepth.view[1][Fwd], fourDepth.view[1][Fwd], Fwd));
             check(Drawn(fourDepth, 0) && Same(oldDepth, fourDepth, kLimit, false), "all four views, the forward pass of outer R too");
         }
+        g_gameDepth = false;
+        mp::TestDepthBias(0, 0, false);
+        mp::SetFourViews(4);
+        {
+            const mp::TestFourState was = mp::TestFourGet();
+            RunFrame();
+            bool same = true;
+            std::fill(std::begin(w.want), std::end(w.want), false);
+            for (int i = 0; i < 6; ++i) same = same && (i > 1 ? Drawn(RunFrame(), 1) : Same(old, RunFrame(), 0, false, true));
+            const mp::TestFourState seen = mp::TestFourGet();
+            check(same && seen.ran == was.ran && seen.fwd == was.fwd && seen.lit == was.lit && std::none_of(std::begin(w.want), std::end(w.want), [](bool x) { return x; }),
+                  "the forward pass only watched too: the old way bit for bit, no copies of outer R's own asked for");
+            printf("  %llu of %llu watched frames could have had the forward pass too; lights %llu draws, %llu write depth%s%s\n", seen.fwdWould - was.fwdWould,
+                   seen.frames - was.frames, seen.litDraws - was.litDraws, seen.litWrites - was.litWrites, seen.fwdWhy.empty() ? "" : "; ", seen.fwdWhy.c_str());
+            check(seen.fwdWould > was.fwdWould && seen.litDraws > was.litDraws && seen.litWrites == was.litWrites && seen.effectsIn == was.effectsIn && seen.blocks.empty(),
+                  "and no obstacle is found");
+            for (const auto& b : seen.blocks) printf("    %s\n", b.text.c_str());
+        }
         // The forward pass too: outer R's SSAO and lights run in outer L's group. One set of matrices draws all, so the depths
         // need nothing behind them and every image compares.
         mp::SetFourViews(false);
@@ -1585,6 +1607,45 @@ int RunFourViewsSmoke() {
         const std::string on = w == &plain ? " (single textures)" : w == &arrays ? " (arrays)" : " (DLSS SR)";
         endsForward(("A refused shader in the forward pass" + on).c_str(), *w, [](bool x) { g_extra.refusedFwd = x; }, true);
         endsForward(("A refused shader in the forward pass's target of half the size" + on).c_str(), *w, [](bool x) { g_extra.refusedHalf = x; }, true);
+    }
+    qvfr::sunfx::TestRegister(g_s.fwdSun.Get(), qvfr::sunfx::KindRays);
+    endsForward("The sun's rays inside the forward pass", arrays, [](bool x) { g_extra.effect = x; }, true);
+    printf("Lights that write the depth\n");
+    {
+        Use(arrays);
+        MakeFrame(arrays, 0);
+        mp::TestDepthBias(-1, 0, false);
+        g_gameDepth = g_noDepths = true;
+        mp::SetFourViews(false);
+        g_extra.litDepth = true;
+        RunFrame();
+        const Shot old = RunFrame();
+        g_extra.litDepth = false;
+        mp::SetFourViews(3);
+        if (check(WarmUpForward() > 0, "the forward pass with four views")) {
+            const mp::TestFourState was = mp::TestFourGet();
+            g_extra.litDepth = true;
+            const Shot hit = RunFrame();
+            const mp::TestFourState now = mp::TestFourGet();
+            printf("  reason: %s\n", now.fwdWhy.c_str());
+            check(Drawn(hit, 0) && now.litWrites == was.litWrites + 1 && now.fwd == was.fwd, "outer R runs its own lights and forward pass in the same frame");
+            check(Same(old, hit, kLimit, false), "no view misses anything");
+            check(!WarmUpForward(60), "and as long as they do");
+            g_extra.litDepth = false;
+            check(WarmUpForward(400) > 0, "then from outer L again");
+        }
+        mp::SetFourViews(4);
+        g_extra.litDepth = g_extra.effect = true;
+        RunFrame();
+        const mp::TestFourState was = mp::TestFourGet();
+        RunFrame();
+        const mp::TestFourState now = mp::TestFourGet();
+        check(now.litWrites == was.litWrites + 1 && now.effectsIn == was.effectsIn + 2 && now.fwdWould == was.fwdWould && now.would == was.would + 1,
+              "only watched: both are counted, the forward pass could not, the G-buffer could");
+        g_extra = Extra{};
+        mp::SetFourViews(false);
+        mp::TestDepthBias(0, 0, false);
+        g_gameDepth = g_noDepths = false;
     }
     for (const int draw : {17, 18, 19, 20}) {
         endsForward(("An exception at draw " + std::to_string(draw)).c_str(), arrays, [&](bool x) {
@@ -1791,7 +1852,7 @@ int RunFourViewsSmoke() {
         printf("  debug layer: %u warnings, %u expected linkage reports\n", shown, linkage);
         check(!shown, "the debug layer has no warnings");
     }
-    mp::SetFourViews(2);
+    mp::SetFourViews(4);
     RunFrame();
     mp::LogStats(true);
     mp::SetFourViews(false);

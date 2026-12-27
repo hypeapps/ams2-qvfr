@@ -579,6 +579,9 @@ struct TestFourState {
     std::vector<Block> blocks;
     unsigned long long lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those its group got back
     unsigned long long fwd = 0, fwdDraws = 0;  // frames whose forward pass drew every view, its draws
+    unsigned long long fwdWould = 0;               // observe: frames whose forward pass too could have drawn every view
+    unsigned long long litDraws = 0, litWrites = 0;  // draws of outer L's SSAO and lights, those that write the G-buffer's depth
+    unsigned long long effectsIn = 0, effectsOut = 0;  // rays, flare and screen dirt of both outers, inside CPhase3Render or not
     unsigned fwdStops = 0;
     std::string fwdWhy;
 };

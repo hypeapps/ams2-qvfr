@@ -130,6 +130,7 @@ cbuffer Bones : register(b1) { row_major float3x4 boneTransforms[80]; };
 cbuffer InstanceDataBuffer : register(b2) { row_major float4x4 InstanceData[40]; };
 cbuffer COMMON_BUFFER2 : register(b12) { row_major float4x4 view; row_major float4x4 viewI; row_major float4x4 projMatrix; };
 cbuffer COMMON_BUFFER1 : register(b13) { row_major float4x4 worldViewProj; };
+cbuffer Mirrors : register(b9) { float4 mirrorsVOffset; };
 float4 bones(float4 p : POSITION, uint4 b : BLENDINDICES) : SV_Position {
   float3 q = 0;
   for (int i = 0; i < 4; ++i) q += 0.25 * mul(boneTransforms[b[i]], p);
@@ -138,7 +139,7 @@ float4 bones(float4 p : POSITION, uint4 b : BLENDINDICES) : SV_Position {
 float4 instances(float4 p : POSITION, uint n : SV_InstanceID) : SV_Position {
   return mul(mul(float4(mul(p, InstanceData[n]).xyz, 1), view), projMatrix);
 }
-float4 plain(float4 p : POSITION) : SV_Position { return mul(p, worldViewProj); }
+float4 plain(float4 p : POSITION) : SV_Position { return mul(p, worldViewProj) + mirrorsVOffset * 0.001; }
 )";
 
 constexpr UINT kCars = 6;
@@ -199,6 +200,7 @@ bool RunMeshes(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1
             for (int b = 0; b < 5; ++b)
                 for (int c = 0; c < 12; ++c) bone[b * 12 + c] = b < 3 ? (float)(c % 5 == 0) + 0.01f * i : 1000.0f * e + c;
             if (wrongBone && e && i == 1) bone[2 * 12 + 3] += 0.5f;
+            ((float*)(o + 256))[0] = wrongBone && e ? 0.06f : 0;  // mirrorsVOffset
             float* instance = (float*)(o + 1024);
             for (int n = 0; n < 40; ++n)
                 for (int c = 0; c < 16; ++c) instance[n * 16 + c] = n < 2 && c % 4 != 3 ? (float)n + c : 77.0f * e + c;
@@ -233,6 +235,7 @@ bool RunMeshes(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1
         window(12, kCamWindow, kCamWindow);
         draw(0, kCars + 1, "DrawIndexed", 3, 3, 3);
         window(12, 0, kCamWindow);
+        window(9, 2 * kCamWindow + (kCars + 1) * kCar + 256, 256);
         draw(2, kCars + 1, "DrawIndexed", 3, 3, 3);
         qvfr::eyeconsts::TaskEnd();
     }
@@ -301,9 +304,10 @@ int RunEyeConsts() {
                r.readNoMesh, r.pixelsPatch);
         check(r.readPairs == kCars + 2 && !r.readAlone && !r.readNoMesh && r.readMoved == 2, "the cars are paired by their place");
         check(r.pixelsPatch < 0.05, "each camera's matrices keep the right eye's vertices in place");
+        check(r.watchedReads == 1 && r.watchedEqual == (wrongBone ? 0u : 1u), "the watched constant is counted, equal or not");
         check(r.cameras == 2 && r.stale == 1, "the second camera and the draw with an old window found");
         if (wrongBone)
-            check(r.readEqual == kCars + 1 && r.readDiffs == 1, "another bone that the mesh uses is found");
+            check(r.readEqual == kCars && r.readDiffs == 2, "another bone that the mesh uses and the mirrors' constant are found");
         else
             check(r.readEqual == kCars + 2 && r.readUnused == kCars + 1 && !r.readDiffs, "entries nobody uses do not count");
     }

@@ -1339,6 +1339,10 @@ void SetPsRaw(ID3D11DeviceContext* c, ID3D11PixelShader* ps) {
     else
         c->PSSetShader(ps, nullptr, 0);
 }
+Kind ScreenEffect(int& group) {
+    group = g_group.load(std::memory_order_relaxed);
+    return g_curKind == KindRays || g_curKind == KindFlare || g_curKind == KindDirt ? g_curKind : KindNone;
+}
 ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c) {
     // The hook sees the game's calls only when its device uses the hooked functions (CheckContext). A fault that stops
     // the sun effects (g_dead) does not stop the hook.
