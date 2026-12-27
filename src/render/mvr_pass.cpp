@@ -460,14 +460,15 @@ struct Saved {
     }
 };
 
-bool CornerKeyBound();  // below
+ID3D11Buffer* Slot3Rows();  // below
 
 // One full-screen triangle with the module's VS into the bound targets over w x h.
 void FullScreen(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11DepthStencilState* dss, UINT w, UINT h) {
     Internal in;
     // B20 K4: the module's VS goes through the VS patch too (mvr_vs), so inside a pass in the corner layout (view 0's
-    // key in VS slot 3) it would get view 0's transform into the corner: slot 3 empty for the draw.
-    const bool key = CornerKeyBound();
+    // key in VS slot 3) it would get view 0's transform into the corner, and with four views slot 3 holds other rows: empty
+    // for the draw.
+    ID3D11Buffer* const key = Slot3Rows();
     if (key) {
         ID3D11Buffer* none = nullptr;
         c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &none);
@@ -485,10 +486,7 @@ void FullScreen(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11DepthStenci
     c->OMSetDepthStencilState(dss, 0);
     c->RSSetState(g_g.rs.Get());
     c->Draw(3, 0);
-    if (key) {
-        ID3D11Buffer* cb = g_g.rowsCb.Get();
-        c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);
-    }
+    if (key) c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &key);
 }
 
 // The depth of slice 1's corner (w x h) into `dsv` (`ps`: PSDepth by default, PSDepthMs for a multisampled depth;
@@ -660,6 +658,7 @@ struct Pass {
     std::string tailSeq;      // the tail's binds and draws (logged for the first passes with late binds)
     unsigned tailDraws = 0;   // draws since the latest tail bind
     bool lateBound = false;   // the latest tail bind holds an outer-size target
+    bool fourOne = false;     // one of the four views alone goes out now (OneViewIntoSlice1)
     unsigned lateDraws = 0;   // draws with an outer-size target bound in the tail (they would miss focus)
     bool failed = false;
     std::string why;
@@ -764,6 +763,7 @@ void FourFrameStart(bool clonesNew);
 void FourRelease();
 bool g_ltOuters = false;  // the live track pass draws the two outers only (focus's maps come from early runs)
 bool g_drawHooks = false;  // every hook the four views need is in place
+bool g_testVerify = false;  // the smoke's: FourVerify in every state track mode
 int g_testFourFault = 0;   // the smoke's: an exception at the n-th draw with several views
 NativeFn g_scratchFn = nullptr;  // the smoke's stand-in for clones::IsScratchArray
 bool IsScratch(ID3D11Resource* r) { return g_scratchFn ? g_scratchFn(r) : clones::IsScratchArray(r); }
@@ -2480,6 +2480,7 @@ ID3D11Buffer* g_cb3 = nullptr;  // PS slot 3 of the immediate context as the hoo
 uint32_t g_cb3Epoch = 0, g_cbEpoch = 1;
 struct TrackStats {
     uint64_t checks = 0, misPs = 0, misCb = 0, misSrv = 0, cbReads = 0;
+    uint64_t fourChecks = 0, misFour = 0;  // draws with four views (FourVerify)
 };
 TrackStats g_trk, g_trkTot;
 // The forward pass's latest screen texture view per t21..t25 slot and its focus view (CloneSrv; the game view is held
@@ -6655,6 +6656,9 @@ ID3D11VertexShader* FourVs(ID3D11VertexShader* vs) {
     return d.vsBound;
 }
 
+// The module's rows in VS slot 3 that would move a full-screen triangle of its own (null: none there that do).
+ID3D11Buffer* Slot3Rows() { return t_pass && g_p.four ? g_fd.vsCb : CornerKeyBound() ? g_g.rowsCb.Get() : nullptr; }
+
 // From the constant buffer hooks: a bind that reaches slot 12.
 void FourCb(int stage, UINT start, UINT num, ID3D11Buffer* const* b, const UINT* first, const UINT* cnt) {
     constexpr UINT kSlot = fourviews::kCameraSlot;
@@ -6717,6 +6721,7 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     c->VSGetShader(&vs, nullptr, nullptr);
     if (vs) vs->Release();
     if (ID3D11VertexShader* use = FourVs(vs); use != vs) o_vsSet(c, use, nullptr, 0);
+    sunfx::CurrentPs(c);  // while it is still the game's: known from here on without reading back
     d.vsCb = d.base.vs;
     o_vsCb(c, mvrvs::kCbSlot, 1, &d.vsCb);
     p.four = views;
@@ -6760,11 +6765,12 @@ void FourLeave(ID3D11DeviceContext* c) {
     Pass& p = g_p;
     FourDraws& d = g_fd;
     if (!p.four) return;
+    ID3D11PixelShader* const gamePs = sunfx::CurrentPs(c);
     p.four = 0;
     Internal in;
     clones::RawScope raw;
-    if (d.vsBound != d.gameVs) o_vsSet(c, d.gameVs, nullptr, 0);
-    if (d.psKnown) sunfx::SetPsRaw(c, sunfx::CurrentPs(c));
+    o_vsSet(c, d.gameVs, nullptr, 0);
+    sunfx::SetPsRaw(c, gamePs);
     if (d.texBound) {
         ID3D11ShaderResourceView* none[kFourTex] = {};
         c->PSSetShaderResources(mvrps::kTexBase, kFourTex, none);
@@ -6830,8 +6836,10 @@ const char* FourShaderWhy(const fourviews::Shader& s, const char* kind) {
         g_fourSoft = true;
         return "a shader's patch is being made";
     }
-    snprintf(text, sizeof(text), "%s %s: %s", kind, s.sum,
-             s.state == fourviews::State::Missing ? "not seen when the game made it" : s.why);
+    if (s.state == fourviews::State::Missing)
+        snprintf(text, sizeof(text), "a %s that is not known as one of the game's (one of the mod's own, or made before the hooks)", kind);
+    else
+        snprintf(text, sizeof(text), "%s %s: %s", kind, s.sum, s.why);
     return text;
 }
 // A draw of the tail that goes out once per eye: the shader that reads more of the eye than the sun's place; null: none.
@@ -7547,8 +7555,52 @@ void FourBeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     });
 }
 bool FourPass(ID3D11DeviceContext* c) { return t_pass && !t_internal && g_p.four && !g_fourPlain && c == Imm(); }
+// mvr_state_track 2: what a draw with several views goes out with against what this module believes is bound. The module's own
+// work between two draws of the game (a display's second draw, a depth pass) must leave all of it as it was.
+void FourVerify(ID3D11DeviceContext* c) {
+    const Pass& p = g_p;
+    const FourDraws& d = g_fd;
+    if (!d.psKnown || !g_g.c1) return;
+    std::string bad;
+    const auto add = [&](bool wrong, const char* what) {
+        if (wrong) bad += (bad.empty() ? "" : ", ") + std::string(what);
+    };
+    ComPtr<ID3D11VertexShader> vs;
+    c->VSGetShader(&vs, nullptr, nullptr);
+    add(vs.Get() != d.vsBound, "vertex shader");
+    add(GetPs(c) != d.psBound, "pixel shader");
+    add(sunfx::CurrentPs(c) != d.gamePs, "the game's pixel shader");
+    ComPtr<ID3D11Buffer> b;
+    c->VSGetConstantBuffers(mvrvs::kCbSlot, 1, &b);
+    add(b.Get() != (p.fourOne ? g_g.keyRows.Get() : d.vsCb), "VS slot 3");
+    if (d.ps && d.ps->state == fourviews::State::Ready && !d.overlay) add(GetCb3(c) != d.psCb, "PS slot 3");
+    for (int s = 0; s < 2; ++s) {
+        ComPtr<ID3D11Buffer> w;
+        UINT first = 0, num = 0;
+        if (s)
+            g_g.c1->PSGetConstantBuffers1(fourviews::kCameraSlot, 1, &w, &first, &num);
+        else
+            g_g.c1->VSGetConstantBuffers1(fourviews::kCameraSlot, 1, &w, &first, &num);
+        add(w.Get() != d.win[s].b || (w && first != d.win[s].first), s ? "PS slot 12" : "VS slot 12");
+    }
+    UINT n = 0;
+    c->RSGetViewports(&n, nullptr);
+    add(n != p.four, "viewports");
+    for (unsigned k = 0; k < fourviews::kTextures && d.ps && d.ps->state == fourviews::State::Ready && !d.overlay; ++k)
+        if (d.ps->slot[k] != mvrps::kNoSlot) {
+            add(GetSrv(c, d.ps->slot[k]) != clones::PsView(c, d.ps->slot[k]), "a screen texture");
+            for (unsigned v = 0; v + 1 < p.four; ++v)
+                add(d.texOk && GetSrv(c, mvrps::kTexBase + v * fourviews::kTextures + k) != d.tex[v * fourviews::kTextures + k], "a view's texture");
+        }
+    ++g_trk.fourChecks;
+    if (bad.empty()) return;
+    if (++g_trk.misFour + g_trkTot.misFour <= 5)
+        Log("MVR four views: WARNING: draw %u of outer L's %s pass goes out with another state than the module bound (frame %llu): %s",
+            g_four.draw, FourPassName(), (unsigned long long)g_frame, bad.c_str());
+}
 template <class F>
 void WithFour(ID3D11DeviceContext* c, F&& draw) {
+    if (g_trackMode == 2 || g_testVerify) FourVerify(c);
     ID3D11InputLayout *const twin = g_fd.twin, *const own = g_fd.layout;
     Internal in;
     if (twin) c->IASetInputLayout(twin);
@@ -8610,6 +8662,7 @@ void STDMETHODCALLTYPE D_VSSetShader(ID3D11DeviceContext* c, ID3D11VertexShader*
                                      UINT n) {
     hookprof::Scope prof(hookprof::KVsShader);
     if (g_p.four && InPass(c)) {
+        if (vs && vs == g_fd.vsBound) vs = g_fd.gameVs;  // set again after a read back
         ID3D11VertexShader* use = vs;
         FourGuard("VSSetShader", [&] { use = FourVs(vs); });
         o_vsSet(c, use, nullptr, 0);
@@ -9779,6 +9832,7 @@ void TestFour(WantFourFn want, NativeFn scratch) {
     g_scratchFn = scratch;
 }
 void TestFourFault(int draw) { g_testFourFault = draw; }
+void TestFourVerify(bool on) { g_testVerify = on; }
 TestFourState TestFourGet() {
     const FourStats& s = g_four.tot;
     const FourGate& g = g_four.g[GateG];
@@ -9788,6 +9842,8 @@ TestFourState TestFourGet() {
     t.litGiven = s.litGiven;
     t.fwd = s.fwd;
     t.fwdDraws = s.fwdDraws;
+    t.verified = g_trk.fourChecks + g_trkTot.fourChecks;
+    t.mismatched = g_trk.misFour + g_trkTot.misFour;
     t.fwdWould = s.fwdWould;
     t.litDraws = s.litDraws;
     t.litWrites = s.litWrites;
@@ -10903,6 +10959,7 @@ bool SecondViewNow(ID3D11DeviceContext* c, int k, SecondView& out, const char** 
 void OneViewIntoSlice1(ID3D11DeviceContext*, int view) {
     if (!g_p.four || !g_fd.vsCb || !g_g.keyRow) return;
     Internal in;
+    g_p.fourOne = view >= 0;
     if (view < 0) return o_vsCb(Imm(), mvrvs::kCbSlot, 1, &g_fd.vsCb);
     // A copy of the bound rows with another row 12: the magic value and the slices of views 1 to 3 (FourRows).
     uint32_t key[4] = {dxbc::kMvrVsMagic};
@@ -10914,12 +10971,21 @@ void OneViewIntoSlice1(ID3D11DeviceContext*, int view) {
     o_vsCb(c, mvrvs::kCbSlot, 1, g_g.keyRows.GetAddressOf());
 }
 void SetTwoViews(ID3D11DeviceContext* c, bool on) {
-    if (g_p.inst || g_p.four) return;
+    if (g_p.four) {
+        ID3D11Buffer* cb = on ? g_fd.vsCb : nullptr;
+        return o_vsCb(c, mvrvs::kCbSlot, 1, &cb);
+    }
+    if (g_p.inst) return;
     if (CornerKeyBound()) {  // as in FullScreen: a VS of the module is patched too, and slot 3 moves it into the corner
         ID3D11Buffer* cb = on ? g_g.rowsCb.Get() : nullptr;
         c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);
     }
     SetViews(c, on ? 2 : 1);
+}
+bool OwnWork() { return t_internal; }
+ID3D11PixelShader* GamePs(ID3D11PixelShader* ps) {
+    const FourDraws& d = g_fd;
+    return g_p.four && d.psKnown && ps && ps == d.psBound ? d.gamePs : ps;
 }
 OwnCalls::OwnCalls() : prev_(t_internal) { t_internal = true; }
 OwnCalls::~OwnCalls() { t_internal = prev_; }
@@ -11402,15 +11468,17 @@ void LogStats(bool totals) {
         g_trkTot.misCb += g_trk.misCb;
         g_trkTot.misSrv += g_trk.misSrv;
         g_trkTot.cbReads += g_trk.cbReads;
+        g_trkTot.fourChecks += g_trk.fourChecks;
+        g_trkTot.misFour += g_trk.misFour;
     }
     const TrackStats& t = totals ? g_trkTot : g_trk;
     if (g_trackMode || t.checks || t.cbReads) {
-        const bool bad = t.misPs || t.misCb || t.misSrv;
+        const bool bad = t.misPs || t.misCb || t.misSrv || t.misFour;
         Log("MVR draw state%s (O1 step 3, mvr_state_track %d, slot 3 hooks %s): PS slot 3 read back %llu times; "
-            "checked against PS*Get* %llu draws, mismatches: PS %llu, slot 3 %llu, views %llu%s",
+            "checked against PS*Get* %llu draws, mismatches: PS %llu, slot 3 %llu, views %llu; draws with four views %llu, mismatches %llu%s",
             totals ? " (session)" : "", g_trackMode, g_cbTracked ? "on" : "MISSING", (unsigned long long)t.cbReads,
             (unsigned long long)t.checks, (unsigned long long)t.misPs, (unsigned long long)t.misCb,
-            (unsigned long long)t.misSrv, bad ? " (MISMATCH: the hooks miss a state change)" : "");
+            (unsigned long long)t.misSrv, (unsigned long long)t.fourChecks, (unsigned long long)t.misFour, bad ? " (MISMATCH: the hooks miss a state change)" : "");
     }
     if (!totals) {
         s = Stats{};

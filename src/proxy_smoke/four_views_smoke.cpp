@@ -167,7 +167,11 @@ float4 PSPaint(V i) : SV_Target {
   float2 uv = min(n.xy * bonnetReflectionAndClamp.xy + 0.5, bonnetReflectionAndClamp.zw);
   return float4(PSFwd(i).xyz * 0.5 + motionBlurMap_tex.SampleLevel(smp, uv, 0).xyz * 0.5, 1);
 }
-float4 PSDisplay(V i) : SV_Target { return float4(displayTex.Sample(smp, i.b.xy).rgb * 2, 1); }
+// A display with a sheen of the eye's camera, so it needs the patch for four views, as the game's.
+float4 PSDisplay(V i) : SV_Target {
+  float3 v = mul(normalize(i.a.xyz), (float3x3)viewI);
+  return float4(displayTex.Sample(smp, i.b.xy).rgb * 2 * (0.8 + 0.2 * v.x), 1);
+}
 float4 PSGlass(V i) : SV_Target { return float4(Grid(i.b.xy * 3).xyz, 0.5); }
 float PSAo(V i) : SV_Target { return 0.3 + 0.7 * saturate(globalTexture2.Load(int3(i.pos.xy * 2, 0)) * 12); }
 float4 PSOver(V i) : SV_Target { return globalTexture3.Load(int3(i.pos.xy / 2, 0)); }
@@ -547,6 +551,7 @@ void MakeFrame(const World& w, double cant) {
 
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
+    Tex screen2;
     ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, fwdSun, gSelf, ao, over, lights, paint, clouds, glass, display;
     Tex screen;  // a cockpit display's texture
     ComPtr<ID3D11InputLayout> layout;
@@ -566,6 +571,7 @@ struct Extra {
     bool refusedFwd = false, refusedHalf = false;  // the forward pass: its last draw, the one into the target of half the size
     bool litDepth = false;                         // the lights write the G-buffer's depth
     bool effect = false;                           // the forward pass's last draw has the pixel shader of the sun's rays
+    bool displays = false;  // displays, two textures and one of them blended, in the middle of the forward pass, draws in between
     bool display = false;                          // the forward pass draws a cockpit display last
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
@@ -833,6 +839,18 @@ void DrawForward(int e, const Set& s) {
         Window(false, 13, f.object[e][o][0], 464);
         Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : o == 4 && g_extra.effect ? k.fwdSun.Get() : k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
+        // The displays' shaders stay bound for the draws after them, as in the game: nothing sets them again.
+        for (int i = 0; i < 2 && o == 0 && g_extra.displays; ++i) {
+            c->PSSetShaderResources(0, 1, (i ? k.screen2 : k.screen).srv.GetAddressOf());
+            qvfr::clones::NewPsViewEpoch();
+            if (!i) Shade(k.obj.Get(), k.display.Get());
+            if (i) c->OMSetBlendState(k.add.Get(), nullptr, ~0u);
+            Window(false, 13, f.object[e][8][0], 464);
+            c->DrawIndexed(12 * 12 * 6, 0, 0);
+            c->OMSetBlendState(nullptr, nullptr, ~0u);
+            Window(false, 13, f.object[e][i ? 5 : 2][0], 464);
+            c->Draw(12 * 12 * 6, 0);
+        }
     }
     ID3D11ShaderResourceView* none = nullptr;
     if (g_extra.display) {
@@ -1072,8 +1090,9 @@ Shot RunFrame() {
             }
         }
         const float turned[2] = {kJitter[0], kJitter[1]};
-        if (g_extra.display) qvfr::displayredraw::TestSetup(g_ctx.Get(), e, ++g_displayFrame / 2, turned);
-        for (int i = 0; i < 2 && g_extra.display; ++i) qvfr::displayredraw::NoteOutput(3 + i, w.fw, w.fh, w.fw * 3 / 2, w.fh * 3 / 2);
+        const bool displays = g_extra.display || g_extra.displays;
+        if (displays) qvfr::displayredraw::TestSetup(g_ctx.Get(), e, ++g_displayFrame / 2, turned);
+        for (int i = 0; i < 2 && displays; ++i) qvfr::displayredraw::NoteOutput(3 + i, w.fw, w.fh, w.fw * 3 / 2, w.fh * 3 / 2);
         Run(g_vtP3, e, e);
         Run(g_vtTransparent, e, e);
         if (w.ms) Resolve(g_rightIn ? 2 : 0, w.Out());
@@ -1098,7 +1117,7 @@ Shot RunFrame() {
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
     }
-    for (int e = 0; e < 2 && g_extra.display; ++e) {
+    for (int e = 0; e < 2 && (g_extra.display || g_extra.displays); ++e) {
         ID3D11ShaderResourceView* v[2] = {};
         if (!qvfr::displayredraw::Result(3 + e, w.fw * 3 / 2, w.fh * 3 / 2, v)) continue;
         ComPtr<ID3D11Resource> r;
@@ -1282,6 +1301,9 @@ bool MakeShaders() {
         std::vector<uint32_t> px(300 * 170);
         for (UINT i = 0; i < px.size(); ++i) px[i] = 0xFF000000u | ((i % 300 / 20 + i / 300 / 15) % 3 ? 0x30u : 0xE0A020u) | (i % 300) / 3;
         if (ok) g_ctx->UpdateSubresource(s.screen.t.Get(), 0, nullptr, px.data(), 300 * 4, 0);
+        ok = ok && Make(s.screen2, 300, 170, DXGI_FORMAT_R8G8B8A8_UNORM);
+        for (UINT i = 0; i < px.size(); ++i) px[i] = 0xFF000000u | (i % 300 / 30 % 2 ? 0x800020u : 0x107010u);
+        if (ok) g_ctx->UpdateSubresource(s.screen2.t.Get(), 0, nullptr, px.data(), 300 * 4, 0);
     }
     vs("VSOver", s.overVs);
     {  // the overlay counts as the game's known one, which reads its texture in slot 0
@@ -1356,18 +1378,17 @@ void STDMETHODCALLTYPE D_Vp(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT
     o_vp(c, n, vps);
 }
 
-// What ends the forward pass with four views, and what goes on in it.
+// The displays that are drawn a second time (display_redraw.h) while the forward pass draws four views, and the draws after them.
 template <class Check>
-void RunForwardStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
-    World& plain = *worlds[0];
-    World& arrays = *worlds[1];
-    World& multi = *worlds[3];
-    World& sr = *worlds[4];
-    printf("A cockpit display drawn again for both focus views\n");
+void RunDisplays(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
+    World &plain = *worlds[0], &arrays = *worlds[1], &sr = *worlds[4];
+    for (int kind = 0; kind < 2; ++kind)
     for (World* w : {&plain, &arrays, &sr}) {
+        const char* on = w == &plain ? "single textures" : w == &arrays ? "arrays" : "DLSS SR";
+        printf("%s (%s)\n", kind ? "Two cockpit displays in the middle of the forward pass" : "A cockpit display drawn again for both focus views", on);
         Use(*w);
         MakeFrame(*w, 0);
-        g_extra.display = true;
+        (kind ? g_extra.displays : g_extra.display) = true;
         mp::SetFourViews(false);
         for (int i = 0; i < 20; ++i) RunFrame();  // its mesh is found within some frames
         const Shot old = RunFrame();
@@ -1385,11 +1406,19 @@ void RunForwardStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds,
         }
         g_ownForward = false;
         mp::SetFourViews(false);
-        g_extra.display = false;
+        g_extra = Extra{};
         qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
     }
     qvfr::displayredraw::Shutdown();
+}
 
+// What ends the forward pass with four views, and what goes on in it.
+template <class Check>
+void RunForwardStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
+    World& plain = *worlds[0];
+    World& arrays = *worlds[1];
+    World& multi = *worlds[3];
+    World& sr = *worlds[4];
     printf("A wrong camera of the right eye with the forward pass\n");
     {
         Use(arrays);
@@ -1800,6 +1829,7 @@ int RunFourViewsSmoke() {
     mp::TestFour(&Want, &IsScratch);
     mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
+    mp::TestFourVerify(true);
     fv::TestSync(true);
 
     int fails = 0;
@@ -1823,7 +1853,7 @@ int RunFourViewsSmoke() {
                           {"arrays, the forward pass multisampled", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0, true},
                           {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
                           {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0}};
-    const bool stops = strstr(g_smokePart, "stops") != nullptr;
+    const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays");
     std::vector<std::unique_ptr<World>> worlds;
     for (const Case& k : cases) {
         printf("%s\n", k.name);
@@ -1926,10 +1956,16 @@ int RunFourViewsSmoke() {
         check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
     }
 
+    if (!*g_smokePart || !strcmp(g_smokePart, "displays")) RunDisplays(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "forward-stops")) RunForwardStops(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "stops")) RunStops(check, worlds, kLimit);
 
 
+    {
+        const mp::TestFourState st = mp::TestFourGet();
+        printf("  %llu draws with several views checked against the state bound, %llu differ\n", st.verified, st.mismatched);
+        check(st.verified && !st.mismatched, "every draw goes out with the state the module bound");
+    }
     if (info) {
         const UINT64 n = info->GetNumStoredMessages();
         UINT shown = 0, linkage = 0;

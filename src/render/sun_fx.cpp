@@ -929,7 +929,8 @@ void STDMETHODCALLTYPE D_PSSetShader(ID3D11DeviceContext* c, ID3D11PixelShader* 
         hookprof::Orig o;
         o_psSet(c, ps, ci, n);
     }
-    if (c != g_imm.load(std::memory_order_relaxed)) return;
+    if (c != g_imm.load(std::memory_order_relaxed) || mvrpass::OwnWork()) return;
+    ps = mvrpass::GamePs(ps);
     windscreen::OnPixelShaderSet(ps);
     ++g_psSets;
     g_curPs = ps;
@@ -946,7 +947,7 @@ void DrawIndexedTail(void* p);
 
 void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
     hookprof::Scope prof(hookprof::KDraw);
-    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); inside && inside()) {
+    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
         o_drawIndexed(c, count, start, base);
         return;
@@ -1030,7 +1031,7 @@ void DrawTail(void* p);
 
 void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     hookprof::Scope prof(hookprof::KDraw);
-    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); inside && inside()) {
+    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
         o_draw(c, count, start);
         return;
@@ -1351,6 +1352,7 @@ ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c) {
     ID3D11PixelShader* ps = nullptr;
     c->PSGetShader(&ps, nullptr, nullptr);
     if (ps) ps->Release();  // the context keeps it bound
+    ps = mvrpass::GamePs(ps);
     ++g_psReads;
     hookprof::Count(hookprof::CPsGet);
     if (tracked) {

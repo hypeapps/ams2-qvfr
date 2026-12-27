@@ -436,6 +436,12 @@ bool InLiveForward();  // cheap: outer's live forward pass runs on this thread
 // off, a full-screen draw covers the bound slice.
 void SetTwoViews(ID3D11DeviceContext* c, bool on);
 // While one is alive, this thread's D3D11 calls pass the module's hooks unseen (as clones::RawScope for the clones').
+// OwnCalls or this module's own D3D11 calls run now on this thread: the state hooks leave what they know of the game's state
+// as it is (own work puts back what was bound), and own draws go straight out.
+bool OwnWork();
+// While the draws have four views the bound shader may be the patched one: the game's shader behind it, else `ps` itself. For a
+// shader read back from the context or set again after such a read.
+ID3D11PixelShader* GamePs(ID3D11PixelShader* ps);
 class OwnCalls {
 public:
     OwnCalls();
@@ -565,6 +571,7 @@ struct RightFns {  // stand-ins for clones::WantRight, RightOf and SetRight
 void TestRight(const RightFns& fns);
 void TestFour(WantFourFn want, NativeFn scratch);
 void TestFourFault(int draw);
+void TestFourVerify(bool on);  // every draw with several views is checked as in mvr_state_track 2
 struct TestFourState {
     unsigned long long frames = 0, ran = 0, falls = 0, draws = 0, ltDraws = 0, tailDraws = 0, sunDraws = 0, would = 0;
     bool ready = false;
@@ -579,6 +586,7 @@ struct TestFourState {
     std::vector<Block> blocks;
     unsigned long long lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those its group got back
     unsigned long long fwd = 0, fwdDraws = 0;  // frames whose forward pass drew every view, its draws
+    unsigned long long verified = 0, mismatched = 0;  // draws checked against the state bound, those that differ
     unsigned long long fwdWould = 0;               // observe: frames whose forward pass too could have drawn every view
     unsigned long long litDraws = 0, litWrites = 0;  // draws of outer L's SSAO and lights, those that write the G-buffer's depth
     unsigned long long effectsIn = 0, effectsOut = 0;  // rays, flare and screen dirt of both outers, inside CPhase3Render or not
