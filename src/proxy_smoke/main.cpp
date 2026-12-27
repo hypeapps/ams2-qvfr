@@ -54,8 +54,8 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
-//   --instancing nvidia|amd           with --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the first card
-//                                     of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
+//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the
+//                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
 //   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
@@ -76,6 +76,8 @@
 //                                     (far_plane_smoke.cpp)
 //   --resolve-match                   without SteamVR and without the proxy DLL: a build of another SHA256 takes a
 //                                     known build's table when the scan finds its values (resolve_match_smoke.cpp)
+//   --vectorxr-switch                 without SteamVR and without the proxy DLL: VectorXR's own on and off switch from
+//                                     its settings file (vectorxr_switch_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
@@ -163,6 +165,7 @@ int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
+int RunVectorXrSwitch(const std::filesystem::path& home);  // vectorxr_switch_smoke.cpp
 int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
@@ -3083,6 +3086,41 @@ int RunDlssModes(const fs::path& home) {
     lc::Clear(LK::FramegenFlow);
     expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Off && qvfr::Cfg().framegenFlow && !lc::AnySet(),
            "... and put back to the ini");
+    // The performance overlay's place and the panel's size.
+    namespace hud = qvfr::hud;
+    auto place = [](int position, float right, float up) {
+        const hud::Settings& s = qvfr::Cfg().fpsHud;
+        return s.position == position && hud::AnglesOf(s).right == right && hud::AnglesOf(s).up == up;
+    };
+    lc::PlaceHud(-21, -6);
+    expect(place(hud::Custom, -21, -6) && lc::IsSet(LK::HudPosition) && lc::IsSet(LK::HudHorizontal) &&
+               lc::IsSet(LK::HudVertical) && lc::IniText(LK::HudPosition, lc::Get(LK::HudPosition)) == "custom" &&
+               lc::IniText(LK::HudHorizontal, lc::Get(LK::HudHorizontal)) == "-21" &&
+               !strcmp(lc::IniKey(LK::HudVertical), "vertical_deg"),
+           "overlay moved in the panel: a custom place");
+    lc::PlaceHud(-22, -6);
+    expect(place(hud::Left, -22, -6) && lc::IsSet(LK::HudPosition) && !lc::IsSet(LK::HudHorizontal) &&
+               !lc::IsSet(LK::HudVertical),
+           "... onto a named place: that place, no angles to save");
+    lc::PlaceHud(0, -18);
+    expect(place(hud::Bottom, 0, -18) && !lc::AnySet(), "... back to the ini's place: nothing to save");
+    lc::PlaceHud(12, 7);
+    lc::Set(LK::HudDistance, 80);
+    lc::Set(LK::PanelSize, 55);
+    expect(fabsf(qvfr::Cfg().fpsHud.distanceM - 0.8f) < 0.001f && fabsf(qvfr::Cfg().panelWidthM - 0.57f * 0.55f) < 0.001f &&
+               lc::IniText(LK::PanelSize, 55) == "0.314" && !strcmp(lc::Section(LK::PanelSize), "panel") &&
+               !strcmp(lc::IniKey(LK::PanelSize), "width_m") && lc::IniText(LK::HudDistance, 80) == "0.80",
+           "the overlay's distance and the panel's size picked in the panel");
+    write("quad", "mode=dlss\nupscaler=fsr\nfsr_sharpness=0.35\nouter_render_scale=1.00\nfocus_render_scale=0.67\n"
+                  "[fps_hud]\nposition=custom\nhorizontal_deg=12\nvertical_deg=7\ndistance_m=0.80\n[panel]\nwidth_m=0.314\n");
+    qvfr::ReloadConfig(true);
+    expect(place(hud::Custom, 12, 7) && lc::Get(LK::PanelSize) == 55 && !lc::AnySet(), "saved: the ini has all of them");
+    lc::PlaceHud(0, 16);
+    expect(place(hud::Top, 0, 16) && !lc::IsSet(LK::HudHorizontal), "a named place over a custom one in the ini");
+    lc::ClearAll();
+    expect(place(hud::Custom, 12, 7), "restore: the ini's custom place");
+    write("quad", "mode=dlss\nupscaler=fsr\nfsr_sharpness=0.35\nouter_render_scale=1.00\nfocus_render_scale=0.67\n");
+    qvfr::ReloadConfig(true);
     lc::Set(LK::FocusRenderScale, 100);
     expect(scales(1, 1) && !upscales(), "quad, DLAA picked in the panel");
     lc::ClearAll();
@@ -3142,6 +3180,7 @@ int main(int argc, char** argv) {
     bool passthroughTest = false;
     const char* passthroughCase = "";
     bool xrGazeLayersTest = false;
+    bool vectorXrSwitchTest = false;
     bool openxr = false;
     bool noLayer = false;
     bool hookProfile = false;
@@ -3221,6 +3260,7 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') passthroughCase = argv[++i];
         }
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
+        else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
         else if (!strcmp(argv[i], "--center") && i + 2 < argc) {
@@ -3238,6 +3278,7 @@ int main(int argc, char** argv) {
     if (shotsTest) return RunShots(home);
     if (composeTest) return RunCompose();
     if (imageCheckTest) return RunImageCheck(home);
+    if (vectorXrSwitchTest) return RunVectorXrSwitch(home);
     if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.
@@ -3275,7 +3316,7 @@ int main(int argc, char** argv) {
     if (openVrArgs) return RunFramegenOpenVr(argc - openVrArgs, argv + openVrArgs);
     if (framegenTest) {
         const int r = RunFramegen();
-        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", home) | r;
+        return RunXrFramegen(ExeDir() / L"proxy" / L"openvr_api.dll", ExeDir() / L"smoke_fake" / L"openvr_api.dll", home) | r;
     }
     if (xrLayerTest) return RunXrLayer(ExeDir() / L"proxy" / L"openvr_api.dll", home);
     if (openxrPathTest) return RunOpenXrPath(ExeDir() / L"proxy" / L"openvr_api.dll", home);

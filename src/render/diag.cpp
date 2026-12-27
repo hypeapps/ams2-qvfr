@@ -31,7 +31,7 @@ int g_warnings = 0, g_notes = 0;
 // The Detected block lists these keys first, in this order; any other key follows.
 const char* const kOrder[] = {"Game", "Game settings", "Game TAA", "Path", "Backend", "OpenXR active runtime", "OpenXR runtime",
                               "Headset", "Gaze", "Focus window", "Quad", kMvrKey, "OpenXR layers", "OpenXR gaze layers",
-                              "OpenXR mod layer", "OpenXR Toolkit", "Modules"};
+                              "OpenXR mod layer", "OpenXR Toolkit", "VectorXR", "Modules"};
 
 // Render thread only (OnFrame), except the flag that OnShutdown also reads.
 double g_firstFrameMs = -1;

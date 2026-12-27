@@ -1,4 +1,4 @@
-// A small JSON reader for GitHub's releases list: objects, arrays, strings (\u escapes to UTF-8), numbers kept as their
+// A small JSON reader for GitHub's releases list and VectorXR's settings: objects, arrays, strings (\u escapes to UTF-8), numbers kept as their
 // text, true, false and null.
 #pragma once
 

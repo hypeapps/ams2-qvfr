@@ -141,6 +141,7 @@ Config ReadConfig(const fs::path& ini) {
     c.openComposite = IniPathValue(ini, L"runtime", L"opencomposite");
     c.openxrLayer = IniInt(ini, L"runtime", L"openxr_layer", 1) != 0;
     c.openxrGazeLayers = IniPathValue(ini, L"runtime", L"openxr_gaze_layers");
+    c.vectorXrAlert = IniInt(ini, L"runtime", L"vectorxr_alert", 1) != 0;
     c.fpsHud.enabled = IniInt(ini, L"fps_hud", L"enabled", 0) != 0;
     c.fpsHud.details = IniInt(ini, L"fps_hud", L"details", 1) != 0;
     c.fpsHud.hotkey = IniInt(ini, L"fps_hud", L"hotkey", 1) != 0;
@@ -430,12 +431,6 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaBiasMask = std::clamp(IniFloat(ini, L"dlaa", L"bias_mask", c.dlaaBiasMask), 0.0f, 1.0f);
     c.dlaaKeyMod = IniInt(ini, L"dlaa", L"modifier", c.dlaaKeyMod);
     c.dlaaKey = IniInt(ini, L"dlaa", L"key", c.dlaaKey);
-    c.dlaaCockpitTaa = std::clamp(IniInt(ini, L"dlaa", L"cockpit_taa", c.dlaaCockpitTaa), 0, 2);
-    c.dlaaDisplayPass = IniInt(ini, L"dlaa", L"display_pass", c.dlaaDisplayPass ? 1 : 0) != 0;
-    c.dlaaOuterDisplayPass = IniInt(ini, L"dlaa", L"outer_display_pass", c.dlaaOuterDisplayPass ? 1 : 0) != 0;
-    c.dlaaDisplayPassMinScale =
-        std::clamp(IniFloat(ini, L"dlaa", L"display_pass_min_scale", c.dlaaDisplayPassMinScale), 0.0f, 1.0f);
-    c.dlaaDisplayEdge = std::clamp(IniInt(ini, L"dlaa", L"display_pass_edge", c.dlaaDisplayEdge), 0, 2);
     const std::string upscaler = IniString(ini, L"dlaa", L"upscaler", L"dlss");
     c.dlaaUpscaler = upscaler == "fsr" ? 1 : 0;
     if (upscaler != "dlss" && upscaler != "fsr")
@@ -453,14 +448,13 @@ Config ReadConfig(const fs::path& ini) {
     if (c.dlaa)
         Log("Settings: [dlaa] mode=%s render_scale=%.3f outer_render_scale=%.3f focus_render_scale=%.3f preset=%s "
             "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d jitter=%d "
-            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X cockpit_taa=%d display_pass=%d "
-            "outer_display_pass=%d display_pass_min_scale=%.2f display_pass_edge=%d mip_bias=%d mip_bias_offset=%.3f",
+            "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X "
+            "mip_bias=%d mip_bias_offset=%.3f",
             c.dlaaSr ? "dlss" : "dlaa", c.dlaaRenderScale, c.dlaaOuterRenderScale, c.dlaaFocusRenderScale,
             preset.c_str(), outerPreset.empty() ? "f" : outerPreset.c_str(),
             focusPreset.empty() ? preset.c_str() : focusPreset.c_str(), c.dlaaJitterScaleX, c.dlaaJitterScaleY,
             c.dlaaMvJittered, c.dlaaJitter, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod,
-            c.dlaaKey, c.dlaaCockpitTaa, c.dlaaDisplayPass ? 1 : 0, c.dlaaOuterDisplayPass ? 1 : 0,
-            c.dlaaDisplayPassMinScale, c.dlaaDisplayEdge, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
+            c.dlaaKey, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
     const std::string nr = IniString(ini, L"nr", L"mode", L"off");
     c.nrMode = nr == "focus" ? 1 : nr == "final" ? 2 : 0;
     if (nr != "off" && nr != "focus" && nr != "final") Log("Settings: unknown [nr] mode=\"%s\", using off", nr.c_str());
@@ -519,7 +513,7 @@ Config ReadConfig(const fs::path& ini) {
             c.nrLocalTone, c.nrLocalStructure, c.nrSkinStructure, c.nrLiveTuning);
     c.panelKeyMod = IniInt(ini, L"panel", L"modifier", c.panelKeyMod);
     c.panelKey = IniInt(ini, L"panel", L"key", c.panelKey);
-    c.panelWidthM = std::clamp(IniFloat(ini, L"panel", L"width_m", c.panelWidthM), 0.1f, 2.0f);
+    c.panelWidthM = std::clamp(IniFloat(ini, L"panel", L"width_m", presets::kPanelWidthM), 0.1f, 2.0f);
     c.panelDistanceM = std::clamp(IniFloat(ini, L"panel", L"distance_m", c.panelDistanceM), 0.2f, 3.0f);
     c.panelDownM = std::clamp(IniFloat(ini, L"panel", L"down_m", c.panelDownM), -1.0f, 1.0f);
     c.panelTiltDeg = std::clamp(IniFloat(ini, L"panel", L"tilt_deg", c.panelTiltDeg), -60.0f, 60.0f);
@@ -607,8 +601,8 @@ void LoadConfig() {
     WritableCfg() = c;
     g_iniCfg = c;
     hud::Configure(c.fpsHud);
-    Log("Settings %s: [runtime] path=%s opencomposite=\"%s\" openxr_layer=%d", Narrow(ini.wstring()).c_str(),
-        c.pathOpenXr ? "openxr" : "openvr", Narrow(c.openComposite).c_str(), c.openxrLayer);
+    Log("Settings %s: [runtime] path=%s opencomposite=\"%s\" openxr_layer=%d vectorxr_alert=%d", Narrow(ini.wstring()).c_str(),
+        c.pathOpenXr ? "openxr" : "openvr", Narrow(c.openComposite).c_str(), c.openxrLayer, c.vectorXrAlert);
     Log("Settings %s: wrap=%d first_calls=%d stats_interval_s=%d csv_always=%d gpu=%d | benchmark: modifier=0x%X key=0x%X "
         "delay_s=%.1f duration_s=%.1f freeze_pose=%d pose_file=%d beep=%d auto_start_s=%.1f settle_s=%.1f sequence=\"%s\" | "
         "gaze read=%d | experiment: mode=%s "
@@ -693,11 +687,6 @@ bool ReloadConfig(bool force) {
     c.dlaaKeyMod = n.dlaaKeyMod;
     c.dlaaKey = n.dlaaKey;
     c.dlaaExposureScale = n.dlaaExposureScale;
-    c.dlaaCockpitTaa = n.dlaaCockpitTaa;
-    c.dlaaDisplayPass = n.dlaaDisplayPass;
-    c.dlaaOuterDisplayPass = n.dlaaOuterDisplayPass;
-    c.dlaaDisplayPassMinScale = n.dlaaDisplayPassMinScale;
-    c.dlaaDisplayEdge = n.dlaaDisplayEdge;
     c.windscreenDepth = n.windscreenDepth;
     c.nrMode = n.nrMode;
     c.nrKeyMod = n.nrKeyMod;

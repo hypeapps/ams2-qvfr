@@ -16,7 +16,7 @@
 // its vectors also when they are not used and logs how they differ from the engine's.
 // B11 (docs/mvr.md): with [debug] mvr_velocity_skip, the focus group's velocity pass gets the same vectors written into
 // its target at its first draw (FillFocus, from mvr_pass) and skips its draws; the game's locks pass, the game's TAA
-// (cockpit_taa) and DLSS then all read them, and ForFocus leaves that view's vectors as they are.
+// and DLSS then all read them, and ForFocus leaves that view's vectors as they are.
 // All functions run on the render thread. StoreOuter and ForFocus run inside DLAA's evaluation (the CS state is DLAA's
 // own context state); FillFocus runs in the game's pass and puts back the CS state it changes.
 #pragma once

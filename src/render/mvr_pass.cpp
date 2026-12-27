@@ -35,6 +35,7 @@
 #include "mvr_patch.h"     // dxbc::kMvrVsMagic
 #include "mvr_ps_patch.h"  // dxbc::kMvrPsMagic
 #include "mvr_vs.h"
+#include "samplers.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "sun_fx.h"
@@ -1331,6 +1332,7 @@ void Fail(const char* where, unsigned long code) {
             ID3D11Buffer* none = nullptr;
             Imm()->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &none);
         });
+    if (t_pass) samplers::EndFocusPart(Imm());
     t_pass = false;
     t_internal = false;
     g_test.faulted = true;
@@ -3171,6 +3173,7 @@ void RestoreGame(ID3D11DeviceContext* c, bool rebind) {
     Pass& p = g_p;
     if (p.corner) SetPassViewport(c, false);  // B20 K2: the engine's viewport at outer's size again
     t_pass = false;
+    samplers::EndFocusPart(c);
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
     if (p.inst) DropViewport1(c);
@@ -3486,6 +3489,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     // The forward pass picks the views at each draw (its PS counts too).
     if (!forward && patched && SetViews(c, 2)) p.views = 2;
     t_pass = true;
+    samplers::BeginFocusPart(true, c);  // both views read textures through one set of samplers: one mip bias for both
     if (p.inst) {
         NoteLayout(c);
         SetPassViewport(c, true);
@@ -5069,6 +5073,8 @@ const char* Decide(int eye) {
     return nullptr;
 }
 
+uint64_t g_masksFilled[2] = {~0ull, ~0ull};  // the latest frame in which Fill wrote every sun mask of the eye's focus group
+
 void Fill(ID3D11DeviceContext* c, int eye, bool depth = true) {
     Stash& s = g_stash[eye];
     bool failed = false;
@@ -5122,6 +5128,7 @@ void Fill(ID3D11DeviceContext* c, int eye, bool depth = true) {
         ++g_tot.masks;
     }
     gpu::SpanEnd(span);
+    if (s.nm && !failed) g_masksFilled[eye] = g_frame;
     ++g_st.fills;
     ++g_tot.fills;
     ++g_test.fills;
@@ -7031,6 +7038,7 @@ void TransparentFocus(int eye, bool emptied, bool cullSkipped, unsigned kept, un
         st->lateLow += low;
     }
 }
+bool SunMasksFromOuter(int eye) { return eye >= 0 && eye < 2 && g_masksFilled[eye] == g_frame; }
 
 const char* FromOuterWhy(int eye) {
     if (eye < 0 || eye > 1) return "not a focus group";
@@ -7960,6 +7968,34 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
 }
 
 void AfterDraw(ID3D11DeviceContext*) {}
+
+bool InLiveForward() { return t_pass && g_p.forward && g_p.live; }
+bool SecondViewNow(ID3D11DeviceContext* c, SecondView& out, const char** why) {
+    const Pass& p = g_p;
+    if (!t_pass || t_internal || c != Imm() || !p.forward || !p.live || p.paused || p.other) return false;
+    if (p.views != 2 || !p.mFilled) {
+        *why = "its shaders draw one view only";
+        return false;
+    }
+    out.eye = p.eye;
+    out.slice = p.viewSlice;
+    out.fw = p.fw;
+    out.fh = p.fh;
+    out.jitterKnown = p.jitterKnown;
+    memcpy(out.jitter, p.jit, sizeof(out.jitter));
+    out.instanced = p.inst;
+    return true;
+}
+void SetTwoViews(ID3D11DeviceContext* c, bool on) {
+    if (g_p.inst) return;
+    if (CornerKeyBound()) {  // as in FullScreen: a VS of the module is patched too, and slot 3 moves it into the corner
+        ID3D11Buffer* cb = on ? g_g.rowsCb.Get() : nullptr;
+        c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &cb);
+    }
+    SetViews(c, on ? 2 : 1);
+}
+OwnCalls::OwnCalls() : prev_(t_internal) { t_internal = true; }
+OwnCalls::~OwnCalls() { t_internal = prev_; }
 
 bool DrawViews(ID3D11DeviceContext* c, bool indexed, UINT count, UINT start, INT base) {
     if (!InstPass(c) || g_p.views != 2) return false;
