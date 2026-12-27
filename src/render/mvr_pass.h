@@ -294,6 +294,10 @@ const char* LiveTrackMvrName(int mode);
 bool EarlyMapWanted(int eye);                    // true: run it now (else the reason is counted)
 void EarlyMapRefused(int eye, const char* why);  // quad could not run it (the reason is counted)
 void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault in the moved tasks
+// Diagnosis for benchmarks (sequence switch mvr_outer_r_skip): outer R skips the recording and the rendering of its
+// G-buffer and forward passes, and the rest of the frame runs as after them. The right eye's picture is wrong meanwhile.
+void SetOuterRSkip(bool on);
+bool GetOuterRSkip();
 void SetLiveTrackEarly(bool on);
 bool GetLiveTrackEarly();
 // Why focus eye `eye` (0 L, 1 R) draws its own G-buffer, SSAO, lights or forward in this frame; null when all of them
@@ -469,6 +473,9 @@ ID3D11Texture2D* TestForwardStash(int k);  // the corner of slice 1 of forward t
 // qvfr_proxy_smoke --mvr-forward, live mode (B9d): after OnFrameStart and SetWindow, the live forward pass of eye L as
 // if focus L's early run had gone (focus L decided to skip, its SSAO and lights done).
 void TestForwardLive(const void* phase3Vtable);
+// As if outer R's G-buffer and forward passes of this frame went well. Returns the frames skipped since
+// SetOuterRSkip(true).
+uint64_t TestOuterRPasses();
 // As if the eye's early run began now.
 void TestEarlyMark(int eye);
 // B20 K3 in the smoke --mvr-pass: stand-ins for CSSAORender's, CPhase2Render's and CPhase3Render's vtables and

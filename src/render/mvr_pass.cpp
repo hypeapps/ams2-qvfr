@@ -6889,6 +6889,60 @@ void TransparentBegin(uint8_t* task, int e) {
     p.forward = p.live = p.fwdT = true;
 }
 
+// Diagnosis for benchmarks (SetOuterRSkip): the frame time without outer R's G-buffer and forward passes. The group
+// skips their recording and their rendering, and the rest of the frame goes on as after a pass that went well: focus R's
+// early SSAO and lights, its skipped tasks, its velocity pass. The right eye's picture is wrong meanwhile.
+struct OuterRSkip {
+    bool on = false;
+    uint64_t gbuf = 0, forward = 0;  // the frame whose recording was skipped (then its rendering is skipped too)
+    uint64_t frames = 0, ran = 0;
+    const char* why = nullptr;  // the latest frame that ran the passes: why
+};
+OuterRSkip g_rSkip;
+
+// Only right after a frame in which outer R's passes gave focus its views (or were skipped).
+const char* OuterRSkipWhy() {
+    const Stash& s = g_stash[1];
+    if (!g_enabled || !g_forwardOn || g_mode != Mode::Skip || g_early != 1) return "MVR's G-buffer or forward pass is off";
+    if (g_shot.armed || g_fshot.armed || g_ltMapFrame) return "shot or task map frame";
+    if (!s.valid || s.frame + 1 != g_frame) return "no G-buffer pass of outer R in the frame before";
+    if (g_fwdOk[1] + 1 != g_frame) return "no forward pass of outer R in the frame before";
+    return nullptr;
+}
+
+// Outer R's four tasks; true = skip it.
+bool OuterRSkipTask(uintptr_t vt) {
+    OuterRSkip& r = g_rSkip;
+    if (vt == g_buildVt) {
+        if (!r.on) return false;
+        if (const char* why = OuterRSkipWhy()) {
+            ++r.ran;
+            r.why = why;
+            return false;
+        }
+        r.gbuf = g_frame;
+        ++r.frames;
+        return true;
+    }
+    if (vt == g_phase1Vt) {
+        if (r.gbuf != g_frame) return false;
+        g_stash[1].frame = g_frame;
+        return true;
+    }
+    if (g_phase3BuildVt && vt == g_phase3BuildVt) {
+        if (r.gbuf != g_frame) return false;
+        r.forward = g_frame;
+        return true;
+    }
+    if (g_phase3Vt && vt == g_phase3Vt) {
+        if (r.forward != g_frame) return false;
+        g_fwdDone[1] = g_frame;
+        if (!LiveWanted(1)) g_fwdOk[1] = g_fwdPairFrame[1] = g_frame;  // else focus R draws its own, as without the skip
+        return true;
+    }
+    return false;
+}
+
 // CPhase3Render (build = false) or focus's CPhase3BuildCommandThread (build = true) of an eye group. Outer's starts the
 // forward test (B9c, eye L in a forward test shot) or the live forward pass (B9d); a focus group's is skipped (true)
 // when outer's live pass put view 1 into its clones this frame, the build only together with the render.
@@ -6987,6 +7041,24 @@ void EarlyMapEnd(int eye, double ms, bool ok) {
             }
         });
 }
+
+void SetOuterRSkip(bool on) {
+    OuterRSkip& r = g_rSkip;
+    if (on == r.on) return;
+    if (!on)
+        Log("MVR DIAGNOSIS: outer R's G-buffer and forward passes skipped in %llu frames, run in %llu%s%s",
+            (unsigned long long)r.frames, (unsigned long long)r.ran, r.why ? "; the latest because: " : "",
+            r.why ? r.why : "");
+    else
+        Log("MVR DIAGNOSIS: outer R's G-buffer and forward passes are skipped from now on (the right eye's picture is "
+            "wrong)");
+    const uint64_t gbuf = r.gbuf, forward = r.forward;
+    r = OuterRSkip{};
+    r.on = on;
+    r.gbuf = gbuf;  // a frame that began with the skip ends with it
+    r.forward = forward;
+}
+bool GetOuterRSkip() { return g_rSkip.on; }
 
 void SetLiveTrackEarly(bool on) { g_ltEarlyOn = on; }
 void SetLiveTrackMvr(int mode) { g_ltMvr = mode >= 0 && mode <= 2 ? mode : 0; }
@@ -7161,6 +7233,11 @@ bool BeforeTask(uint8_t* task, int group) {
         g_probe.group = group;
         g_probe.task = task;
         g_probe.name = vt == g_phase1Vt ? "CPhase1Render" : "CPhase3Render";
+    }
+    if (group == kOuterR && (g_rSkip.on || g_rSkip.gbuf == g_frame)) {
+        bool skipR = false;
+        Protect("BeforeTask", [&] { skipR = OuterRSkipTask(vt); });
+        if (skipR) return true;
     }
     const bool build3 = g_phase3BuildVt && vt == g_phase3BuildVt;
     if ((g_phase3Vt && vt == g_phase3Vt) || build3) {
@@ -8621,6 +8698,15 @@ void TestEarly(const void* ssaoVtable, const void* phase2Vtable, const void* pha
     g_phase2Vt = (uintptr_t)phase2Vtable;
     g_phase3Vt = (uintptr_t)phase3Vtable;
     g_early = ssaoVtable ? 1 : 0;
+}
+
+uint64_t TestOuterRPasses() {
+    g_enabled = g_forwardOn = true;
+    g_mode = Mode::Skip;
+    g_early = 1;
+    g_stash[1].valid = true;
+    g_stash[1].frame = g_fwdOk[1] = g_frame;
+    return g_rSkip.frames;
 }
 
 void TestEarlyMark(int eye) {

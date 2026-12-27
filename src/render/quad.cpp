@@ -4336,6 +4336,9 @@ const Switch kSwitches[] = {
          g_mapNext = true;
          Log("Quad: MVR task map with PS resources in the next frame (switch)");
      }},
+    // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
+    {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
+     [](int v) { mvrpass::SetOuterRSkip(v != 0); }},
     {"mvr_velocity_record_skip", true, 0, 1, [] { return (int)g_vrOn; }, [](int v) {
          g_vrOn = v != 0;
          if (g_vrOn) {

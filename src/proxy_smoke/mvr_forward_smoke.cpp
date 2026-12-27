@@ -1465,6 +1465,45 @@ MsCheck RunMsaa(double sx, double ox, double sy, double oy, const Set* oc) {
     return r;
 }
 
+// mvr_outer_r_skip: outer R's four tasks are skipped after a frame whose passes went well, focus R's go as after them;
+// a frame that began with the skip ends with it, and without passes in the frame before nothing is skipped.
+bool OuterRSkipOk() {
+    namespace mp = qvfr::mvrpass;
+    auto skipped = [](void** vt, int group) {
+        FakeTask t{vt};
+        return mp::BeforeTask((uint8_t*)&t, group);
+    };
+    auto frame = [&] {
+        mp::OnFrameStart(true);
+        const bool gbuf = skipped(g_vtDummy, 1) && skipped(g_vtPhase1, 1);
+        mp::TestEarlyMark(1);
+        return gbuf && skipped(g_vtBuild3, 1) && skipped(g_vtPhase3, 1) && skipped(g_vtBuild3, 3) &&
+               skipped(g_vtPhase3, 3) && !skipped(g_vtDummy, 0);
+    };
+    mp::OnFrameStart(true);
+    mp::TestForwardLive(g_vtPhase3);
+    mp::TestOuterRPasses();
+    mp::OnFrameStart(true);
+    mp::TestOuterRPasses();
+    bool ok = !skipped(g_vtDummy, 1);  // off
+    mp::SetOuterRSkip(true);
+    ok = frame() && ok;
+    ok = frame() && ok;
+    ok = mp::TestOuterRPasses() == 2 && ok;
+    mp::OnFrameStart(true);
+    ok = skipped(g_vtDummy, 1) && ok;
+    mp::SetOuterRSkip(false);
+    ok = skipped(g_vtPhase1, 1) && ok;
+    mp::OnFrameStart(true);
+    ok = !skipped(g_vtDummy, 1) && !skipped(g_vtBuild3, 1) && ok;
+    mp::SetOuterRSkip(true);
+    mp::OnFrameStart(true);
+    ok = !skipped(g_vtDummy, 1) && !skipped(g_vtBuild3, 1) && ok;
+    mp::SetOuterRSkip(false);
+    mp::TestEnd();
+    return ok;
+}
+
 }  // namespace
 
 int RunMvrForward() {
@@ -3468,7 +3507,8 @@ int RunMvrForward() {
     qvfr::mvrpass::TestStateCheck(trkChecks, trkMis);
     const unsigned long long psReads = qvfr::sunfx::PsReads();
     const bool trackOk = trkChecks > 0 && trkMis == 0;
-    const bool ok = countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3FaultOk && o3cOk && velSkipOk && gbufOk &&
+    const bool rSkipOk = OuterRSkipOk();
+    const bool ok = rSkipOk && countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3FaultOk && o3cOk && velSkipOk && gbufOk &&
                     nativeOk && msaa.ok && ltOk && ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && overOk &&
                     gbufFwdOk && faultOk && quarterOk && cornerHalfOk && mipOk && dispOk && !warnings;
     printf("  texture mip bias, outer -2, focus -1 (sampler %s): before %.3f, the live pass's draws %s, after %.3f (ok %u); "
@@ -3634,5 +3674,6 @@ int RunMvrForward() {
            cm2n.lv.transparentOutSkips, o3cSame(cm1n, cm2n) ? "yes" : "NO", csr.lv.transparentOk,
            csr.lv.transparentKept, o3cSame(cm2n, csr) ? "yes" : "NO", o3c[5].lv.transparentOk,
            o3c[5].fc == o3c[5].liveC ? "unchanged" : "CHANGED", g_fwdTTailAsks, o3cOk ? "OK" : "WRONG");
+    printf("  mvr_outer_r_skip: outer R's four tasks skipped, focus R's as after them (%s)\n", rSkipOk ? "OK" : "WRONG");
     return ok ? 0 : 1;
 }
