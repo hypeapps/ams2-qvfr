@@ -3130,7 +3130,7 @@ bool AnySliceArrays() {
 // B17: CopyResource with a two-slice array on either side copies slice 0's subresources (a single texture and an array
 // cannot be copied as a whole; two arrays need only slice 0). B20 K5b: the slices `dsl` and `ssl` instead (a focus
 // group's slice clone, GroupSlices). False: not such a copy.
-bool CopySlice0(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D11Resource* src, UINT dsl = 0, UINT ssl = 0) {
+bool CopySlice0(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D11Resource* src, UINT dsl, UINT ssl, void* caller) {
     if (!AnySliceArrays() || !dst || !src || !o_copyRegion || (!SliceArrayFast(dst) && !SliceArrayFast(src)))
         return false;
     ID3D11Texture2D *d2 = nullptr, *s2 = nullptr;
@@ -3142,6 +3142,13 @@ bool CopySlice0(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D11Resource* src
         ok = dd.Width == sd.Width && dd.Height == sd.Height && dd.MipLevels == sd.MipLevels && dd.ArraySize <= 4 &&
              sd.ArraySize <= 4 && dd.SampleDesc.Count == sd.SampleDesc.Count &&
              dd.SampleDesc.Quality == sd.SampleDesc.Quality;  // B12: multisampled as a whole subresource
+        // Only one slice is copied: a copy that wants the whole array (a module's own) reads slices nothing wrote.
+        static std::atomic<bool> logged{false};
+        if (ok && dd.ArraySize > 1 && !SliceArrayFast(dst) && !logged.exchange(true, std::memory_order_relaxed))
+            Log("Clones: WARNING: CopyResource of %ux%u x%u (format %d) into an array of %u slices copies slice %u into slice %u alone "
+                "(from %s); logged once",
+                sd.Width, sd.Height, sd.ArraySize, (int)sd.Format, dd.ArraySize, ssl < sd.ArraySize ? ssl : 0,
+                dsl < dd.ArraySize ? dsl : 0, Where(caller).c_str());
         for (UINT m = 0; ok && m < dd.MipLevels; ++m) {
             hookprof::Orig o;  // the copy the game asked for
             o_copyRegion(c, dst, D3D11CalcSubresource(m, dsl < dd.ArraySize ? dsl : 0, dd.MipLevels), 0, 0, 0, src,
@@ -3211,7 +3218,7 @@ void STDMETHODCALLTYPE D_Copy(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D1
     UINT dsl = 0, ssl = 0;
     GroupSlices(c, dst, src, dsl, ssl);
     mvrpass::NoteCopy(c, dst, UINT_MAX);
-    if (CopySlice0(c, dst, src, dsl, ssl)) return;
+    if (CopySlice0(c, dst, src, dsl, ssl, caller)) return;
     hookprof::Orig o;
     o_copy(c, dst, src);
 }
