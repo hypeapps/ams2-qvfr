@@ -352,8 +352,8 @@ struct Config {
     // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
     int mvrLiveTrackMvr = 1;
     // Live: outer L's live track and G-buffer passes draw outer R and focus R too, and outer R's group skips recording and
-    // drawing them (mvr_pass.h SetFourViews).
-    bool mvrFourViews = false;
+    // drawing them (mvr_pass.h SetFourViews). 2: drawn as with 0, only what would keep them from it is counted.
+    int mvrFourViews = 0;
     // Live (O3, docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR
     // and the focus group records its forward without objects and without culling (mvr_pass.h SetForwardTransparent).
     int mvrForwardTransparent = 2;

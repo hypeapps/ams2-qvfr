@@ -374,7 +374,7 @@ bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
-bool g_mvrFourCfg = false;   // Cfg().mvrFourViews last seen
+int g_mvrFourCfg = 0;       // Cfg().mvrFourViews last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
 bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 
@@ -4377,8 +4377,7 @@ const Switch kSwitches[] = {
          g_mapNext = true;
          Log("Quad: MVR task map with PS resources in the next frame (switch)");
      }},
-    {"mvr_four_views", true, 0, 1, [] { return (int)mvrpass::GetFourViews(); },
-     [](int v) { mvrpass::SetFourViews(v != 0); }},
+    {"mvr_four_views", true, 0, 2, [] { return mvrpass::GetFourViews(); }, [](int v) { mvrpass::SetFourViews(v); }},
     // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
     {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
      [](int v) { mvrpass::SetOuterRSkip(v != 0); }},

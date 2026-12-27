@@ -723,7 +723,7 @@ Pass g_p;
 // The four views (below).
 bool FourStarts(bool lt);
 const char* FourBegin(ID3D11DeviceContext* c);
-void FourStop(const char* why);
+void FourStop(const char* why, bool here = false);
 void FourLeave(ID3D11DeviceContext* c);
 void FourKeep(ID3D11DeviceContext* c);
 void FourTailClose(ID3D11DeviceContext* c);
@@ -6046,8 +6046,10 @@ bool SliceDesc(D3D11_DEPTH_STENCIL_VIEW_DESC& d, UINT slice) {
 // own passes in its group: no frame misses an object.
 constexpr UINT kFourSlice[4] = {0, 3, 1, 2};  // by view
 constexpr int kFourTex = (int)mvrps::kTextures * 3;  // t21..t38
-constexpr unsigned kFourStops = 5;            // failures until the setting goes on again
-constexpr uint64_t kFourHold = 300, kFourWatchAgain = 72;  // frames
+// After a stop the passes go the old way for kFourPause frames, twice as many after each further stop, at most kFourPauseMax;
+// kFourGood good frames in a row begin with the short pause again. kFourSoftRun: soft stops in a row that count as a stop.
+constexpr uint64_t kFourPause = 60, kFourPauseMax = 1920, kFourGood = 600, kFourWatchAgain = 72;
+constexpr unsigned kFourSoftRun = 30, kFourBlocks = 64, kFourStopLogs = 3;
 
 struct FourTarget {  // outer R's image, until its group takes it
     ID3D11Resource* orig = nullptr;
@@ -6064,23 +6066,51 @@ struct TailCopy {  // a target of the tail: slice 0 outer L, slice 1 outer R
     ComPtr<ID3D11RenderTargetView> both, right;
     bool used = false, bound = false;
 };
+struct FourBlock {  // something in outer L's passes the four views cannot take, with how often it came
+    std::string why, vs, ps;  // the shaders' checksums; empty: not at a draw
+    const char* pass = "";
+    int slot = -1, fmt = 0;   // the PS slot of the texture (-1: a target or none)
+    UINT w = 0, h = 0;        // of the texture or the target
+    bool soft = false;        // goes away by itself
+    uint64_t n = 0, frames = 0, first = 0, last = 0, shown = 0;
+    unsigned drawLo = 0, drawHi = 0, stops = 0;
+};
+struct FourLook {  // a watched frame of outer L's two passes
+    bool lt = false, tail = false, late = false, other = false, done = false;  // late: the G-buffer bound after the masks
+    UINT w = 0, h = 0;
+    unsigned blocks = 0, pending = 0, draws = 0;
+    std::vector<ID3D11Resource*> map, g, mask, bound;  // the targets so far, those bound now; only compared
+    struct Cam {
+        ID3D11Buffer* b;
+        UINT first, num;
+    };
+    std::vector<Cam> cams;
+};
 struct FourStats {
-    uint64_t frames = 0, ran = 0, draws = 0, tailDraws = 0, sunDraws = 0, ltDraws = 0, falls = 0;
+    uint64_t frames = 0, ran = 0, would = 0, draws = 0, tailDraws = 0, sunDraws = 0, ltDraws = 0, falls = 0;
     double passMs = 0, ltMs = 0, giveMs = 0, oldMs = 0;
     uint64_t oldPasses = 0;
     std::vector<Reason> reasons;
 };
 struct FourState {
     bool on = false;
+    bool observe = false;  // mvr_four_views 2: every frame is watched, none is drawn with four views
     // The passes are watched (drawn the old way) until every shader and target they use is ready.
     bool ready = false, watch = false, watching = false, watchedLt = false;
     uint64_t watchNext = 0;
-    unsigned watchPending = 0, watchArrays = 0, watchDraws = 0, arrayTries = 0;
+    unsigned watchArrays = 0, arrayTries = 0;
     std::string watchBad;
     uint8_t* watchTask = nullptr;
     uint64_t want = 0, lt = 0, gbuf = 0, ltSkip = 0, buildSkip = 0;  // frames
-    uint64_t hold = 0;
-    unsigned stops = 0, good = 0;  // good: frames since the latest stop
+    uint64_t hold = 0;             // the pause ends at this frame
+    unsigned stops = 0, streak = 0, softRun = 0, draw = 0;  // draw: of the pass
+    uint64_t good = 0;             // frames since the latest stop
+    bool fault = false;            // an exception: off until the setting goes on again
+    std::vector<FourBlock> blocks;
+    uint64_t blocksLost = 0;       // past kFourBlocks
+    FourLook look;
+    bool modesOk = false;          // observe: the settings and the frame's data allow it
+    uint64_t okFrame = 0;          // observe: the latest frame without an obstacle
     std::string why;  // of this frame
     uint64_t whyFrame = 0;
     bool kept = false;
@@ -6129,25 +6159,107 @@ void FourWhyNot(const std::string& why) {
     g_four.whyFrame = g_frame;
 }
 
-// The four views end in this pass: the reason, and for one that does not go away by itself a pause.
-void FourStop(const char* why) {
+// Where the passes are now, for the obstacles: set at each draw and bind.
+struct FourAt {
+    unsigned draw = 0;
+    std::string vs, ps;
+    int slot = -1, fmt = 0;
+    UINT w = 0, h = 0;
+    void Texture(ID3D11View* v, int at) {
+        ComPtr<ID3D11Resource> r;
+        if (v) v->GetResource(&r);
+        const D3D11_TEXTURE2D_DESC d = DescOf(r.Get());
+        slot = at;
+        w = d.Width;
+        h = d.Height;
+        fmt = (int)d.Format;
+    }
+};
+FourAt g_fourAt;
+
+std::string FourBlockText(const FourBlock& b) {
+    char d[320];
+    std::string s = std::string("outer L's ") + b.pass + " pass: " + b.why + " (";
+    if (b.drawHi) {
+        snprintf(d, sizeof(d), b.drawLo == b.drawHi ? "draw %u" : "draws %u to %u", b.drawLo, b.drawHi);
+        s += d;
+    } else {
+        s += "no draw";
+    }
+    if (!b.vs.empty()) s += ", VS " + b.vs;
+    if (!b.ps.empty()) s += ", PS " + b.ps;
+    if (b.w) {
+        if (b.slot >= 0)
+            snprintf(d, sizeof(d), ", PS t%d %u x %u fmt %d", b.slot, b.w, b.h, b.fmt);
+        else
+            snprintf(d, sizeof(d), ", target %u x %u fmt %d", b.w, b.h, b.fmt);
+        s += d;
+    }
+    return s + ")";
+}
+
+// Counts an obstacle (`at` null: not at a draw or a bind); the first of its kind goes to the log. Null: the list is full.
+FourBlock* FourNote(const char* pass, const std::string& why, const FourAt* at, bool soft, bool log) {
+    FourState& f = g_four;
+    const FourAt none;
+    const FourAt& a = at ? *at : none;
+    FourBlock* b = nullptr;
+    for (FourBlock& e : f.blocks)
+        if (!strcmp(e.pass, pass) && e.why == why && e.vs == a.vs && e.ps == a.ps && e.slot == a.slot && e.w == a.w && e.h == a.h) b = &e;
+    if (!b) {
+        if (f.blocks.size() >= kFourBlocks) return ++f.blocksLost, nullptr;
+        b = &f.blocks.emplace_back();
+        b->why = why;
+        b->vs = a.vs;
+        b->ps = a.ps;
+        b->pass = pass;
+        b->slot = a.slot;
+        b->fmt = a.fmt;
+        b->w = a.w;
+        b->h = a.h;
+        b->first = g_frame;
+        b->drawLo = b->drawHi = a.draw;
+    }
+    b->soft = soft;
+    ++b->n;
+    b->frames += b->last != g_frame || b->n == 1;
+    b->last = g_frame;
+    b->drawLo = std::min(b->drawLo, a.draw);
+    b->drawHi = std::max(b->drawHi, a.draw);
+    if (log && b->n == 1 && !soft) Log("MVR four views: obstacle in frame %llu: %s", (unsigned long long)g_frame, FourBlockText(*b).c_str());
+    return b;
+}
+const char* FourPassName() { return g_p.lt ? "live track" : g_p.part == PartTail ? "G-buffer (masks)" : "G-buffer"; }
+
+// The four views end in this pass: the reason, and for one that does not go away by itself a pause. here: at the draw or the
+// bind of g_fourAt.
+void FourStop(const char* why, bool here) {
     FourState& f = g_four;
     const std::string text = why ? why : "?";
+    bool soft = g_fourSoft;
+    g_fourSoft = false;
+    f.softRun = soft ? f.softRun + 1 : 0;
+    if (f.softRun >= kFourSoftRun) {
+        f.softRun = 0;
+        soft = false;
+    }
     FourWhyNot(text);
     ++f.st.falls;
     ++f.tot.falls;
     f.ready = false;
     f.watchNext = g_frame + 1;
+    if (f.good >= kFourGood) f.streak = 0;
     f.good = 0;
-    if (g_fourSoft) {
-        g_fourSoft = false;
-        return;
-    }
-    f.hold = g_frame + kFourHold;
-    if (++f.stops <= kFourStops)
-        Log("MVR four views: WARNING: stopped in frame %llu: %s; outer R draws its own G-buffer %s (stop %u of %u)",
-            (unsigned long long)g_frame, text.c_str(),
-            f.stops < kFourStops ? "in this frame and the next 300" : "until the setting goes on again", f.stops, kFourStops);
+    FourBlock* b = FourNote(FourPassName(), text, here ? &g_fourAt : nullptr, soft, false);
+    if (b) ++b->stops;
+    if (soft) return;
+    const uint64_t pause = std::min(kFourPause << std::min(f.streak, 10u), kFourPauseMax);
+    ++f.streak;
+    ++f.stops;
+    f.hold = g_frame + pause;
+    if (b && b->stops <= kFourStopLogs)
+        Log("MVR four views: WARNING: stopped in frame %llu at %s; outer R draws its own G-buffer in this frame and the next %llu",
+            (unsigned long long)g_frame, FourBlockText(*b).c_str(), (unsigned long long)pause);
 }
 
 // Whether this device and context can do it, asked once per device.
@@ -6167,10 +6279,9 @@ const char* FourSupport(ID3D11DeviceContext* c) {
     return why;
 }
 
-// Why outer L's passes of this frame do not draw every view (null: they do; "": the setting is off).
-const char* FourWhy() {
+// What in the settings and the frame's data keeps outer L's passes from drawing every view; null: nothing.
+const char* FourModesWhy() {
     FourState& f = g_four;
-    if (!f.on) return "";
     const Win &l = g_win[0], &r = g_win[1];
     const char* why =
         !g_enabled                                     ? "MVR G-buffer off (hotkey)"
@@ -6182,14 +6293,21 @@ const char* FourWhy() {
         : g_shot.armed || g_fshot.armed                ? "shot frame"
         : g_ltMapFrame                                 ? "task map frame"
         : eyeconsts::Probing()                         ? "the eye constants probe runs"
-        : f.stops >= kFourStops                        ? "stopped after several failures"
-        : f.hold > g_frame                             ? "a pause after a failure"
+        : f.fault                                      ? "off after an exception until the setting goes on again"
+        : f.hold > g_frame                             ? "a pause after a stop"
         : !l.valid || l.frame != g_frame || !r.valid || r.frame != g_frame ? "no focus window of both eyes"
                                                                            : fourviews::FaultWhy();
     if (!why) why = fourviews::EyesWhy();
     if (!why) why = fourviews::CameraWhy();
     if (!why && !EnsureGpu(Imm())) why = "no D3D11 objects";
     if (!why) why = FourSupport(Imm());
+    return why;
+}
+// Why outer L's passes of this frame do not draw every view (null: they do; "": the setting is off).
+const char* FourWhy() {
+    FourState& f = g_four;
+    if (!f.on) return "";
+    const char* why = FourModesWhy();
     if (!why && !f.ready) why = f.watchBad.empty() ? "the passes are watched first" : f.watchBad.c_str();
     return why;
 }
@@ -6362,6 +6480,7 @@ void FourLeave(ID3D11DeviceContext* c) {
 
 // ---- draws
 
+const char* FourStateWhy(ID3D11DeviceContext* c);  // below
 // The views' viewports, once after each change that may move them. Null, or why the draw cannot go out.
 const char* FourViewports(ID3D11DeviceContext* c) {
     Pass& p = g_p;
@@ -6381,16 +6500,7 @@ const char* FourViewports(ID3D11DeviceContext* c) {
             return "a viewport of another size in the corner layout";
         }
     }
-    ComPtr<ID3D11RasterizerState> rs;
-    c->RSGetState(&rs);
-    D3D11_RASTERIZER_DESC rd{};
-    if (rs) rs->GetDesc(&rd);
-    if (rd.ScissorEnable) return "a scissor rectangle";
-    ComPtr<ID3D11GeometryShader> gs;
-    ComPtr<ID3D11HullShader> hs;
-    c->GSGetShader(&gs, nullptr, nullptr);
-    c->HSGetShader(&hs, nullptr, nullptr);
-    if (gs || hs) return "a geometry or hull shader";
+    if (const char* why = FourStateWhy(c)) return why;
     if (n == p.four && !memcmp(v, vp, n * sizeof(*v))) return nullptr;
     Internal in;
     clones::RawScope raw;
@@ -6398,6 +6508,17 @@ const char* FourViewports(ID3D11DeviceContext* c) {
     return nullptr;
 }
 
+constexpr const char kFourNoRight[] = "a screen texture without the right eye's image",
+                     kFourSelfRead[] = "a pixel shader reads the G-buffer in its own pass",
+                     kFourNoMap[] = "a view without its live track map", kFourIndirect[] = "an indirect draw",
+                     kFourInstances[] = "a draw with instances of its own for both outers",
+                     kFourNoVs[] = "a draw without a vertex shader", kFourOther[] = "a draw into a target of another size",
+                     kFourLayout[] = "no input layout with the views' step rates",
+                     kFourLtTwice[] = "two draws read the live track pass's targets",
+                     kFourLtEye[] = "the live track pass's last draw depends on the eye",
+                     kFourLtDepth[] = "the live track pass's last draw has a depth target",
+                     kFourLtLate[] = "a draw into the live track map after the pass's last draw",
+                     kFourMaskDepth[] = "a mask with a depth target", kFourMaskCopy[] = "a mask that cannot be copied";
 const char* FourShaderWhy(const fourviews::Shader& s, const char* kind) {
     static char text[256];
     if (s.state == fourviews::State::Pending) {
@@ -6407,6 +6528,24 @@ const char* FourShaderWhy(const fourviews::Shader& s, const char* kind) {
     snprintf(text, sizeof(text), "%s %s: %s", kind, s.sum,
              s.state == fourviews::State::Missing ? "not seen when the game made it" : s.why);
     return text;
+}
+// A draw of the tail that goes out once per eye: the shader that reads more of the eye than the sun's place; null: none.
+const char* FourSplitWhy(const fourviews::Shader& vs, const fourviews::Shader* ps) {
+    const auto fits = [](const fourviews::Shader& s) { return s.state != fourviews::State::Missing && (s.sun || s.eyeFree); };
+    return !fits(vs) ? FourShaderWhy(vs, "vertex shader") : ps && !fits(*ps) ? FourShaderWhy(*ps, "pixel shader") : nullptr;
+}
+// The rasterizer state and the stages the patches do not cover. Null: none in the way.
+const char* FourStateWhy(ID3D11DeviceContext* c) {
+    ComPtr<ID3D11RasterizerState> rs;
+    c->RSGetState(&rs);
+    D3D11_RASTERIZER_DESC rd{};
+    if (rs) rs->GetDesc(&rd);
+    if (rd.ScissorEnable) return "a scissor rectangle";
+    ComPtr<ID3D11GeometryShader> gs;
+    ComPtr<ID3D11HullShader> hs;
+    c->GSGetShader(&gs, nullptr, nullptr);
+    c->HSGetShader(&hs, nullptr, nullptr);
+    return gs || hs ? "a geometry or hull shader" : nullptr;
 }
 
 // The rows of the camera window a stage's shader reads.
@@ -6435,10 +6574,16 @@ const char* FourTextures(ID3D11DeviceContext* c) {
         ID3D11ShaderResourceView* g = DrawSrv(c, d.ps->slot[k]);
         if (!g) continue;  // the game bound none: every view reads zeros
         if (p.four == 2) {
-            if (!(tex[k] = RightSrv(g))) return "a screen texture without the right eye's image";
+            if (!(tex[k] = RightSrv(g))) {
+                g_fourAt.Texture(g, d.ps->slot[k]);
+                return kFourNoRight;
+            }
             continue;
         }
-        if (k != mvrps::kLiveTrack) return "a pixel shader reads the G-buffer in its own pass";
+        if (k != mvrps::kLiveTrack) {
+            g_fourAt.Texture(g, d.ps->slot[k]);
+            return kFourSelfRead;
+        }
         if (g != d.mapGame) {
             ComPtr<ID3D11Resource> r;
             g->GetResource(&r);
@@ -6451,7 +6596,10 @@ const char* FourTextures(ID3D11DeviceContext* c) {
             d.map[2] = EarlyMapSrv(1, r.Get(), sv.Format, &t);
             clones::SetFocusEye(0);
             for (ID3D11ShaderResourceView* m : d.map)
-                if (!m) return "a view without its live track map";
+                if (!m) {
+                    g_fourAt.Texture(g, d.ps->slot[k]);
+                    return kFourNoMap;
+                }
             d.mapGame = g;
             for (int e = 0; e < 2; ++e) {
                 ++g_lts.earlyUsed[e];
@@ -6475,9 +6623,7 @@ const char* FourTextures(ID3D11DeviceContext* c) {
 // now, with the moved sun, its own slice and its own images; the game's own call then is the left eye's.
 const char* FourSplit(ID3D11DeviceContext* c, const DrawCall& call) {
     FourDraws& d = g_fd;
-    const auto fits = [](const fourviews::Shader* s) { return !s || s->sun || s->eyeFree; };
-    if (d.vs->state == fourviews::State::Missing || !fits(d.vs)) return FourShaderWhy(*d.vs, "vertex shader");
-    if (d.ps && (d.ps->state == fourviews::State::Missing || !fits(d.ps))) return FourShaderWhy(*d.ps, "pixel shader");
+    if (const char* why = FourSplitWhy(*d.vs, d.ps)) return why;
     ID3D11RenderTargetView* left[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11RenderTargetView* right[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     UINT n = 0;
@@ -6575,9 +6721,9 @@ void FourFill(ID3D11DeviceContext* c) {
 const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     Pass& p = g_p;
     FourDraws& d = g_fd;
-    if (!call || call->kind == DrawCall::None) return "an indirect draw";
-    if (p.four == 2 && call->instances > 1) return "a draw with instances of its own for both outers";
-    if (!d.vs) return "a draw without a vertex shader";
+    if (!call || call->kind == DrawCall::None) return kFourIndirect;
+    if (p.four == 2 && call->instances > 1) return kFourInstances;
+    if (!d.vs) return kFourNoVs;
     if (p.lt) FourFill(c);
     // PSSetShader binds the game's shader: ours goes back over it.
     ID3D11PixelShader* ps = sunfx::CurrentPs(c);
@@ -6631,7 +6777,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         if (d.layout) d.layout->Release();
         bool failed = false;
         d.twin = fourviews::Layout(d.layout, 4, g_g.dev.Get(), failed);
-        if (failed) return "no input layout with the views' step rates";
+        if (failed) return kFourLayout;
     }
     for (FourStats* st : {&g_four.st, &g_four.tot}) ++(p.part == PartTail ? st->tailDraws : p.lt ? st->ltDraws : st->draws);
     return nullptr;
@@ -6653,15 +6799,18 @@ void FourTailClose(ID3D11DeviceContext* c) {
     }
 }
 
-TailCopy* TailCopyOf(ID3D11DeviceContext* c, ID3D11RenderTargetView* v) {
-    ComPtr<ID3D11Resource> r;
+bool TailFits(ID3D11RenderTargetView* v, ComPtr<ID3D11Resource>& r, D3D11_TEXTURE2D_DESC& d, D3D11_RENDER_TARGET_VIEW_DESC& vd) {
     v->GetResource(&r);
     bool ok = false;
-    const D3D11_TEXTURE2D_DESC d = DescOf(r.Get(), &ok);
-    D3D11_RENDER_TARGET_VIEW_DESC vd{};
+    d = DescOf(r.Get(), &ok);
     v->GetDesc(&vd);
-    if (!ok || d.ArraySize != 1 || d.SampleDesc.Count != 1 || d.MipLevels != 1 || vd.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D)
-        return nullptr;
+    return ok && d.ArraySize == 1 && d.SampleDesc.Count == 1 && d.MipLevels == 1 && vd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D;
+}
+TailCopy* TailCopyOf(ID3D11DeviceContext* c, ID3D11RenderTargetView* v) {
+    ComPtr<ID3D11Resource> r;
+    D3D11_TEXTURE2D_DESC d{};
+    D3D11_RENDER_TARGET_VIEW_DESC vd{};
+    if (!TailFits(v, r, d, vd)) return nullptr;
     TailCopy* t = nullptr;
     for (TailCopy& e : g_four.tail)
         if (e.orig == r.Get()) t = &e;
@@ -6713,14 +6862,18 @@ bool FourTailBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
             outer = outer || OuterSize(rtv[i]);
         }
     if (outer || (!any && !dsv)) return false;  // the G-buffer again (a draw there fails the pass), or an unbind
-    const char* why = dsv ? "a mask with a depth target" : nullptr;
+    const char* why = dsv ? kFourMaskDepth : nullptr;
+    g_fourAt = FourAt{};
+    g_fourAt.draw = g_four.draw;
+    if (why) g_fourAt.Texture(dsv, -1);
     UINT w = 0, h = 0;
     for (UINT i = 0; i < n && !why; ++i) {
         rtvOut[i] = nullptr;
         if (!rtv[i]) continue;
         TailCopy* t = TailCopyOf(c, rtv[i]);
         if (!t) {
-            why = "a mask that cannot be copied";
+            g_fourAt.Texture(rtv[i], -1);
+            why = kFourMaskCopy;
             break;
         }
         t->bound = true;
@@ -6739,7 +6892,7 @@ bool FourTailBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
     if (why) {
         for (TailCopy& t : g_four.tail) t.bound = false;
         p.fourTail = false;
-        FourStop(why);
+        FourStop(why, true);
         return false;
     }
     *dsvOut = nullptr;
@@ -6751,7 +6904,7 @@ bool FourTailBind(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
 void FourFallBack(ID3D11DeviceContext* c, const char* why) {
     Pass& p = g_p;
     ID3D11VertexShader* vs = g_fd.gameVs;
-    FourStop(why);
+    FourStop(why, true);
     if (p.part == PartTail) {
         ID3D11RenderTargetView* rt[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
         c->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rt, nullptr);
@@ -6794,8 +6947,9 @@ void FourFallBack(ID3D11DeviceContext* c, const char* why) {
     }
     p.vsPatched = mvrvs::IsPatchedRt(vs);
     p.vpCheck = true;
-    if (p.inst) {
-        NoteLayout(c);
+    if (p.inst) NoteLayout(c);
+    if (p.paused) {  // the game's viewport stays until its own targets are bound again
+    } else if (p.inst) {
         SetPassViewport(c, true);
     } else if (p.corner) {
         p.vpOuter = !p.vsPatched;
@@ -6820,7 +6974,7 @@ void FourFault(const char* where, unsigned long code) {
     t_internal = false;
     g_fourPlain = false;
     g_fourSoft = false;
-    g_four.stops = std::max(g_four.stops, kFourStops - 1);
+    g_four.fault = true;
     Log("MVR four views: ERROR: exception 0x%08lX in %s (frame %llu)", code, where, (unsigned long long)g_frame);
     ID3D11DeviceContext* c = Imm();
     if (g_p.part == PartNone || !c) return FourStop("an exception");
@@ -6832,13 +6986,34 @@ void FourFault(const char* where, unsigned long code) {
     }
 }
 
+// The draw's number and shaders into g_fourAt; the texture stays when the draw's checks set one.
+void FourHere() {
+    g_fourAt.draw = g_four.draw;
+    g_fourAt.vs = g_fd.vs ? g_fd.vs->sum : "";
+    g_fourAt.ps = g_fd.ps ? g_fd.ps->sum : "";
+    if (g_fourAt.slot < 0) g_fourAt.w = g_fourAt.h = 0;
+}
 // From BeforeDraw while the draws have several views.
 void FourBeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     g_fourPlain = false;
     FourGuard("a draw", [&] {
+        ++g_four.draw;
         if (g_testFourFault > 0 && --g_testFourFault == 0) *(volatile int*)nullptr = 0;
+        if (g_p.paused) {
+            FourHere();
+            ComPtr<ID3D11RenderTargetView> rt;
+            ComPtr<ID3D11DepthStencilView> ds;
+            c->OMGetRenderTargets(1, &rt, &ds);
+            g_fourAt.Texture(rt ? static_cast<ID3D11View*>(rt.Get()) : ds.Get(), -1);
+            return FourFallBack(c, kFourOther);
+        }
         if (g_p.lt && FourLtLast(c, call)) return;
-        if (const char* why = FourDraw(c, call)) FourFallBack(c, why);
+        g_fourAt.slot = -1;
+        g_fourAt.w = 0;
+        if (const char* why = FourDraw(c, call)) {
+            FourHere();
+            FourFallBack(c, why);
+        }
     });
 }
 bool FourPass(ID3D11DeviceContext* c) { return t_pass && !t_internal && g_p.four && !g_fourPlain && c == Imm(); }
@@ -6872,6 +7047,7 @@ bool FourStarts(bool lt) {
 }
 const char* FourBegin(ID3D11DeviceContext* c) {
     Pass& p = g_p;
+    g_four.draw = 0;
     if (p.lt && !p.fourOuters && (p.fw != p.w || p.fh != p.h)) {
         g_fourSoft = true;
         return "focus's live track map is not at the game's size (clones_lt_full)";
@@ -6947,7 +7123,8 @@ void FourFinish(ID3D11DeviceContext* c) {
         st->sr[1] += p.sr;
     }
     f.gbuf = g_frame;
-    if (++f.good >= 5000) f.stops = 0;
+    f.softRun = 0;
+    ++f.good;
 }
 
 // The live track pass at a draw that reads one of its targets (its last draw, in screen space): the MVR part ends, the
@@ -6969,16 +7146,19 @@ bool FourLtLast(ID3D11DeviceContext* c, const DrawCall* call) {
     const fourviews::Shader* ps = gamePs ? &fourviews::Ps(gamePs, g_g.dev.Get()) : nullptr;
     const char* why = !call || call->kind == DrawCall::None ? "an indirect draw reads the live track pass's targets"
                       : !vs || !vs->eyeFree || (ps && !ps->eyeFree)
-                          ? "the live track pass's last draw depends on the eye"
+                          ? kFourLtEye
                           : nullptr;
     {
         ComPtr<ID3D11DepthStencilView> ds;
         c->OMGetRenderTargets(0, nullptr, &ds);
-        if (!why && ds) why = "the live track pass's last draw has a depth target";
+        if (!why && ds) why = kFourLtDepth;
     }
     // Its targets need their copies (bound, but nothing drawn yet).
-    if (!why && p.part != PartMvr) why = "two draws read the live track pass's targets";
+    if (!why && p.part != PartMvr) why = kFourLtTwice;
     if (why) {
+        g_fd.ps = ps;
+        g_fourAt.slot = -1;
+        FourHere();
         FourFallBack(c, why);
         return true;
     }
@@ -7054,7 +7234,7 @@ void FourLtEnd(ID3D11DeviceContext* c) {
         if (!p.fourMain) return;
         return FourStop(("live track: " + p.why).c_str());
     }
-    if (p.lateDraws) return FourStop("live track: draws into the map after the pass's last draw");
+    if (p.lateDraws) return FourStop(kFourLtLate);
     std::vector<ID3D11Resource*> last;
     for (const FourTarget& t : f.maps) last.push_back(t.orig);
     f.maps.clear();
@@ -7140,6 +7320,18 @@ bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool 
 // Outer R's tasks: true = skip it, outer L's passes drew what it draws.
 bool FourSkipsR(uintptr_t vt) {
     FourState& f = g_four;
+    if (f.observe) {
+        if (vt != g_phase1Vt) return false;
+        const std::string why = f.whyFrame == g_frame && !f.why.empty() ? f.why : "outer L's passes were not watched";
+        for (FourStats* st : {&f.st, &f.tot}) {
+            ++st->frames;
+            if (f.okFrame == g_frame)
+                ++st->would;
+            else
+                AddReason(st->reasons, why);
+        }
+        return false;
+    }
     if (g_ltBuildVt && vt == g_ltBuildVt) {
         if (f.lt != g_frame) return false;
         f.ltSkip = g_frame;
@@ -7185,33 +7377,209 @@ bool FourSkipsR(uintptr_t vt) {
 
 // ---- watching
 
-// A draw of outer L's passes while they are watched: its shaders are asked for.
-void FourWatch(ID3D11DeviceContext* c, const DrawCall* call) {
+// Every condition of the passes with four views, looked at while they draw the old way; all obstacles are counted, not only
+// the first.
+void FourLookNote(const std::string& why) {
     FourState& f = g_four;
-    ++f.watchDraws;
-    ID3D11VertexShader* vs = nullptr;
-    c->VSGetShader(&vs, nullptr, nullptr);
-    if (vs) vs->Release();
-    ID3D11PixelShader* ps = sunfx::CurrentPs(c);
+    FourLook& l = f.look;
+    ++l.blocks;
+    FourNote(l.lt ? "live track" : l.tail ? "G-buffer (masks)" : "G-buffer", why, &g_fourAt, false, true);
+    if (f.watchBad.empty()) f.watchBad = why;
+    if (f.observe) FourWhyNot(why);
+}
+bool Has(const std::vector<ID3D11Resource*>& v, ID3D11Resource* r) { return std::find(v.begin(), v.end(), r) != v.end(); }
+
+void FourLookBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
+    FourLook& l = g_four.look;
+    l.bound.clear();
+    l.late = l.other = false;
+    bool outer = false;
+    ID3D11View* first = nullptr;
+    const auto target = [&](ID3D11View* v) {
+        if (!v) return;
+        ComPtr<ID3D11Resource> r;
+        v->GetResource(&r);
+        const D3D11_TEXTURE2D_DESC d = SeenDescOf(r.Get());
+        outer = outer || (d.Width == l.w && d.Height == l.h);
+        l.bound.push_back(r.Get());
+        if (!first) first = v;
+        if (!l.tail && d.SampleDesc.Count != 1 && d.Width == l.w && d.Height == l.h) {
+            g_fourAt.Texture(v, -1);
+            FourLookNote("a multisampled target");
+        }
+    };
+    g_fourAt = FourAt{};
+    g_fourAt.draw = g_four.draw;
+    target(dsv);
+    for (UINT i = 0; i < n && rtv; ++i) target(rtv[i]);
+    if (l.bound.empty()) return;
+    const std::vector<ID3D11Resource*>& own = l.lt ? l.map : l.g;
+    if (outer) {
+        l.late = l.tail;
+        if (!l.tail) (l.lt ? l.map : l.g).insert((l.lt ? l.map : l.g).end(), l.bound.begin(), l.bound.end());
+        return;
+    }
+    if (own.empty()) {  // before the pass's own targets: the old way waits for them too
+        l.bound.clear();
+        return;
+    }
+    if (l.lt) {
+        l.other = true;
+        g_fourAt.Texture(first, -1);
+        return;
+    }
+    l.tail = true;
+    l.cams.clear();
+    if (dsv) {
+        g_fourAt.Texture(dsv, -1);
+        FourLookNote(kFourMaskDepth);
+    }
+    for (UINT i = 0; i < n && rtv; ++i) {
+        ComPtr<ID3D11Resource> r;
+        D3D11_TEXTURE2D_DESC d{};
+        D3D11_RENDER_TARGET_VIEW_DESC vd{};
+        if (rtv[i] && !TailFits(rtv[i], r, d, vd)) {
+            g_fourAt.Texture(rtv[i], -1);
+            FourLookNote(kFourMaskCopy);
+        }
+        if (r) l.mask.push_back(r.Get());
+    }
+}
+
+void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
+    FourState& f = g_four;
+    FourLook& l = f.look;
+    using fourviews::Shader;
+    using fourviews::State;
+    ++f.draw;
+    if (l.bound.empty()) return;  // into nothing, or before the pass's own targets
+    ++l.draws;
     ID3D11Device* dev = g_g.dev.Get();
-    const auto look = [&](const fourviews::Shader& s, const char* kind) {
-        using fourviews::State;
-        if (s.state == State::Pending) {
-            ++f.watchPending;
+    ID3D11VertexShader* gameVs = nullptr;
+    c->VSGetShader(&gameVs, nullptr, nullptr);
+    if (gameVs) gameVs->Release();
+    ID3D11PixelShader* gamePs = sunfx::CurrentPs(c);
+    const Shader none;
+    const Shader& vs = gameVs ? fourviews::Vs(gameVs, dev) : none;
+    const Shader* ps = gamePs ? &fourviews::Ps(gamePs, dev) : nullptr;
+    const FourAt target = g_fourAt;  // of the bind
+    g_fourAt = FourAt{};
+    g_fourAt.draw = f.draw;
+    g_fourAt.vs = vs.sum;
+    g_fourAt.ps = ps ? ps->sum : "";
+    if (l.other) {
+        g_fourAt.w = target.w;
+        g_fourAt.h = target.h;
+        g_fourAt.fmt = target.fmt;
+        return FourLookNote(kFourOther);
+    }
+    if (l.late) return FourLookNote("a draw into the G-buffer after the masks");
+    if (!call || call->kind == DrawCall::None) return FourLookNote(kFourIndirect);
+    if (!gameVs) return FourLookNote(kFourNoVs);
+    const auto read = [&](UINT slot, ComPtr<ID3D11Resource>& r) {
+        ID3D11ShaderResourceView* v = DrawSrv(c, slot);
+        r.Reset();
+        if (v) v->GetResource(&r);
+        return v;
+    };
+    ComPtr<ID3D11Resource> r;
+    if (vs.state == State::Pending || (ps && ps->state == State::Pending)) {
+        ++l.pending;
+        return;
+    }
+    if (l.lt) {
+        bool reads = false;
+        for (UINT s = 0; s < kLtReadSlots && !reads; ++s) reads = read(s, r) && Has(l.map, r.Get());
+        if (reads) {
+            if (!vs.eyeFree || (ps && !ps->eyeFree)) FourLookNote(kFourLtEye);
+            ComPtr<ID3D11DepthStencilView> ds;
+            c->OMGetRenderTargets(0, nullptr, &ds);
+            if (ds) FourLookNote(kFourLtDepth);
+            if (l.done) FourLookNote(kFourLtTwice);
+            l.done = true;
             return;
         }
-        if (s.state == State::Ready || s.state == State::NotNeeded) return;
-        if (g_p.part == PartTail && s.state == State::Refused && (s.sun || s.eyeFree)) return;
-        if (f.watchBad.empty()) f.watchBad = FourShaderWhy(s, kind);
-    };
-    if (vs) look(fourviews::Vs(vs, dev), "vertex shader");
-    if (ps) look(fourviews::Ps(ps, dev), "pixel shader");
-    if ((!vs || !call || call->kind == DrawCall::None) && f.watchBad.empty()) f.watchBad = "an indirect draw";
+        if (l.done) return FourLookNote(kFourLtLate);
+    }
+    const bool vsOk = vs.state == State::Ready, psOk = !ps || ps->state == State::Ready || ps->state == State::NotNeeded;
+    if (const char* why = FourStateWhy(c)) FourLookNote(why);
+    if (l.tail && call->instances > 1) FourLookNote(kFourInstances);
+    if (!vsOk || !psOk) {
+        if (l.tail) {
+            if (const char* why = FourSplitWhy(vs, ps)) FourLookNote(why);
+        } else {
+            if (!vsOk) FourLookNote(FourShaderWhy(vs, "vertex shader"));
+            if (!psOk) FourLookNote(FourShaderWhy(*ps, "pixel shader"));
+        }
+        return;
+    }
+    for (int stage = 0; stage < 2 && g_g.c1; ++stage) {
+        if (stage ? !ps || ps->state != State::Ready || !ps->camera : !vs.camera) continue;
+        FourLook::Cam w{};
+        if (stage)
+            g_g.c1->PSGetConstantBuffers1(fourviews::kCameraSlot, 1, &w.b, &w.first, &w.num);
+        else
+            g_g.c1->VSGetConstantBuffers1(fourviews::kCameraSlot, 1, &w.b, &w.first, &w.num);
+        if (!w.b) {
+            FourLookNote("no camera constants bound");
+            continue;
+        }
+        w.b->Release();
+        if (std::none_of(l.cams.begin(), l.cams.end(),
+                         [&](const FourLook::Cam& o) { return o.b == w.b && o.first == w.first && o.num == w.num; }))
+            l.cams.push_back(w);
+        if (l.cams.size() > fourviews::kMaxWindows) FourLookNote("more camera windows in a pass than expected");
+    }
+    for (unsigned k = 0; k < mvrps::kTextures && ps && ps->state == State::Ready; ++k) {
+        if (ps->slot[k] == mvrps::kNoSlot) continue;
+        ID3D11ShaderResourceView* v = read(ps->slot[k], r);
+        if (!v) continue;
+        const bool map = Has(l.map, r.Get());
+        const char* why = l.tail ? (map || Has(l.g, r.Get()) || (Has(l.mask, r.Get()) && !Has(l.bound, r.Get())) ? nullptr : kFourNoRight)
+                          : k != mvrps::kLiveTrack ? kFourSelfRead
+                          : map                    ? nullptr
+                                                   : kFourNoMap;
+        if (!why) continue;
+        g_fourAt.Texture(v, ps->slot[k]);
+        FourLookNote(why);
+        g_fourAt.slot = -1;
+        g_fourAt.w = g_fourAt.h = 0;
+    }
+    if (fourviews::HasLayouts()) {
+        ComPtr<ID3D11InputLayout> il;
+        c->IAGetInputLayout(&il);
+        bool failed = false;
+        fourviews::Layout(il.Get(), fourviews::kViews, dev, failed);
+        if (failed) FourLookNote(kFourLayout);
+    }
+    if (g_p.part == PartMvr && g_p.corner && !l.lt && !l.tail) {
+        D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE], a, b;
+        UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+        c->RSGetViewports(&n, vp);
+        const unsigned odd = g_p.oddViewports;
+        if (n) ViewPair(c, "four views, watched", n, vp, a, b);
+        if (g_p.oddViewports != odd) FourLookNote("a viewport of another size in the corner layout");
+        g_p.oddViewports = odd;
+    }
+}
+// Outer L's live track or G-buffer task begins in a watched frame.
+void FourLookStart(bool lt) {
+    FourState& f = g_four;
+    FourLook& l = f.look;
+    if (lt) l = FourLook{};
+    l.lt = lt;
+    l.tail = l.late = l.other = l.done = false;
+    l.bound.clear();
+    l.cams.clear();
+    f.draw = 0;
+    const Sizes cur = Cur();
+    l.w = OuterCloned() ? cur.ow : g_win[0].w;
+    l.h = OuterCloned() ? cur.oh : g_win[0].h;
 }
 // The end of a watched MVR part: the game's targets it drew into become arrays of four slices.
 void FourWatchTargets() {
     const Pass& p = g_p;
-    if (p.corner || !g_nativeOn) return;
+    if (p.corner || !g_nativeOn || g_four.observe) return;
     for (const Copy& cp : g_copies) {
         if (!cp.used || cp.tw != p.w || cp.th != p.h || cp.desc.MipLevels != 1) continue;
         if (cp.desc.ArraySize == 4 && IsScratch(cp.orig) == !p.lt) continue;
@@ -7223,12 +7591,12 @@ void FourWatchEnd() {
     FourState& f = g_four;
     f.watching = false;
     f.watchNext = g_frame + 1;
-    if (!f.watchDraws) {
+    if (!f.look.draws) {
         f.watchBad = "no draws in outer L's passes";
-    } else if (f.watchPending) {
-        f.watchBad = "the patched shaders are being made";
     } else if (!f.watchBad.empty()) {
         f.watchNext = g_frame + kFourWatchAgain;
+    } else if (f.look.pending) {
+        f.watchBad = "the patched shaders are being made";
     } else if (!f.watchedLt) {
         f.watchBad = "no live track pass of outer L";
         f.watchNext = g_frame + kFourWatchAgain;
@@ -7236,9 +7604,14 @@ void FourWatchEnd() {
         f.watchBad = "the game's targets become four-slice arrays";
         f.watchNext = g_frame + 2;
     } else {
-        f.ready = true;
+        f.ready = !f.observe;
         f.arrayTries = 0;
     }
+    if (!f.observe) return;
+    if (!f.watchBad.empty())
+        FourWhyNot(f.watchBad);
+    else if (f.modesOk)
+        f.okFrame = g_frame;
 }
 void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
@@ -7264,19 +7637,23 @@ void FourFrameStart(bool clonesNew) {
         f.masks.clear();
     }
     f.watching = false;
-    f.watch = g_enabled && !f.ready && g_frame >= f.watchNext && f.stops < kFourStops && f.hold <= g_frame;
+    f.watch = g_enabled && (f.observe || (!f.ready && g_frame >= f.watchNext && !f.fault && f.hold <= g_frame));
     if (!f.watch) return;
-    f.watchPending = f.watchArrays = f.watchDraws = 0;
+    f.look = FourLook{};
+    f.modesOk = false;
+    f.watchArrays = 0;
     f.watchBad.clear();
     f.watchedLt = false;
 }
 void FourRelease() {
-    const bool on = g_four.on;
-    const FourStats st = g_four.st, tot = g_four.tot;
+    FourState old = std::move(g_four);
     g_four = FourState{};
-    g_four.on = on;
-    g_four.st = st;
-    g_four.tot = tot;
+    g_four.on = old.on;
+    g_four.observe = old.observe;
+    g_four.st = old.st;
+    g_four.tot = old.tot;
+    g_four.blocks = std::move(old.blocks);
+    g_four.blocksLost = old.blocksLost;
     g_fd = FourDraws{};
     fourviews::Release();
 }
@@ -7291,6 +7668,7 @@ ID3D11View* FourClear(View* v, F&& array) {
             if (t.bound && t.orig == r.Get()) return t.both.Get();
         return v;
     }
+    if (!OuterSize(v)) return v;  // of another size: the game's own
     ID3D11View* m = array(Imm(), v);
     if (const int k = m ? CopyOfView(m) : -1; k >= 0) {
         g_copies[k].filled = true;
@@ -7325,6 +7703,12 @@ void FourPassMs(double ms, bool four) {
 }
 // Outer L's live track pass begins: whether the frame's passes draw every view (the reason is noted when not).
 bool FourDecides() {
+    if (g_four.observe) {
+        const char* why = FourModesWhy();
+        g_four.modesOk = !why;
+        if (why) FourWhyNot(why);
+        return false;
+    }
     const char* why = FourWhy();
     if (!why) {
         g_four.want = g_frame;
@@ -8517,20 +8901,28 @@ void SetOuterRSkip(bool on) {
 }
 bool GetOuterRSkip() { return g_rSkip.on; }
 
-void SetFourViews(bool on) {
+void SetFourViews(int mode) {
     FourState& f = g_four;
-    if (on == f.on) return;
+    mode = std::clamp(mode, 0, 2);
+    if (mode == GetFourViews()) return;
+    const bool on = mode != 0;
     f.on = on;
-    f.ready = false;
-    f.stops = f.good = 0;
-    f.hold = f.watchNext = 0;
+    f.observe = mode == 2;
+    f.ready = f.fault = false;
+    f.stops = f.streak = f.softRun = 0;
+    f.good = f.hold = f.watchNext = 0;
     f.arrayTries = 0;
     f.watchBad.clear();
     f.why.clear();
+    f.look = FourLook{};
     if (on) fourviews::ResetFault();
-    Log("MVR four views: %s (frame %llu)", on ? "ON" : "OFF (outer R draws its own G-buffer)", (unsigned long long)g_frame);
+    Log("MVR four views: %s (frame %llu)",
+        f.observe ? "ONLY WATCHED (the frames are drawn as without them, every obstacle is counted)"
+        : on      ? "ON"
+                  : "OFF (outer R draws its own G-buffer)",
+        (unsigned long long)g_frame);
 }
-bool GetFourViews() { return g_four.on; }
+int GetFourViews() { return !g_four.on ? 0 : g_four.observe ? 2 : 1; }
 bool FourViewsWanted() { return g_four.on && On() && g_enabled; }
 bool FourMapOfR() {
     return g_four.want == g_frame && g_four.lt == g_frame && g_ltOuters && g_ltEarlyFrame[0] == g_frame && g_ltEarlyFrame[1] != g_frame;
@@ -8542,8 +8934,10 @@ void TestFour(WantFourFn want, NativeFn scratch) {
 void TestFourFault(int draw) { g_testFourFault = draw; }
 TestFourState TestFourGet() {
     const FourStats& s = g_four.tot;
-    return {s.frames, s.ran, s.falls, s.draws, s.ltDraws, s.tailDraws, s.sunDraws, g_four.ready, g_four.stops,
-            g_four.whyFrame == g_frame ? g_four.why : g_four.watchBad};
+    TestFourState t{s.frames, s.ran, s.falls, s.draws, s.ltDraws, s.tailDraws, s.sunDraws, s.would, g_four.ready, g_four.stops,
+                    g_four.whyFrame == g_frame ? g_four.why : g_four.watchBad};
+    for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
+    return t;
 }
 
 void SetLiveTrackEarly(bool on) { g_ltEarlyOn = on; }
@@ -8734,6 +9128,7 @@ bool BeforeTask(uint8_t* task, int group) {
         g_four.watching = EnsureGpu(Imm());
         g_four.watchedLt = g_four.watchedLt || vt == g_ltRenderVt;
         g_four.watchTask = task;
+        if (g_four.watching) FourLookStart(vt == g_ltRenderVt);
     }
     if (group == kOuterR && (g_rSkip.on || g_rSkip.gbuf == g_frame)) {
         bool skipR = false;
@@ -9181,6 +9576,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             }
         }
     }
+    if (g_four.watching && !t_internal && c == Imm()) FourGuard("a watched bind", [&] { FourLookBind(n, rtv, dsv); });
     if (t_internal || g_p.part == PartNone || c != Imm()) return false;
     bool ok = false;
     const auto map = [&] {
@@ -9239,9 +9635,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
                 NoteTail(n, rtv, dsv);
                 return;
             }
-            if (p.four) {
-                FourGuard("a bind", [&] { FourFallBack(c, "a target of another size in the live track pass"); });
-                if (!t_pass) return;
+            if (p.four) {  // the game's views as they are; only a draw there ends the four views (FourBeforeDraw)
+                if (!p.paused) ++p.pauses;
+                p.paused = true;
+                return;
             }
             UINT tw = 0, th = 0, cw = 0, ch = 0;
             const char* why = OtherWhy(n, rtv, dsv, tw, th, cw, ch);
@@ -9275,7 +9672,8 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             p.paused = false;
             // B20 K4: the corner layout again: the viewports the game set while paused at outer's size become the
             // slices' (a patched VS draws; MapViewports left them as they were).
-            if (p.inst) {
+            if (p.four) {  // FourViewports, at the next draw
+            } else if (p.inst) {
                 SetPassViewport(c, true);
             } else if (p.corner) {
                 p.vpOuter = !p.vsPatched;
@@ -9514,7 +9912,7 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         ++g_p.tailDraws;
         if (g_p.lateBound) ++g_p.lateDraws;
     }
-    if (g_four.watching && !g_p.four && !t_internal && c == Imm()) FourGuard("a watched draw", [&] { FourWatch(c, call); });
+    if (g_four.watching && !g_p.four && !t_internal && c == Imm()) FourGuard("a watched draw", [&] { FourLookDraw(c, call); });
     if (!t_pass || t_internal || c != Imm()) return false;
     if (g_p.four) {
         FourBeforeDraw(c, call);
@@ -9989,6 +10387,12 @@ void LogStats(bool totals) {
             why += b;
         }
         const auto per = [](double sum, uint64_t n) { return n ? sum / (double)n : 0.0; };
+        if (g_four.observe) {
+            Log("MVR four views%s (mvr_four_views 2, only watched): %llu of %llu frames could come from outer L's passes, %llu not%s%s%s; %s",
+                totals ? " (session)" : "", (unsigned long long)v.would, (unsigned long long)v.frames,
+                (unsigned long long)(v.frames - v.would), why.empty() ? "" : " (", why.c_str(), why.empty() ? "" : ")",
+                fourviews::Describe().c_str());
+        } else {
         Log("MVR four views%s (mvr_four_views %s): outer R from outer L's passes in %llu of %llu frames, its own passes in %llu%s%s%s; "
             "passes left with the old way in the middle %llu; per frame: draws with every view %.0f, live track draws %.0f, mask "
             "draws %.1f, sun draws per eye %.1f; CPU: outer L's G-buffer pass %.3f ms (%.3f without outer R), its live track pass "
@@ -9998,6 +10402,16 @@ void LogStats(bool totals) {
             (unsigned long long)v.falls, per((double)v.draws, v.ran), per((double)v.ltDraws, v.ran), per((double)v.tailDraws, v.ran),
             per((double)v.sunDraws, v.ran), per(v.passMs, v.ran), per(v.oldMs, v.oldPasses), per(v.ltMs, v.ran), per(v.giveMs, v.ran),
             fourviews::Describe().c_str());
+        }
+        for (FourBlock& b : g_four.blocks) {
+            if (!totals && b.n == b.shown) continue;
+            b.shown = b.n;
+            Log("MVR four views obstacle, session so far: %s: %llu times in %llu frames, first %llu, latest %llu, stops %u%s",
+                FourBlockText(b).c_str(), (unsigned long long)b.n, (unsigned long long)b.frames, (unsigned long long)b.first,
+                (unsigned long long)b.last, b.stops, b.soft ? " (goes away by itself)" : "");
+        }
+        if (g_four.blocksLost)
+            Log("MVR four views obstacles past the %u kept: %llu times", kFourBlocks, (unsigned long long)g_four.blocksLost);
     }
     if (!totals) {
         g_four.st = FourStats{};

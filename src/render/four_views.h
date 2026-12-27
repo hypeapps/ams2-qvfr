@@ -24,6 +24,7 @@ namespace qvfr::fourviews {
 
 constexpr unsigned kCameraSlot = 12;  // COMMON_BUFFER2
 constexpr unsigned kViews = 4;        // 0 outer L, 1 outer R, 2 focus L, 3 focus R
+constexpr unsigned kMaxWindows = 8;   // camera windows of a pass
 constexpr unsigned kTextures = 6;     // screen textures of the pixel shader patch, as mvrps::kTextures
 
 // ---------------------------------------------------------------- shaders

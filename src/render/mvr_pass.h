@@ -29,6 +29,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "shots.h"
 
@@ -310,9 +311,12 @@ bool GetOuterRSkip();
 //   once per eye.
 // - First the passes are watched, drawn the old way, until their shaders and arrays are ready and the camera check is good.
 //   A draw the patch cannot take, a missing piece or a fault ends the four views inside the pass: the rest of it goes the
-//   old way in the same copies, outer R draws its own passes in the same frame, and the log says why.
-void SetFourViews(bool on);
-bool GetFourViews();
+//   old way in the same copies, outer R draws its own passes in the same frame, and the log says why. They start again
+//   after a pause that grows from stop to stop; only an exception keeps them off until the setting goes on again.
+// - Mode 2 draws every frame the old way, watches both passes with the same conditions and counts all obstacles and the frames
+//   without any. Its checks cost CPU time.
+void SetFourViews(int mode);  // 0 off, 1 on, 2 only watched
+int GetFourViews();
 bool FourViewsWanted();  // quad, at outer L's CBeginEye: this frame's eyes are asked for (fourviews::SetEyes)
 bool FourMapOfR();       // quad, before outer L's CPhase1Render: focus R's early live track map runs there too
 void SetLiveTrackEarly(bool on);
@@ -534,10 +538,17 @@ using WantFourFn = void (*)(ID3D11Resource* res, bool ownClones);
 void TestFour(WantFourFn want, NativeFn scratch);
 void TestFourFault(int draw);
 struct TestFourState {
-    unsigned long long frames = 0, ran = 0, falls = 0, draws = 0, ltDraws = 0, tailDraws = 0, sunDraws = 0;
+    unsigned long long frames = 0, ran = 0, falls = 0, draws = 0, ltDraws = 0, tailDraws = 0, sunDraws = 0, would = 0;
     bool ready = false;
     unsigned stops = 0;
     std::string why;
+    struct Block {
+        std::string text;
+        unsigned long long n, frames;
+        unsigned stops;
+        bool soft;
+    };
+    std::vector<Block> blocks;
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.

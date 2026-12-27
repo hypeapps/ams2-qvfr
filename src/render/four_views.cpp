@@ -288,7 +288,6 @@ struct Window {
     UINT first = 0, num = 0;
     bool operator==(const Window& o) const { return b == o.b && first == o.first && num == o.num; }
 };
-constexpr int kMaxWindows = 8;
 struct Gpu {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11ComputeShader> rows, sun;
@@ -592,7 +591,7 @@ bool RowsFor(ID3D11DeviceContext1* c, ID3D11Buffer* window, UINT first, UINT num
     int k = 0;
     while (k < g_windowN && !(g_windows[k] == w)) ++k;
     if (k == g_windowN) {
-        if (k >= kMaxWindows) return *why = "more camera windows in a pass than expected", false;
+        if (k >= (int)kMaxWindows) return *why = "more camera windows in a pass than expected", false;
         if (!g_frameIn) c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb, 0, 0);
         g_frameIn = true;
         Dispatch(c, g_g.rows.Get(), window, first, num, g_g.vsUav.Get(), g_g.psUav.Get());
