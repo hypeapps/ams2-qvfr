@@ -26,6 +26,7 @@
 #include "fixation_depth.h"
 #include "focus_cull.h"
 #include "focus_geometry.h"
+#include "four_views.h"
 #include "framegen_source.h"
 #include "fwd_rec.h"
 #include "gpu.h"
@@ -373,6 +374,7 @@ bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
+bool g_mvrFourCfg = false;   // Cfg().mvrFourViews last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
 bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 
@@ -653,7 +655,7 @@ const ProfTask* ProfFind(uint8_t* task) {
 }
 
 void EarlyFocus(int eye);
-void EarlyMap(int eye);
+void EarlyMap(int eye, int group);
 bool TaskClassName(void* task, char* out, size_t n);
 
 void NoteUnlisted(int group, uint8_t* task, uint64_t own, uint64_t gap) {
@@ -962,7 +964,8 @@ void __fastcall RunTask(uint8_t* task) {
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
         mvrpass::KindOf(task) == mvrpass::Kind::Phase1) {
         hookprof::Orig o;
-        EarlyMap(prof->group - OuterL);
+        EarlyMap(prof->group - OuterL, prof->group);
+        if (prof->group == OuterL && mvrpass::FourMapOfR()) EarlyMap(1, OuterL);  // outer L's passes draw focus R too
     }
     const TaskSpans spans = mvr ? SpansOf(task, prof) : TaskSpans{};
     if (spans.begin >= 0) gpu::SpanBegin((gpu::Span)spans.begin);
@@ -1815,6 +1818,33 @@ void MvrWindowLocked(int i) {
     mvrpass::SetWindow(i, true, sx, ox, sy, oy, g_focus.gameW, g_focus.gameH);
 }
 
+// The four views (mvr_pass.h SetFourViews), at outer L's CBeginEye: the engine's cameras and projections of both eyes in
+// this frame, and focus R's window, which outer L's passes need too.
+void FourEyesLocked(const uint8_t* beginTask) {
+    if (!mvrpass::FourViewsWanted()) return;
+    MvrWindowLocked(1);
+    fourviews::Eyes e;
+    const uint8_t* vr = VrDevice();
+    const uint8_t* ctx = *(uint8_t* const*)(beginTask + g_taskCtx);
+    e.why = !vr ? "no VR device of the engine" : !ctx ? "no render context" : nullptr;
+    for (int i = 0; i < 2 && !e.why; ++i) {
+        const uint8_t* cam = *(uint8_t* const*)(ctx + kCtxSlots + (i + 1) * kSlotSize);
+        const uint8_t* eye = vr + g_vrEyeData + i * g_vrEyeSize;
+        if (!cam || !hooks::Matches(Id::CamVtable, *(const uintptr_t*)cam))
+            e.why = "an eye without an engine camera";
+        else if (cam[kCamRotDirty] || cam[kCamPosDirty])
+            e.why = "an eye's camera not up to date";
+        else if (cam[kCamProjDirty] || memcmp(cam + kCamProj, eye + kEyeProj, kMatSize) != 0)
+            e.why = "an eye's camera without the eye's projection";
+        else {
+            memcpy(e.view[i], cam + kCamView, kMatSize);
+            memcpy(e.proj[i], eye + kEyeProj, kMatSize);
+        }
+    }
+    e.valid = !e.why;
+    fourviews::SetEyes(e);
+}
+
 void RestoreLocked() {
     Swap& s = g_swap;
     if (!s.ctx) return;
@@ -2058,6 +2088,10 @@ void HandleToolsLocked() {
         mvrpass::SetLiveTrackMvr(c.mvrLiveTrackMvr);
         Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
             mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
+    }
+    if (mvrpass::On() && c.mvrFourViews != g_mvrFourCfg) {
+        g_mvrFourCfg = c.mvrFourViews;
+        mvrpass::SetFourViews(c.mvrFourViews);
     }
     if (mvrpass::On() && c.mvrForwardTransparent != g_mvrFwdTCfg) {
         g_mvrFwdTCfg = c.mvrForwardTransparent;
@@ -2722,6 +2756,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         const unsigned before = (1u << g) - 1;
         if ((g_ended & before) != before) return;
         if (g < FocusL) MvrWindowLocked(g);
+        if (g == OuterL) FourEyesLocked((const uint8_t*)task);
         if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) {
             {
                 std::lock_guard fixLock(g_fixM);
@@ -3094,9 +3129,10 @@ bool RecordOnly(uint8_t* build) {
     return true;
 }
 
-void EarlyMap(int eye) {
+// `og`: the outer group running now, the eye's own or outer L's (for focus R when outer L's passes draw its view).
+void EarlyMap(int eye, int og) {
     if (!mvrpass::EarlyMapWanted(eye)) return;
-    const int og = OuterL + eye, fg = FocusL + eye;
+    const int fg = FocusL + eye;
     uint8_t *fBegin = nullptr, *oBegin = nullptr, *build = nullptr, *render = nullptr;
     const char* why = nullptr;
     Run run{};
@@ -3182,11 +3218,14 @@ void EarlyMap(int eye) {
     // BeginGroup(Outer) below puts outer's back. With DLSS SR not the scene clones: view 1 reads the map by UV, and at
     // the render size the thin parts of its track mask come out of the upscale as white blocks.
     clones::EndGroup(imm);
+    const bool other = eye != og - OuterL;
+    if (other) clones::SetFocusEye(eye);
     clones::BeginGroup(imm, clones::Focus, true);
     samplers::BeginFocusPart(false, imm);
     bool ok = ExecuteOnly(fBegin, o_beginExec) && RecordOnly(build) && ExecuteOnly(render, nullptr);
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
+    if (other) clones::SetFocusEye(og - OuterL);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early map (restore)", [&] {
         std::lock_guard lock(g_m);
@@ -3732,6 +3771,8 @@ InstallResult Install(const Composer& composer) {
             g_mvrLiveTrackCfg = Cfg().mvrLiveTrackSkip;
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
             g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
+            g_mvrFourCfg = Cfg().mvrFourViews;
+            mvrpass::SetFourViews(g_mvrFourCfg);
             g_mvrFwdTCfg = Cfg().mvrForwardTransparent;
             g_mvrFwdTLateCfg = Cfg().mvrForwardTransparentLate;
             mvrpass::SetVelocityFill(&FillFocusMotion);
@@ -4336,6 +4377,8 @@ const Switch kSwitches[] = {
          g_mapNext = true;
          Log("Quad: MVR task map with PS resources in the next frame (switch)");
      }},
+    {"mvr_four_views", true, 0, 1, [] { return (int)mvrpass::GetFourViews(); },
+     [](int v) { mvrpass::SetFourViews(v != 0); }},
     // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
     {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
      [](int v) { mvrpass::SetOuterRSkip(v != 0); }},

@@ -298,6 +298,23 @@ void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault 
 // G-buffer and forward passes, and the rest of the frame runs as after them. The right eye's picture is wrong meanwhile.
 void SetOuterRSkip(bool on);
 bool GetOuterRSkip();
+// The four views, [debug] mvr_four_views (live, default off; sequence switch of the same name): outer L's CLiveTrackRender
+// and CPhase1Render draw outer R and focus R too, by instancing on any card (four_views.h, mvr_eyes.h). Outer R's group then
+// skips the recording and the rendering of both (CLiveTrackBuildCommandThread, CPhase1BuildCommandThread) and gets its
+// images in the place of CPhase1Render; focus R gets outer's as with outer R's own pass. CPhase3Render stays per eye.
+// - Copies: arrays of four slices (outer L, focus L, focus R, outer R), the game's own ones (clones::WantFourSlices) or, in
+//   the corner layout and without mvr_native_targets, the module's.
+// - The live track pass draws all four maps; where focus's maps are not made from outer's pass (DLSS SR, outer in its own
+//   clones) the two outers', and focus R's early run (EarlyMap) moves into outer L's group (FourMapOfR).
+// - The tail (the sun's masks) goes into copies for both outers. A draw that takes the sun's place on the screen goes out
+//   once per eye.
+// - First the passes are watched, drawn the old way, until their shaders and arrays are ready and the camera check is good.
+//   A draw the patch cannot take, a missing piece or a fault ends the four views inside the pass: the rest of it goes the
+//   old way in the same copies, outer R draws its own passes in the same frame, and the log says why.
+void SetFourViews(bool on);
+bool GetFourViews();
+bool FourViewsWanted();  // quad, at outer L's CBeginEye: this frame's eyes are asked for (fourviews::SetEyes)
+bool FourMapOfR();       // quad, before outer L's CPhase1Render: focus R's early live track map runs there too
 void SetLiveTrackEarly(bool on);
 bool GetLiveTrackEarly();
 // Why focus eye `eye` (0 L, 1 R) draws its own G-buffer, SSAO, lights or forward in this frame; null when all of them
@@ -511,6 +528,18 @@ void TestLiveFault(int raise, bool reset);
 // mvr_forward_other and mvr_gbuffer_with_forward as the ini would set them.
 void TestSetForwardOther(bool on);
 void TestSetGbufferWithForward(bool on);
+// The four views in the smoke: stand-ins for clones::WantFourSlices and clones::IsScratchArray, an exception at the n-th
+// draw with several views, the session's counters.
+using WantFourFn = void (*)(ID3D11Resource* res, bool ownClones);
+void TestFour(WantFourFn want, NativeFn scratch);
+void TestFourFault(int draw);
+struct TestFourState {
+    unsigned long long frames = 0, ran = 0, falls = 0, draws = 0, ltDraws = 0, tailDraws = 0, sunDraws = 0;
+    bool ready = false;
+    unsigned stops = 0;
+    std::string why;
+};
+TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.
 struct TestLiveTrackState {
     unsigned long long skipped[2] = {}, builds[2] = {}, ran[2] = {}, checked = 0, reads = 0;
