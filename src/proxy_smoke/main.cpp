@@ -54,7 +54,9 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
-//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the
+//   --four-views                      without SteamVR and without the proxy DLL: outer L's passes with outer and focus of
+//                                     both eyes against each eye's own passes, and what ends them (four_views_smoke.cpp)
+//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass, --mvr-forward or --four-views: by instancing on the
 //                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
@@ -157,6 +159,7 @@ int RunMvrPs();  // mvr_ps_smoke.cpp
 int RunPsPatchDir(const char* dir);  // mvr_ps_smoke.cpp (B20 K4)
 int RunMvrPass();  // mvr_pass_smoke.cpp
 int RunMvrForward();  // mvr_forward_smoke.cpp
+int RunFourViewsSmoke();  // four_views_smoke.cpp
 int RunTaaFix();  // taa_fix_smoke.cpp
 int RunEyeConsts();  // eye_consts_smoke.cpp
 int RunJitterSeq();  // jitter_seq_smoke.cpp
@@ -3270,6 +3273,7 @@ int main(int argc, char** argv) {
     bool mvrPsTest = false;
     bool mvrPassTest = false;
     bool mvrForwardTest = false;
+    bool fourViewsTest = false;
     bool xrLayerTest = false;
     bool framegenTest = false;
     int headsetArgs = 0;  // --framegen-headset: its first argument
@@ -3337,6 +3341,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mvr-ps")) mvrPsTest = true;
         else if (!strcmp(argv[i], "--mvr-pass")) mvrPassTest = true;
         else if (!strcmp(argv[i], "--mvr-forward")) mvrForwardTest = true;
+        else if (!strcmp(argv[i], "--four-views")) fourViewsTest = true;
         else if (!strcmp(argv[i], "--instancing") && hasValue(i)) {
             g_smokeInstancing = true;
             g_smokeVendor = !strcmp(argv[++i], "amd") ? 0x1002 : 0x10DE;
@@ -3411,6 +3416,7 @@ int main(int argc, char** argv) {
     if (mvrPsTest) return profiled(RunMvrPs);
     if (mvrPassTest) return profiled(RunMvrPass);
     if (mvrForwardTest) return profiled(RunMvrForward);
+    if (fourViewsTest) return profiled(RunFourViewsSmoke);
     if (headsetArgs) return RunFramegenHeadset(argc - headsetArgs, argv + headsetArgs);
     if (openVrArgs) return RunFramegenOpenVr(argc - openVrArgs, argv + openVrArgs);
     if (framegenTest) {

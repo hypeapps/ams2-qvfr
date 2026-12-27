@@ -2377,6 +2377,49 @@ int RunMvrForward() {
         g_s.game.depth = plainDepth;
         g_s.game.dsv = plainDsv;
     }
+    // The same with the depth as an array of four slices (the four views' G-buffer, mvr_pass.h SetFourViews): the pass
+    // draws into slices 0 and 1 as before, slices 2 and 3 (another pass's images) stay as they are.
+    bool fourSlicesOk = false;
+    {
+        ComPtr<ID3D11Texture2D> four;
+        ComPtr<ID3D11DepthStencilView> fourDsv, rest;
+        D3D11_TEXTURE2D_DESC ad{};
+        g_s.game.depth->GetDesc(&ad);
+        ad.ArraySize = 4;
+        ad.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC dv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT);
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC rv(D3D11_DSV_DIMENSION_TEXTURE2DARRAY, DXGI_FORMAT_D32_FLOAT, 0, 2, 2);
+        if (SUCCEEDED(dev->CreateTexture2D(&ad, nullptr, &four)) && SUCCEEDED(dev->CreateDepthStencilView(four.Get(), &dv, &fourDsv)) &&
+            SUCCEEDED(dev->CreateDepthStencilView(four.Get(), &rv, &rest))) {
+            Restore();
+            ctx->CopySubresourceRegion(four.Get(), 0, 0, 0, 0, g_s.init[1].Get(), 0, nullptr);
+            ctx->ClearDepthStencilView(rest.Get(), D3D11_CLEAR_DEPTH, 0.125f, 0);
+            const std::vector<uint64_t> before = Read(four.Get(), 2);
+            const ComPtr<ID3D11Texture2D> plainDepth = g_s.game.depth;
+            const ComPtr<ID3D11DepthStencilView> plainDsv = g_s.game.dsv;
+            g_s.game.depth = four;
+            g_s.game.dsv = fourDsv;
+            s_arrDepth = four.Get();
+            const auto isArr = [](ID3D11Resource* r) { return r && r == s_arrDepth; };
+            qvfr::mvrpass::TestNative(isArr, nullptr);
+            qvfr::mvrpass::TestFour(nullptr, isArr);
+            qvfr::mvrpass::OnFrameStart(true);
+            qvfr::mvrpass::SetWindow(0, true, sx, ox, sy, oy, kW, kH);
+            qvfr::mvrpass::TestForwardLive(g_vtPhase3);
+            FakeTask outerN{g_vtPhase3};
+            if (!qvfr::mvrpass::BeforeTask((uint8_t*)&outerN, 0)) RunTask(outerN);
+            qvfr::mvrpass::AfterTask((uint8_t*)&outerN);
+            const qvfr::mvrpass::TestLiveState v = qvfr::mvrpass::TestLiveGet();
+            fourSlicesOk = v.ok == 1 && v.native == 1 && Read(g_s.game.color.Get()) == ngC && Read(four.Get(), 0) == ngD &&
+                           Read(g_s.focus.color.Get()) == nC && Read(g_s.focus.depth.Get()) == nD && !ngC.empty() &&
+                           Read(four.Get(), 2) == before && Read(four.Get(), 3) == before;
+            qvfr::mvrpass::TestEnd();
+            qvfr::mvrpass::TestNative(nullptr, nullptr);
+            qvfr::mvrpass::TestFour(nullptr, nullptr);
+            g_s.game.depth = plainDepth;
+            g_s.game.dsv = plainDsv;
+        }
+    }
     // The live pass with a draw into the 1/2 size target by a PS without screen inputs (the game's clouds in
     // multiplayer): with mvr_forward_other view 1 draws it into the copy's slice 1 at the clone's share (32 x 24 of
     // 48 x 40), which goes into focus's 1/2 size clones; without it the pass falls back to focus's own.
@@ -3509,7 +3552,7 @@ int RunMvrForward() {
     const bool trackOk = trkChecks > 0 && trkMis == 0;
     const bool rSkipOk = OuterRSkipOk();
     const bool ok = rSkipOk && countsOk && outerOk && focusOk && liveOk && o3Ok && o3LateOk && o3FaultOk && o3cOk && velSkipOk && gbufOk &&
-                    nativeOk && msaa.ok && ltOk && ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && overOk &&
+                    nativeOk && fourSlicesOk && msaa.ok && ltOk && ltMvrOk && trackOk && cornerOk && k5bOk && halfOk && overOk &&
                     gbufFwdOk && faultOk && quarterOk && cornerHalfOk && mipOk && dispOk && !warnings;
     printf("  texture mip bias, outer -2, focus -1 (sampler %s): before %.3f, the live pass's draws %s, after %.3f (ok %u); "
            "changed to -1.5 and -0.5: %s, after %.3f; a fault at its end: draws %s, after %.3f (faults %u); outer -1, "
@@ -3599,6 +3642,7 @@ int RunMvrForward() {
            slA[1] == fsFA && slB[1] == fsFB ? "as the full run" : "DIFFERS",
            slA[2] == fsFA && slB[2] == fsFB ? "as the full run" : "DIFFERS", !slEarly[0] && !slEarly[1] ? "yes" : "NO",
            ltSlicesOk ? "OK" : "WRONG");
+    printf("  live pass with outer's depth as an array of four slices: %s\n", fourSlicesOk ? "OK" : "WRONG");
     printf("  B17: live pass with outer's depth as the game's own two-slice array: %s, targets as the arrays %u (before "
            "%u), copied back %u (before %u); outer %d px, focus's clones %d px differ from the live run (%s)\n",
            nlv.ok ? "ok" : "FAILED", nlv.native, lv.native, nlv.copiedBack, lv.copiedBack, nOuter, nFocus,
