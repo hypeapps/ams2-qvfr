@@ -3,7 +3,8 @@
 # --shots, --quad-compose, --image-check, --focus-geometry, --focus-cull and --clones test the shot, composition, image
 # check, focus geometry, focus culling and clones modules directly: the render library is linked, the proxy's modules
 # the tests use are compiled in.
-add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp xr_order_smoke.cpp framegen_smoke.cpp framegen_picture_smoke.cpp
+add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp gaze_sync_smoke.cpp xr_order_smoke.cpp framegen_smoke.cpp
+               framegen_picture_smoke.cpp
                framegen_headset.cpp framegen_openvr_headset.cpp ../proxy/framegen.cpp ../proxy/framegen_vr.cpp
                ../proxy/modern_vr.cpp ../proxy/framegen_share.cpp ../proxy/xr_layer_order.cpp sun_fx_smoke.cpp
                mvr_vs_smoke.cpp mvr_ps_smoke.cpp mvr_pass_smoke.cpp mvr_forward_smoke.cpp mvr_motion_smoke.cpp

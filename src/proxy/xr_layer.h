@@ -1,8 +1,9 @@
 // OpenXR API layer inside the proxy DLL (M8.1 spike, path=openxr). OpenComposite's built-in OpenXR loader finds it
 // through the process environment that runtime::Prepare sets (XR_API_LAYER_PATH, XR_ENABLE_API_LAYERS), so it sits
 // between the implicit layers and the runtime. It enables XR_EXT_eye_gaze_interaction, adds its own action set with
-// the gaze pose to OpenComposite's xrAttachSessionActionSets and xrSyncActions, and after every xrWaitFrame locates the
-// gaze in VIEW space at the predicted display time. It also logs how OpenComposite drives the session.
+// the gaze pose to OpenComposite's xrAttachSessionActionSets and xrSyncActions, syncs it itself while the game reads no
+// input (gaze_sync.h), and after every xrWaitFrame locates the gaze in VIEW space at the predicted display time. It also
+// logs how OpenComposite drives the session.
 // The loader entry point xrNegotiateLoaderApiLayerInterface is exported from xr_layer.cpp.
 #pragma once
 
