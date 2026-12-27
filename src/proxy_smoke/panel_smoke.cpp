@@ -157,7 +157,7 @@ int RunPanel() {
         auto base = [&](int tab) {
             V v;
             v.title = "Mod settings";
-            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Performance overlay"};
+            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Overlays"};
             v.tab = tab;
             v.selected = 0;
             v.actions = {"Save to qvfr.ini", "Restore"};
@@ -220,7 +220,7 @@ int RunPanel() {
             views.push_back(v);
             // The same tab with FSR, drawn after the others (index 4).
             fsr = v;
-            fsr.tabs = {"Rendering", "Eye tracking", "Frame generation", "Performance overlay"};
+            fsr.tabs = {"Rendering", "Eye tracking", "Frame generation", "Overlays"};
             fsr.selected = 2;
             fsr.rows = {v.rows[0], v.rows[1], v.rows[2],
                         row(R::Value, "FSR sharpening", "20%", 0.2f, false, "On top of the game's own sharpening. 0 is off"),
@@ -287,20 +287,31 @@ int RunPanel() {
         }
         {
             V v = base(3);  // without DLSS5: four tabs
-            v.tabs = {"Rendering", "Eye tracking", "Frame generation", "Performance overlay"};
+            v.tabs = {"Rendering", "Eye tracking", "Frame generation", "Overlays"};
+            v.selected = 1;
+            v.rows.push_back(row(R::Head, "Performance overlay", "", -1, false, ""));
             v.rows.push_back(row(R::Toggle, "Show", "OFF", -1, false, ""));
             v.rows.push_back(choice("Layout", {"Full", "Minimal"}, 0, ""));
-            v.rows.push_back(choice("Position", {"Bottom", "Top", "Left", "Right"}, 0, ""));
+            v.rows.push_back(choice("Position", {"Bottom", "Top", "Left", "Right"}, -1, ""));
+            v.rows.back().value = "Custom";
+            v.rows.back().changed = true;
+            v.rows.push_back(row(R::Value, "Horizontal", "12\xC2\xB0 right", 0.65f, false, ""));
+            v.rows.back().changed = true;
+            v.rows.push_back(row(R::Value, "Vertical", "18\xC2\xB0 down", 15.0f / 66, false, ""));
+            v.rows.push_back(row(R::Value, "Distance", "0.49 m", 19.0f / 120, false, ""));
+            v.rows.push_back(row(R::Value, "Size", "100%", 1.0f / 3.0f, false, ""));
             v.rows.push_back(row(R::Toggle, "Fade when not looking", "OFF", -1, false,
                                  "With eye tracking, the overlay fades to 10% while you look elsewhere and comes back "
                                  "when you look at it. Without a gaze it stays fully visible."));
-            v.rows.push_back(row(R::Value, "Size", "100%", 1.0f / 3.0f, false, ""));
+            v.rows.push_back(row(R::Head, "Settings panel (this panel)", "", -1, false, ""));
+            v.rows.push_back(row(R::Value, "Size", "100%", 0.5f, false, ""));
+            v.place = {"Position in your view", 12, -18, 23, 10};
             v.sideHead = "Hotkey";
             v.keys = {"Right Ctrl", "F3"};
-            v.sideNote = "Shows or hides the overlay at any time";
+            v.sideNote = "Shows or hides the performance overlay at any time";
             v.cursor = true;
-            v.cursorX = 1250;
-            v.cursorY = 440;
+            v.cursorX = 1400;
+            v.cursorY = 640;
             views.push_back(v);
         }
         views.push_back(fsr);
@@ -351,6 +362,33 @@ int RunPanel() {
             }
             pictures.push_back(std::move(a));
         }
+        // The overlay's box in the view follows its place.
+        {
+            auto boxCentre = [&](const std::vector<uint32_t>& a) {
+                size_t n = 0;
+                double x = 0, y = 0;
+                for (unsigned py = 200; py < 620; ++py)
+                    for (unsigned px = 1030; px < 1470; ++px) {
+                        const uint32_t p = a[(size_t)py * kW + px];
+                        if ((p & 0xFF) > 150 && ((p >> 8) & 0xFF) < 90 && ((p >> 16) & 0xFF) < 90) ++n, x += px, y += py;
+                    }
+                return n > 2000 ? std::pair<double, double>{x / n, y / n} : std::pair<double, double>{-1, -1};
+            };
+            V moved = views[3];
+            moved.place.right = -20;
+            moved.place.up = 16;
+            ui.Set(moved);
+            std::vector<uint32_t> b;
+            ui.Render(ctx);
+            ReadBack(dev, ctx, ui.Texture(), b);
+            const auto from = boxCentre(pictures[3]), to = boxCentre(b);
+            // 32 degrees left and 34 up at 5.25 px per degree.
+            const bool ok = from.first > 0 && to.first > 0 && std::fabs(from.first - to.first - 168) < 4 &&
+                            std::fabs(from.second - to.second - 178.5) < 4;
+            printf("Panel: the overlay's box moved %.0f px left and %.0f up: %s\n", from.first - to.first,
+                   from.second - to.second, ok ? "ok" : "WRONG");
+            if (!ok) ++fails;
+        }
         // What the mouse finds in the DLSS5 picture (its layout drawn last but one: draw it again).
         ui.Set(views[2]);
         ui.Render(ctx, true);
@@ -386,9 +424,9 @@ int RunPanel() {
         printf("Panel: hits: %d tabs, %d row points, %d option points, bar %s, %d action points, %d Close points\n",
                tabsFound, rowsFound, options, bars > 0 ? "ok" : "MISSING OR WRONG", actions, close);
         if (tabsFound != 5 || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
-        // The panel is as tall as its tab: the short HUD tab well below the Rendering tab, which fits the texture.
-        printf("Panel: heights: Rendering %u, Performance overlay %u of %u px\n", heights[0], heights[3], kH);
-        if (!(heights[3] + 300 < heights[0]) || heights[0] > kH) ++fails;
+        // The panel is as tall as its tab: the shorter Overlays tab below the Rendering tab, which fits the texture.
+        printf("Panel: heights: Rendering %u, Overlays %u of %u px\n", heights[0], heights[3], kH);
+        if (!(heights[3] < heights[0]) || heights[0] > kH) ++fails;
         // The DLSS5 rows are taller than their part: they scroll, the panel keeps its height, and
         // the keys' row comes into view. Rows scrolled out of it are not found.
         ui.Set(views[2]);

@@ -2072,9 +2072,7 @@ void HandleToolsLocked() {
     }
     // O3: the game's TAA (not DLSS) reads a mask of the objects the forward pass draws, which view 1 does not draw.
     if (mvrpass::On())
-        mvrpass::SetTransparentDlssWhy(!dlaa::DlssNow()    ? "DLSS does not stand in for the game's TAA"
-                                       : dlaa::CockpitTaa() ? "the game's TAA in the cockpit (cockpit_taa)"
-                                                            : nullptr);
+        mvrpass::SetTransparentDlssWhy(dlaa::DlssNow() ? nullptr : "DLSS does not stand in for the game's TAA");
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrLiveTrackSkipKey, g_mvrLiveTrackKeyDown)) {
         mvrpass::SetLiveTrackSkip(!mvrpass::GetLiveTrackSkip());
         Log("Quad: MVR focus skips its own live track map %s (hotkey)", mvrpass::GetLiveTrackSkip() ? "on" : "off");
@@ -3012,6 +3010,7 @@ void EarlyFocus(int eye) {
     // its scene clones, or none at the game's size: the engine's textures); BeginGroup(Outer) below puts outer's back.
     clones::EndGroup(imm);
     clones::BeginGroup(imm, clones::Focus);
+    samplers::BeginFocusPart(false, imm);
     bool ran = false, ok = true;
     if (mvrpass::GetEarly() == 3) {  // diagnosis: the swap and both CBeginEye, no task moved
         ran = true;
@@ -3021,6 +3020,7 @@ void EarlyFocus(int eye) {
         ok = ExecuteOnly(fBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) &&
              (mvrpass::GetEarly() != 1 || ExecuteOnly(phase2, nullptr));
     }
+    samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early focus (restore)", [&] {
@@ -3183,7 +3183,9 @@ void EarlyMap(int eye) {
     // the render size the thin parts of its track mask come out of the upscale as white blocks.
     clones::EndGroup(imm);
     clones::BeginGroup(imm, clones::Focus, true);
+    samplers::BeginFocusPart(false, imm);
     bool ok = ExecuteOnly(fBegin, o_beginExec) && RecordOnly(build) && ExecuteOnly(render, nullptr);
+    samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early map (restore)", [&] {
