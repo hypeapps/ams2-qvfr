@@ -165,6 +165,7 @@ float4 PSPaint(V i) : SV_Target {
   float2 uv = min(n.xy * bonnetReflectionAndClamp.xy + 0.5, bonnetReflectionAndClamp.zw);
   return float4(PSFwd(i).xyz * 0.5 + motionBlurMap_tex.SampleLevel(smp, uv, 0).xyz * 0.5, 1);
 }
+float4 PSGlass(V i) : SV_Target { return float4(Grid(i.b.xy * 3).xyz, 0.5); }
 float PSAo(V i) : SV_Target { return 0.3 + 0.7 * saturate(globalTexture2.Load(int3(i.pos.xy * 2, 0)) * 12); }
 float4 PSOver(V i) : SV_Target { return globalTexture3.Load(int3(i.pos.xy / 2, 0)); }
 float4 PSLights(V i) : SV_Target {
@@ -376,7 +377,7 @@ struct Object {
     M4 world;
     float tint[4] = {1, 1, 1, 1};
 };
-constexpr int kObjects = 6;
+constexpr int kObjects = 8;  // the last two only transparent
 constexpr UINT kRing = 512 * 1024, kWindow = 1024;
 struct Frame {
     Eye eye[2];
@@ -455,7 +456,8 @@ void MakeFrame(const World& w, double cant) {
     }
     // Local axes: x right, y up, z towards the viewer; the objects stand before the head.
     const double place[kObjects][7] = {{-0.6, 0.2, 2.2, 0.5, 0.3, 0.2, 0},  {0.7, -0.1, 3.0, 0.8, -0.4, 0.1, 0.2}, {0.1, -0.5, 1.4, 0.35, 0.2, -0.5, 0.1},
-                                       {0.0, -1.2, 6.0, 5.0, 0.0, 1.3, 0},  {-1.5, 0.8, 8.0, 1.5, 0.5, 0.1, 0.4},  {1.8, 1.0, 40, 9.0, 0.1, 0.0, 0.1}};
+                                       {0.0, -1.2, 6.0, 5.0, 0.0, 1.3, 0},  {-1.5, 0.8, 8.0, 1.5, 0.5, 0.1, 0.4},  {1.8, 1.0, 40, 9.0, 0.1, 0.0, 0.1},
+                                       {-0.2, 0.3, 1.8, 0.5, -0.3, 0.4, 0.3}, {0.9, -0.4, 5.0, 1.2, 0.3, -0.2, 0.5}};
     for (int k = 0; k < kObjects; ++k) {
         M4 o = Rot(place[k][4], place[k][5], place[k][6]);
         for (int i = 0; i < 3; ++i)
@@ -517,13 +519,14 @@ void MakeFrame(const World& w, double cant) {
 
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds, glass;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
     ComPtr<ID3D11SamplerState> smp;
     ComPtr<ID3D11DepthStencilState> less, off;
     ComPtr<ID3D11RasterizerState> rs;
-    ComPtr<ID3D11BlendState> add, mul;
+    ComPtr<ID3D11BlendState> add, mul, alpha;
+    ComPtr<ID3D11DepthStencilState> test;  // as less, without writing
 };
 Shaders g_s;
 
@@ -800,10 +803,36 @@ void DrawForward(int e, const Set& s) {
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
+// CForwardRender: a pass of its own target first, then transparent objects over the forward pass's color and depth; `write`:
+// one of them writes depth.
+void DrawTransparent(int e, const Set& s, bool write) {
+    Frame& f = g_f;
+    Shaders& k = g_s;
+    ID3D11DeviceContext* c = g_ctx.Get();
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->IASetInputLayout(nullptr);
+    c->RSSetState(k.rs.Get());
+    c->OMSetBlendState(k.alpha.Get(), nullptr, ~0u);
+    c->OMSetDepthStencilState(k.test.Get(), 0);
+    c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    Viewport(s.w, s.h);
+    const UINT cam = f.camera[e][CamMain];
+    Window(false, 12, cam, 976);
+    Window(true, 12, cam, 976);
+    for (const int o : {7, 6}) {
+        if (write && o == 6) c->OMSetDepthStencilState(k.less.Get(), 0);
+        Window(false, 13, f.object[e][o][0], 464);
+        Shade(k.cam.Get(), k.glass.Get());
+        c->Draw(12 * 12 * 6, 0);
+    }
+    c->OMSetBlendState(nullptr, nullptr, ~0u);
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
 // ---------------------------------------------------------------- tasks
 
 using TaskFn = void(__fastcall*)(void*);
-void *g_vtLtBuild[32], *g_vtLt[32], *g_vtBuild[32], *g_vtP1[32], *g_vtP3[32], *g_vtSsao[32], *g_vtP2[32], *g_vtP3Build[32];
+void *g_vtLtBuild[32], *g_vtLt[32], *g_vtBuild[32], *g_vtP1[32], *g_vtP3[32], *g_vtSsao[32], *g_vtP2[32], *g_vtP3Build[32], *g_vtTransparent[32];
 struct Task {
     void** vt;
     int eye;  // -1: a focus group's (must not run)
@@ -853,6 +882,12 @@ void __fastcall P3Execute(void* t) {
     }
     ++g_forwardRan[e];
     DrawForward(e, g_w->Out());
+}
+bool g_glassWrites = false;
+int g_focusGlass = 0;  // focus groups that would draw their own transparent objects
+void __fastcall TransparentExecute(void* t) {
+    const int e = static_cast<Task*>(t)->eye;
+    if (e >= 0) DrawTransparent(e, g_w->Out(), g_glassWrites);
 }
 bool g_oneImage = true;  // the bonnet reflection reads one image in both eyes
 void __fastcall SsaoExecute(void* t) {
@@ -906,7 +941,7 @@ Image Read(ID3D11Texture2D* t, UINT slice = 0) {
 struct Shot {
     Image view[4][kTex];  // outer L, outer R, focus L, focus R
     int ran[2][kRan] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
-    bool outerSkippedAll = false;
+    int focusGlass = 0;  // focus views whose transparent objects outer's group did not draw
 };
 bool g_noImages = false;  // only what ran; the frame still waits for the GPU, as the game's do
 
@@ -982,6 +1017,8 @@ Shot RunFrame() {
             }
         }
         Run(g_vtP3, e, e);
+        Run(g_vtTransparent, e, e);
+        mp::EyeGroupEnd();
         qvfr::sunfx::EndGroup();
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && !g_noImages)
@@ -997,6 +1034,7 @@ Shot RunFrame() {
         Run(g_vtSsao, 2 + e, -1);
         Run(g_vtP2, 2 + e, -1);
         Run(g_vtP3, 2 + e, -1);
+        s.focusGlass += mp::TransparentFromOuterWhy(e) != nullptr;
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
     }
@@ -1078,7 +1116,7 @@ bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all 
 bool AllFromL(const Shot& s) {
     for (int i = 0; i < kRan; ++i)
         if (s.ran[1][i] || s.ran[0][i] != 1) return false;
-    return s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 0 && s.focusForward == 0;
+    return s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 0 && s.focusForward == 0 && s.focusGlass == 0;
 }
 // Which of outer R's tasks up to the G-buffer ran: 0 none, 1 all; lit: its SSAO and lights ran in its own group.
 bool Drawn(const Shot& s, int k, int lit = 1) {
@@ -1157,7 +1195,7 @@ bool MakeShaders() {
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
     ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSGself", s.gSelf);
-    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint);
+    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass);
     vs("VSOver", s.overVs);
     {  // the overlay counts as the game's known one, which reads its texture in slot 0
         const char* src = "cbuffer C : register(b12) { float4 screenSpaceDimensions : packoffset(c24); float4 viewportPixelDimensions : packoffset(c29); };"
@@ -1189,6 +1227,11 @@ bool MakeShaders() {
     CD3D11_BLEND_DESC md{CD3D11_DEFAULT()};
     md.RenderTarget[0] = {TRUE, D3D11_BLEND_ZERO, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
     ok = ok && SUCCEEDED(g_dev->CreateBlendState(&md, &s.mul));
+    md.RenderTarget[0] = {TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
+    CD3D11_DEPTH_STENCIL_DESC td{CD3D11_DEFAULT()};
+    td.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    td.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    ok = ok && SUCCEEDED(g_dev->CreateBlendState(&md, &s.alpha)) && SUCCEEDED(g_dev->CreateDepthStencilState(&td, &s.test));
     CD3D11_SAMPLER_DESC sd{CD3D11_DEFAULT()};
     ok = ok && SUCCEEDED(g_dev->CreateDepthStencilState(&dd, &s.off)) && SUCCEEDED(g_dev->CreateRasterizerState(&rd, &s.rs)) &&
          SUCCEEDED(g_dev->CreateBlendState(&bd, &s.add)) && SUCCEEDED(g_dev->CreateSamplerState(&sd, &s.smp));
@@ -1251,13 +1294,14 @@ int RunFourViewsSmoke() {
         !qvfr::ctxhooks::Create(g_ctx.Get(), 53, (void*)D_ClearDsv, (void**)&o_clearDsv, "ClearDepthStencilView") ||
         !qvfr::ctxhooks::Create(g_ctx.Get(), 44, (void*)D_Vp, (void**)&o_vp, "RSSetViewports"))
         return printf("Four views: FAIL (context hooks)\n"), 1;
-    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtSsao, g_vtP2, g_vtP3Build})
+    for (auto* vt : {g_vtLtBuild, g_vtLt, g_vtBuild, g_vtP1, g_vtP3, g_vtSsao, g_vtP2, g_vtP3Build, g_vtTransparent})
         for (int i = 0; i < 32; ++i) vt[i] = (void*)&Finish;
     g_vtLtBuild[0x48 / 8] = (void*)&LtBuildExecute;
     g_vtLt[0x48 / 8] = (void*)&LtExecute;
     g_vtBuild[0x48 / 8] = (void*)&BuildExecute;
     g_vtP1[0x48 / 8] = (void*)&P1Execute;
     g_vtP3[0x48 / 8] = (void*)&P3Execute;
+    g_vtTransparent[0x48 / 8] = (void*)&TransparentExecute;
     g_vtSsao[0x48 / 8] = (void*)&SsaoExecute;
     g_vtP2[0x48 / 8] = (void*)&P2Execute;
     g_vtP3Build[0x48 / 8] = (void*)&P3BuildExecute;
@@ -1268,6 +1312,7 @@ int RunFourViewsSmoke() {
     mp::SetForward(true);
     mp::TestEarly(g_vtSsao, g_vtP2, g_vtP3);
     mp::SetPhase3BuildVtable((uintptr_t)g_vtP3Build);
+    mp::SetForwardRenderVtable((uintptr_t)g_vtTransparent);
     mp::TestFour(&Want, &IsScratch);
     mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
@@ -1362,6 +1407,10 @@ int RunFourViewsSmoke() {
             const mp::TestFourState st1 = mp::TestFourGet();
             check(AllFromL(all), "outer R's SSAO, lights and forward pass are skipped");
             check(Same(old, all, kLimit, true), "all four views as the old way draws them");
+            const mp::TestLiveState live = mp::TestLiveGet();
+            printf("  outer R's transparent objects: copies kept %u, depth back skipped %u, out skipped %u\n", live.transparentKept,
+                   live.transparentBackSkips, live.transparentOutSkips);
+            check(live.transparentKept >= (k.kind == Kind::Sr ? 4u : 3u), "outer R's transparent objects without a copy in");
             check(st1.fwd > st0.fwd && st1.fwdDraws > st0.fwdDraws && !st1.fwdStops && st1.litGiven == st0.litGiven, "counted, without a stop");
         }
         g_ownForward = false;
