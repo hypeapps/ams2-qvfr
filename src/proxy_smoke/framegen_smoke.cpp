@@ -402,7 +402,7 @@ void RunGuards() {
         d.*field = value;
         return Decide(d);
     };
-    Check(with(&Guards::vectorXr, true) == Block::VectorXr, "off with VectorXR's layer");
+    Check(with(&Guards::vectorXr, true) == Block::VectorXr, "off with VectorXR on");
     Check(with(&Guards::simQvfr, true) == Block::SimQvfr, "off with Sim-QVFR running in the game");
     wchar_t before[MAX_PATH] = {};
     const bool had = GetEnvironmentVariableW(L"SIM_QVFR_INI", before, MAX_PATH) > 0;

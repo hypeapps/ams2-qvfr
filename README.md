@@ -61,8 +61,8 @@ waits for it to end.
 ## Settings
 
 **The mod makes its own quad views inside the game.** It does not ask the VR runtime for quad views. Runtime quad views,
-such as mbucchia's Quad-Views-Foveated layer, Pimax quad views or VectorXR, have no effect on AMS2, and you do not need
-to change them.
+such as mbucchia's Quad-Views-Foveated layer, Pimax quad views or the ones of VectorXR, have no effect on AMS2, and you
+do not need to change them. VectorXR's other functions do reach AMS2, see [Compatibility notes](#compatibility-notes).
 
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
@@ -72,8 +72,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
-- **Performance overlay** sets up the performance overlay in the headset (right Ctrl + F3, see
-  [below](#performance-overlay)).
+- **Overlays** sets up the [performance overlay](#performance-overlay) in the headset (right Ctrl + F3), the size of
+  the [settings panel](#mod-settings-overlay) (right Ctrl + F2) and the shortcuts of both.
 - **Status** lists the problems found at the last game start and what the mod detected, such as the headset, the
   runtime and eye tracking.
 - **Files** checks the mod's files, repairs the mod or turns it off.
@@ -113,10 +113,10 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 - **Exposure.** DLSS measures the exposure itself, which keeps moving cars free of trails at night. With preset K, lights
   and glowing parts of the cockpit look a little dimmer; preset L keeps them brighter. `[dlaa] exposure_scale` in
   `qvfr.ini` scales the exposure, and values below 1 keep more of the lights' brightness.
-- **Displays and mirrors.** Dashboard displays and mirrors take the current frame instead of DLSS, because DLSS leaves
-  trails behind changing digits. `[dlaa] cockpit_taa` in `qvfr.ini` sets where this applies. The default, 1, covers the
-  displays and mirrors, 0 uses DLSS everywhere, and 2 also covers the rest of your car. `[dlaa] display_pass=0` gives
-  the displays and mirrors the game's TAA instead.
+- **Displays and mirrors.** DLSS leaves trails behind changing digits. The mod therefore draws the dashboard displays a
+  second time at the full output size, after DLSS or FSR, so digits stay sharp at every quality level. Mirrors and warning
+  lights take the current frame. This works with and without quad views. In quad views it applies to the focus area; the
+  outer view keeps DLSS there.
 - **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
@@ -181,9 +181,11 @@ hotkeys do nothing.
 
 #### Mod settings overlay
 **Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. To use other
-keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Settings**
+keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Overlays**
 page of the settings app and press them, for example left Ctrl + F2. The arrow keys
 choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
+**Size** under **Settings panel (this panel)** on its **Overlays** tab makes the panel smaller or bigger, from 50% to
+150%. The settings app has the same slider on its **Overlays** page, under **Settings in the headset**.
 
 #### Performance overlay
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against
@@ -191,10 +193,6 @@ the headset's refresh rate in green, yellow or red. With frame generation it sho
 overlay opened, the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
-
-On the **Performance overlay** page of the settings app, choose where it sits: click **Bottom**, **Top**, **Left** or
-**Right**, or drag it on the picture of your view. Sliders set the same place, its size and its distance. The headset
-follows in about a second.
 
 ## Sim-QVFR mod (0.8.0 beta only)
 
@@ -256,6 +254,12 @@ and saves the logs as a zip for you to attach.
   AMS2. If the game still closes at start with the OpenComposite error `XR_ERROR_ACTIONSETS_ALREADY_ATTACHED`, disable
   the Toolkit for AMS2. We have seen this error with some Toolkit forks. On the OpenVR path, the Toolkit does not work
   at all.
+- **VectorXR.** On the OpenXR path, the picture can stutter with VectorXR on, even when the frame rate is fine. If it
+  does, disable VectorXR and restart the game. The mod does not change VectorXR. It only shows a message box at the game
+  start and a warning on the **Status** page of the settings app. Both stay away when **VectorXR Enabled** is off in
+  VectorXR's settings. Its OpenXR layer then still loads into the game, but only passes the game's calls on. If the
+  stutter stays, disable the VectorXR layer in VectorXR's **OpenXR Layers** settings and restart the game. **Don't show
+  this again** in the message box stops the box; `[runtime] vectorxr_alert=1` in `qvfr.ini` brings it back.
 - **Meta Link and Air Link.** AMS2 tries its Oculus mode before OpenVR. With the Meta software installed, the game can
   start in Oculus mode, where the mod does not load. A community workaround is a dummy `LibOVRRT64_1.dll` in the folder
   with `AMS2.exe`, from https://github.com/rodolZ80/bypass-oculus-detector. We have not tested it with this mod. The mod

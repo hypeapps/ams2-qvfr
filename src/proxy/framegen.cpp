@@ -42,6 +42,7 @@
 #include "framegen_timer.h"
 #include "framegen_vr.h"
 #include "framegen_warp.h"
+#include "vectorxr_switch.h"
 
 namespace qvfr::framegen {
 
@@ -322,7 +323,8 @@ struct State {
     Block shown = Block::Off;
     // Other mods in the process, looked up once a second.
     double modulesAtMs = -1e9;
-    bool vectorXr = false, simQvfr = false, simQvfrIdleLogged = false;
+    bool vectorXr = false, vectorXrOffLogged = false, simQvfr = false, simQvfrIdleLogged = false;
+    vectorxr::LiveSwitch vectorXrSwitch;
     double windowMs = 0;    // the start of the log's window
     bool windowOn = false;  // 2x was on in it
     Stats stats;
@@ -420,7 +422,12 @@ void Show(Block b) {
 void FindModules() {
     if (NowMs() - g.modulesAtMs < 1000) return;
     g.modulesAtMs = NowMs();
-    g.vectorXr = GetModuleHandleW(L"XR_APILAYER_DIENERTECH_VECTORXR.dll") != nullptr;
+    const bool vectorXrLayer = GetModuleHandleW(L"XR_APILAYER_DIENERTECH_VECTORXR.dll") != nullptr;
+    g.vectorXr = vectorXrLayer && g.vectorXrSwitch.On(vectorxr::SettingsFile());
+    if (vectorXrLayer && !g.vectorXr && !g.vectorXrOffLogged) {
+        g.vectorXrOffLogged = true;
+        Log("Frame generation: VectorXR's OpenXR layer is loaded but VectorXR is off in its app; it does not matter here");
+    }
     const bool loaded = GetModuleHandleW(L"sim-qvfr.dll") != nullptr;
     g.simQvfr = loaded && SimQvfrStarted();
     if (loaded && !g.simQvfr && !g.simQvfrIdleLogged) {
@@ -1044,7 +1051,7 @@ const char* BlockText(Block b) {
     switch (b) {
         case Block::None: return "on, 2x: the game at half the refresh, a frame of ours in every slot between";
         case Block::Off: return "off ([framegen] mode=off)";
-        case Block::VectorXr: return "off: VectorXR's OpenXR layer is in the process";
+        case Block::VectorXr: return "off: VectorXR is on (its own frame generation)";
         case Block::SimQvfr: return "off: Sim-QVFR runs in this game";
         case Block::Stopped: return "off: the mod's diagnostics stopped after a fault";
         case Block::Restart: return "off until the game restarts: the headset's session started without it";

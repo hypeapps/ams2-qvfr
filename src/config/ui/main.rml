@@ -19,7 +19,7 @@
         <div class="nav" data-class-active="page == 0" data-event-click="page = 0"><span class="icon"></span><span class="ntext">Settings</span></div>
         <div class="nav" data-class-active="page == 1" data-event-click="page = 1"><span class="icon"></span><span class="ntext">Resolution</span></div>
         <div class="nav" data-class-active="page == 6" data-event-click="page = 6"><span class="icon"></span><span class="ntext">DLSS and FSR</span></div>
-        <div class="nav" data-class-active="page == 5" data-event-click="page = 5"><span class="icon"></span><span class="ntext">Performance overlay</span></div>
+        <div class="nav" data-class-active="page == 5" data-event-click="page = 5"><span class="icon"></span><span class="ntext">Overlays</span></div>
         <div class="nav" data-class-active="page == 2" data-event-click="page = 2"><span class="icon"></span><span class="ntext">Status</span></div>
         <div class="nav" data-class-active="page == 3" data-event-click="page = 3"><span class="icon"></span><span class="ntext">Files</span></div>
         <div class="nav" data-class-active="page == 4" data-event-click="page = 4"><span class="icon"></span><span class="ntext">Log</span></div>
@@ -74,9 +74,9 @@
         </div>
 
         <div data-if="page == 5">
-            <div class="phead"><h1>Performance overlay</h1></div>
+            <div class="phead"><h1>Overlays</h1></div>
             <div class="card">
-                <div class="chead"><span class="ctitle">In the headset</span><span class="icon"></span></div>
+                <div class="chead"><span class="ctitle">Performance overlay</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="row">
                         <div class="label"><div class="name">Show from the start</div><div class="desc">The overlay is on as soon as the game starts. In a running game this switches it at once</div></div>
@@ -151,17 +151,61 @@
                     </div>
                 </div>
             </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Settings in the headset</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Size</div>
+                            <div class="desc">How big the mod's settings panel is in the game. An open panel changes in about a second</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="((panel_size - 50) / 100 * 100) + '%'"/></div><input type="range" min="50" max="150" step="5" data-value="panel_size"/></div>
+                            <div class="value"><span class="num">{{ panel_size }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Shortcuts in the game</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Settings in the headset</div>
+                            <div class="desc" data-if="!panel_rec &amp;&amp; panel_problem == ''">Opens and closes the settings panel while you play</div>
+                            <div class="desc" data-if="panel_rec &amp;&amp; panel_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
+                            <div class="desc bad" data-if="panel_problem != ''">{{ panel_problem }}</div>
+                        </div>
+                        <div class="control kcontrol">
+                            <div class="keys" data-if="!panel_rec"><span class="hkey" data-if="panel_mod != ''">{{ panel_mod }}</span><span class="hplus" data-if="panel_mod != ''">+</span><span class="hkey">{{ panel_key }}</span></div>
+                            <div class="keys" data-if="panel_rec"><span class="hkey" data-if="panel_held != ''">{{ panel_held }}</span><span class="hplus" data-if="panel_held != ''">+</span><span class="hkey wait">Press keys</span></div>
+                            <button class="ghost kbtn" data-event-click="press_keys('panel')"><span data-if="!panel_rec">Change</span><span data-if="panel_rec">Cancel</span></button>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Performance overlay</div>
+                            <div class="desc" data-if="!overlay_rec &amp;&amp; overlay_problem == ''">Shows or hides the overlay while you play</div>
+                            <div class="desc" data-if="overlay_rec &amp;&amp; overlay_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
+                            <div class="desc bad" data-if="overlay_problem != ''">{{ overlay_problem }}</div>
+                        </div>
+                        <div class="control kcontrol">
+                            <div class="keys" data-if="!overlay_rec &amp;&amp; !fps_hotkey"><span class="hkey">Off</span></div>
+                            <div class="keys" data-if="!overlay_rec &amp;&amp; fps_hotkey"><span class="hkey" data-if="overlay_mod != ''">{{ overlay_mod }}</span><span class="hplus" data-if="overlay_mod != ''">+</span><span class="hkey">{{ overlay_key }}</span></div>
+                            <div class="keys" data-if="overlay_rec"><span class="hkey" data-if="overlay_held != ''">{{ overlay_held }}</span><span class="hplus" data-if="overlay_held != ''">+</span><span class="hkey wait">Press keys</span></div>
+                            <button class="ghost kbtn" data-event-click="press_keys('overlay')"><span data-if="!overlay_rec">Change</span><span data-if="overlay_rec">Cancel</span></button>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ============================================================ Settings -->
         <div data-if="page == 0">
-            <div class="phead"><h1>Settings</h1><button class="ghost" data-event-click="reset_defaults()">Reset to defaults</button></div>
+            <h1>Settings</h1>
             <p class="lead">Changes save automatically and most take effect within a second, even while you drive.</p>
-            <div class="confirm" data-if="ask_reset">
-                <span class="ctext">Reset all settings to defaults? The VR API stays as it is.</span>
-                <button class="primary" data-event-click="confirm_reset()">Yes, reset</button>
-                <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
-            </div>
 
             <div class="card">
                 <div class="chead"><span class="ctitle">Mode</span><span class="icon"></span></div>
@@ -327,39 +371,6 @@
             </div>
 
             <div class="card">
-                <div class="chead"><span class="ctitle">Shortcuts in the game</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Settings in the headset</div>
-                            <div class="desc" data-if="!panel_rec &amp;&amp; panel_problem == ''">Opens and closes the settings panel while you play</div>
-                            <div class="desc" data-if="panel_rec &amp;&amp; panel_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
-                            <div class="desc bad" data-if="panel_problem != ''">{{ panel_problem }}</div>
-                        </div>
-                        <div class="control kcontrol">
-                            <div class="keys" data-if="!panel_rec"><span class="hkey" data-if="panel_mod != ''">{{ panel_mod }}</span><span class="hplus" data-if="panel_mod != ''">+</span><span class="hkey">{{ panel_key }}</span></div>
-                            <div class="keys" data-if="panel_rec"><span class="hkey" data-if="panel_held != ''">{{ panel_held }}</span><span class="hplus" data-if="panel_held != ''">+</span><span class="hkey wait">Press keys</span></div>
-                            <button class="ghost kbtn" data-event-click="press_keys('panel')"><span data-if="!panel_rec">Change</span><span data-if="panel_rec">Cancel</span></button>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Performance overlay</div>
-                            <div class="desc" data-if="!overlay_rec &amp;&amp; overlay_problem == ''">Shows or hides the overlay while you play</div>
-                            <div class="desc" data-if="overlay_rec &amp;&amp; overlay_problem == ''">Hold Ctrl, Shift or Alt and press a key, or press F1 to F24 alone. Esc cancels</div>
-                            <div class="desc bad" data-if="overlay_problem != ''">{{ overlay_problem }}</div>
-                        </div>
-                        <div class="control kcontrol">
-                            <div class="keys" data-if="!overlay_rec &amp;&amp; !fps_hotkey"><span class="hkey">Off</span></div>
-                            <div class="keys" data-if="!overlay_rec &amp;&amp; fps_hotkey"><span class="hkey" data-if="overlay_mod != ''">{{ overlay_mod }}</span><span class="hplus" data-if="overlay_mod != ''">+</span><span class="hkey">{{ overlay_key }}</span></div>
-                            <div class="keys" data-if="overlay_rec"><span class="hkey" data-if="overlay_held != ''">{{ overlay_held }}</span><span class="hplus" data-if="overlay_held != ''">+</span><span class="hkey wait">Press keys</span></div>
-                            <button class="ghost kbtn" data-event-click="press_keys('overlay')"><span data-if="!overlay_rec">Change</span><span data-if="overlay_rec">Cancel</span></button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="card">
                 <div class="chead"><span class="ctitle">Debug</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="row">
@@ -410,6 +421,42 @@
                     <div class="note"><span class="note-quiet">Everything else is in qvfr.ini; its comments explain each key</span></div>
                 </div>
             </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">Settings profiles</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="cintro">Save different settings and switch between them.</div>
+                    <div class="profile">
+                        <select id="profile_list"></select>
+                        <button class="ghost" data-event-click="profile_new()">New profile</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'actions'">
+                        <button class="act" data-event-click="profile_rename()">Rename</button>
+                        <button class="act" data-event-click="reset_defaults()">Reset to defaults</button>
+                        <button class="act" data-if="profile_next != ''" data-event-click="profile_delete()">Delete</button>
+                        <span class="ptext bad" data-if="profile_error != ''">{{ profile_error }}</span>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'new' || profile_mode == 'rename'">
+                        <input type="text" id="profile_name" class="textin" maxlength="40" data-value="profile_name" data-event-change="profile_enter()" data-event-keydown="profile_key()"/>
+                        <span class="ptext bad" data-if="name_error != ''">{{ name_error }}</span>
+                        <span class="ptext" data-if="name_error == '' &amp;&amp; profile_mode == 'new'">Starts as a copy of {{ profile }}</span>
+                        <span class="ptext" data-if="name_error == '' &amp;&amp; profile_mode == 'rename'">The new name of {{ profile }}</span>
+                        <button class="primary" data-if="profile_mode == 'new'" data-event-click="profile_apply()">Create</button>
+                        <button class="primary" data-if="profile_mode == 'rename'" data-event-click="profile_apply()">Save</button>
+                        <button class="ghost" data-event-click="profile_cancel()">Cancel</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'delete'">
+                        <span class="ptext ask">Delete {{ profile }}? {{ profile_next }} will be in use.</span>
+                        <button class="primary" data-event-click="profile_apply()">Delete</button>
+                        <button class="ghost" data-event-click="profile_cancel()">Cancel</button>
+                    </div>
+                    <div class="pline" data-if="profile_mode == 'reset'">
+                        <span class="ptext ask">Reset {{ profile }} to the default settings? The VR API stays as it is.</span>
+                        <button class="primary" data-event-click="confirm_reset()">Reset</button>
+                        <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ============================================================ Resolution -->
@@ -417,7 +464,7 @@
             <div class="phead"><h1>Resolution</h1><button class="ghost" data-event-click="reset_defaults()">Reset to defaults</button></div>
             <p class="lead">How much the game renders, per eye. Sizes apply at the next game start.</p>
             <div class="confirm" data-if="ask_reset">
-                <span class="ctext">Reset all settings to defaults? The VR API stays as it is.</span>
+                <span class="ctext">Reset all settings of {{ profile }} to defaults? The VR API stays as it is.</span>
                 <button class="primary" data-event-click="confirm_reset()">Yes, reset</button>
                 <button class="ghost" data-event-click="cancel_reset()">Cancel</button>
             </div>
