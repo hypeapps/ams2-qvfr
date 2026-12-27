@@ -25,7 +25,10 @@ namespace qvfr::fourviews {
 constexpr unsigned kCameraSlot = 12;  // COMMON_BUFFER2
 constexpr unsigned kViews = 4;        // 0 outer L, 1 outer R, 2 focus L, 3 focus R
 constexpr unsigned kMaxWindows = 12;  // camera windows of a pass
-constexpr unsigned kTextures = 6;     // screen textures of the pixel shader patch, as mvrps::kTextures
+// Screen textures of the pixel shader patch: as mvrps::kTextures, and the image the car paint's bonnet reflection reads
+// (sun_fx.h), which is no image of the screen: read at the shader's own coordinates.
+constexpr unsigned kTextures = 7;
+constexpr unsigned kBonnet = 6;
 
 // ---------------------------------------------------------------- shaders
 
@@ -46,7 +49,7 @@ struct Shader {
     State state = State::Missing;
     ID3D11DeviceChild* patched = nullptr;  // Ready; not referenced (kept until Release)
     bool camera = false;    // reads VS or PS constant buffer 12: the rows must be of the window it reads
-    uint8_t slot[kTextures] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // the game's slots of the screen textures it reads
+    uint8_t slot[kTextures] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // the game's slots of the screen textures it reads
     // A refused shader of the sun's masks: sunScreenPos is all it reads of the eye, at this float of this buffer.
     bool sun = false;
     uint8_t sunSlot = 0;

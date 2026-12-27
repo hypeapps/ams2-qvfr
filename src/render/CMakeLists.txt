@@ -78,7 +78,7 @@ add_custom_command(
          ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ps.h ${QVFR_SHADER_OUT}/mvr_pass_blit_ps.h
          ${QVFR_SHADER_OUT}/mvr_pass_color_in_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h
          ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h
-         ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
+         ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_four_ps.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSMain /Vn kMvrPassVS
           /Fh ${QVFR_SHADER_OUT}/mvr_pass_vs.h ${QVFR_MVRPASS_HLSL}
@@ -100,6 +100,8 @@ add_custom_command(
           /Fh ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_MVRPASS_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSComposite /Vn kMvrPassCompositePS
           /Fh ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h ${QVFR_MVRPASS_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSCompositeFour /Vn kMvrPassCompositeFourPS
+          /Fh ${QVFR_SHADER_OUT}/mvr_pass_composite_four_ps.h ${QVFR_MVRPASS_HLSL}
   DEPENDS ${QVFR_MVRPASS_HLSL}
   COMMENT "fxc mvr_pass.hlsl"
   VERBATIM)
@@ -189,6 +191,7 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/mvr_pass_blit_ps.h ${QVFR_SHADER_OUT}/mvr_pass_color_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_color_out_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_depth_in_ms_ps.h
             ${QVFR_SHADER_OUT}/mvr_pass_depth_ms_ps.h ${QVFR_SHADER_OUT}/mvr_pass_composite_ps.h
+            ${QVFR_SHADER_OUT}/mvr_pass_composite_four_ps.h
             ${QVFR_SHADER_OUT}/four_views_rows_cs.h ${QVFR_SHADER_OUT}/four_views_sun_cs.h
             ${QVFR_SHADER_OUT}/mvr_motion_cs.h ${QVFR_SHADER_OUT}/framegen_inputs_cs.h
             ${QVFR_SHADER_OUT}/windscreen_dilate_cs.h ${QVFR_SHADER_OUT}/image_check_cs.h

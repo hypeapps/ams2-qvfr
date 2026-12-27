@@ -26,6 +26,7 @@
 #include "hooks.h"
 #include "shots.h"
 #include "mvr_pass_blit_ps.h"      // kMvrPassBlitPS
+#include "mvr_pass_composite_four_ps.h"
 #include "mvr_pass_color_in_ms_ps.h"   // kMvrPassColorInMsPS (B12)
 #include "mvr_pass_color_out_ms_ps.h"  // kMvrPassColorOutMsPS
 #include "mvr_pass_depth_in_ms_ps.h"   // kMvrPassDepthInMsPS
@@ -271,6 +272,8 @@ struct Gpu {
     ComPtr<ID3D11RasterizerState> rs;
     ComPtr<ID3D11Buffer> rowsCb, maskCb, depthCb;
     ComPtr<ID3D11Buffer> compositeCb;  // PSComposite's rows in PS slot 3
+    ComPtr<ID3D11PixelShader> psCompositeFour;  // for the four views; null: not made
+    ComPtr<ID3D11Buffer> compositeFourCb;
     ComPtr<ID3D11Buffer> psRowsCb;  // B9c: the patched pixel shaders' rows (S and O, UV scale, magic) in PS slot 3
     uint32_t depthCbData[8] = {};  // in depthCb: bias steps, slope scale (float bits), corner width, height, dilate
     bool failed = false;
@@ -327,6 +330,13 @@ bool EnsureGpu(ID3D11DeviceContext* c) {
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, nullptr, &g.psRowsCb);
     bd.ByteWidth = mvrps::kCompositeRows * 4 * sizeof(float);
     if (SUCCEEDED(hr)) hr = g.dev->CreateBuffer(&bd, nullptr, &g.compositeCb);
+    {
+        std::vector<uint8_t> code;
+        bd.ByteWidth = 8 * 4 * sizeof(float);
+        if (dxbc::ViewFromVertexShader(kMvrPassCompositeFourPS, sizeof(kMvrPassCompositeFourPS), code, nullptr) &&
+            SUCCEEDED(g.dev->CreateBuffer(&bd, nullptr, &g.compositeFourCb)))
+            g.dev->CreatePixelShader(code.data(), code.size(), nullptr, &g.psCompositeFour);
+    }
     bd.ByteWidth = 8 * sizeof(uint32_t);
     const uint32_t zero[8] = {};
     const D3D11_SUBRESOURCE_DATA init{zero, 0, 0};
@@ -6073,7 +6083,7 @@ bool SliceDesc(D3D11_DEPTH_STENCIL_VIEW_DESC& d, UINT slice) {
 // Each eye's outer and focus lie next to each other, so a pass of one eye finds its two views in two slices from kRightBase on.
 constexpr UINT kRightBase = 2;
 constexpr UINT kFourSlice[4] = {0, kRightBase, 1, kRightBase + 1};  // by view
-constexpr int kFourTex = (int)mvrps::kTextures * 3;  // t21..t38
+constexpr int kFourTex = (int)fourviews::kTextures * 3;  // t21..t41
 // After a stop the passes go the old way for kFourPause frames, twice as many after each further stop, at most kFourPauseMax;
 // kFourGood good frames in a row begin with the short pause again. kFourSoftRun: soft stops in a row that count as a stop.
 constexpr uint64_t kFourPause = 60, kFourPauseMax = 1920, kFourGood = 600, kFourWatchAgain = 72;
@@ -6192,11 +6202,11 @@ struct FourDraws {
     fourviews::Rows base, bases[2];  // of the bound targets' size; by set of rows (1: targets of another size)
     int set = 0;
     UINT other[4] = {};  // the sizes set 1 is for: outer's target, focus's clone
-    ID3D11ShaderResourceView *texIn[mvrps::kTextures] = {}, *texOut[3][mvrps::kTextures] = {};  // the forward pass's latest views
+    ID3D11ShaderResourceView *texIn[fourviews::kTextures] = {}, *texOut[3][fourviews::kTextures] = {};  // the forward pass's latest views
     ID3D11Buffer *camVs = nullptr, *camPs = nullptr, *vsCb = nullptr, *psCb = nullptr;
     ID3D11ShaderResourceView* tex[kFourTex] = {};
     uint32_t texGen = 0;
-    bool texOk = false, texBound = false;
+    bool texOk = false, texBound = false, overlay = false;  // overlay: a copy of the pass is bound as a texture
     ID3D11ShaderResourceView *mapGame = nullptr, *map[3] = {};
     ID3D11InputLayout *layout = nullptr, *twin = nullptr;  // of this draw: the game's, the one with steps for four views
 };
@@ -6685,7 +6695,9 @@ constexpr const char kFourNoRight[] = "a screen texture without the right eye's 
                      kFourInstances[] = "a draw with instances of its own for both outers",
                      kFourOtherScreen[] = "a pixel shader with screen inputs draws into a target of another size",
                      kFourShare[] = "a pixel shader with screen inputs draws at a part of the viewport (corner layout)",
-                     kFourOverlay[] = "a texture laid over the pass's targets",
+                     kFourOverlay[] = "an unknown shader lays a texture over the pass's targets",
+                     kFourOverlaid[] = "a texture from outside the pass laid over its targets",
+                     kFourBonnet[] = "the bonnet reflection of each eye's own (bonnet_from_outer off)",
                      kFourNoVs[] = "a draw without a vertex shader", kFourOther[] = "a draw into a target of another size",
                      kFourLayout[] = "no input layout with the views' step rates",
                      kFourLtTwice[] = "two draws read the live track pass's targets",
@@ -6737,7 +6749,55 @@ const char* FourCamera(int stage) {
 }
 
 // A pixel shader that lays a texture over the bound targets: why the four views cannot draw it. own: the pass drew the texture.
-const char* FourOverlayWhy(const mvrps::Info&, bool) { return kFourOverlay; }
+const char* FourOverlayWhy(const mvrps::Info& info, bool own) {
+    return !info.compositePs || !g_g.psCompositeFour ? kFourOverlay : own ? nullptr : kFourOverlaid;
+}
+// ... the draw's pixel shader, constants and texture (PSCompositeFour): the pass drew the texture (the game's clouds, into a
+// target of half the size), so every view's image of it is in its copy. Null, or why not.
+const char* FourOverlay(ID3D11DeviceContext* c, const mvrps::Info& info) {
+    Pass& p = g_p;
+    ID3D11ShaderResourceView* v = DrawSrv(c, mvrps::kCompositeSlot);
+    ComPtr<ID3D11Resource> r;
+    if (v) v->GetResource(&r);
+    const Copy* src = nullptr;
+    for (const Copy& cp : g_copies)
+        if (r && cp.orig == r.Get() && cp.used && cp.family && cp.filled && !cp.native && !cp.depth) src = &cp;
+    if (const char* why = FourOverlayWhy(info, src != nullptr)) return why;
+    if (p.other || (p.corner && p.vpScale != 1)) return kFourShare;
+    D3D11_TEXTURE2D_DESC cd{};
+    if (src->other) cd = DescOf(FocusTarget(src->orig));
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    v->GetDesc(&sd);
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Texture2DArray = {0, 1, 0, src->slices};
+    auto* arr = static_cast<ID3D11ShaderResourceView*>(CloneViewOf(src->arr.Get(), 2, &sd, sizeof(sd)));
+    const float w[2] = {(float)src->tw, (float)(src->other ? cd.Width : p.fw)}, h[2] = {(float)src->th, (float)(src->other ? cd.Height : p.fh)};
+    if (!arr || !w[1] || !h[1]) return kFourOverlaid;
+    const float aw = (float)src->aw, ah = (float)src->ah;
+    // The largest UV as the game's shader has it (1 - 1 / the target's size), at most half a texel inside.
+    const auto last = [](float image, float target, float size) { return std::min(image * (1 - 1 / target), image - 0.5f) / size; };
+    float rows[8][4] = {};
+    for (unsigned k = 0; k < 4; ++k) {
+        const int f = k >= 2;
+        const float tw = (float)(f ? p.fw : p.w), th = (float)(f ? p.fh : p.h);
+        const float uv[4] = {w[f] / aw, h[f] / ah, last(w[f], tw, aw), last(h[f], th, ah)}, at[4] = {1 / tw, 1 / th, (float)kFourSlice[k], 0};
+        memcpy(rows[k], uv, sizeof(uv));
+        memcpy(rows[4 + k], at, sizeof(at));
+    }
+    FourDraws& d = g_fd;
+    Internal in;
+    clones::RawScope raw;
+    ID3D11Buffer* cb = g_g.compositeFourCb.Get();
+    c->UpdateSubresource(cb, 0, nullptr, rows, 0, 0);
+    c->PSSetConstantBuffers(mvrps::kCbSlot, 1, &cb);
+    c->PSSetShaderResources(mvrps::kTexBase, 1, &arr);
+    sunfx::SetPsRaw(c, d.psBound = g_g.psCompositeFour.Get());
+    d.psCb = nullptr;
+    d.texOk = false;
+    d.texBound = d.overlay = true;
+    ++p.composites;
+    return nullptr;
+}
 // The forward pass: the texture behind the game's view as outer R has it (null: outer L's alone).
 ID3D11ShaderResourceView* OwnSrv(ID3D11ShaderResourceView* g) {
     for (const SrvClone& e : g_srvClones)
@@ -6780,7 +6840,8 @@ const char* FourTextures(ID3D11DeviceContext* c) {
     FourDraws& d = g_fd;
     ID3D11ShaderResourceView* tex[kFourTex] = {};
     bool any = false;
-    for (unsigned k = 0; k < mvrps::kTextures; ++k) {
+    constexpr unsigned kTex = fourviews::kTextures;
+    for (unsigned k = 0; k < kTex; ++k) {
         if (d.ps->slot[k] == mvrps::kNoSlot) continue;
         any = true;
         ID3D11ShaderResourceView* g = DrawSrv(c, d.ps->slot[k]);
@@ -6792,6 +6853,19 @@ const char* FourTextures(ID3D11DeviceContext* c) {
             }
             continue;
         }
+        if (k == fourviews::kBonnet && p.live) {
+            if (g != d.texIn[k]) {
+                ID3D11ShaderResourceView* right = nullptr;
+                bool one = false;
+                if (!sunfx::BonnetForViews(right, one)) return kFourBonnet;
+                if (!right) right = g;
+                d.texOut[0][k] = d.texOut[2][k] = right;
+                d.texOut[1][k] = one ? right : g;
+                d.texIn[k] = g;
+            }
+            for (unsigned v = 0; v < 3; ++v) tex[v * kTex + k] = d.texOut[v][k];
+            continue;
+        }
         if (k != mvrps::kLiveTrack && p.live) {
             if (g != d.texIn[k]) {
                 if (!(d.texOut[0][k] = OwnSrv(g))) {
@@ -6801,7 +6875,7 @@ const char* FourTextures(ID3D11DeviceContext* c) {
                 for (int e = 0; e < 2; ++e) d.texOut[1 + e][k] = EyeSrv(g, e);
                 d.texIn[k] = g;
             }
-            for (unsigned v = 0; v < 3; ++v) tex[v * mvrps::kTextures + k] = d.texOut[v][k];
+            for (unsigned v = 0; v < 3; ++v) tex[v * kTex + k] = d.texOut[v][k];
             p.srvMisses += !d.texOut[1][k] || !d.texOut[2][k];
             continue;
         }
@@ -6831,13 +6905,13 @@ const char* FourTextures(ID3D11DeviceContext* c) {
                 ++g_ltot.earlyUsed[e];
             }
         }
-        for (unsigned v = 0; v < 3; ++v) tex[v * mvrps::kTextures + k] = d.map[v];
+        for (unsigned v = 0; v < 3; ++v) tex[v * kTex + k] = d.map[v];
         p.liveTrackOk = true;
     }
     if (!any || (d.texOk && !memcmp(tex, d.tex, sizeof(tex)) && clones::PsHighSlotsGen() == d.texGen)) return nullptr;
     Internal in;
     clones::RawScope raw;
-    c->PSSetShaderResources(mvrps::kTexBase, (p.four - 1) * mvrps::kTextures, tex);
+    c->PSSetShaderResources(mvrps::kTexBase, (p.four - 1) * kTex, tex);
     memcpy(d.tex, tex, sizeof(tex));
     d.texOk = d.texBound = true;
     d.texGen = clones::PsHighSlotsGen();
@@ -7048,7 +7122,8 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     const State vsState = d.vs->state, psState = d.ps ? d.ps->state : State::NotNeeded;
     if (vsState == State::Pending) return FourShaderWhy(*d.vs, "vertex shader");
     if (psState == State::Pending) return FourShaderWhy(*d.ps, "pixel shader");
-    const bool vsOk = vsState == State::Ready, psOk = psState == State::Ready || psState == State::NotNeeded;
+    const bool lays = p.live && ps && mvrps::InfoOfRt(ps).composite;  // FourOverlay has its own pixel shader
+    const bool vsOk = vsState == State::Ready, psOk = lays || psState == State::Ready || psState == State::NotNeeded;
     if (!vsOk || !psOk) {
         if (p.part == PartTail) {
             if (p.vpCheck)
@@ -7057,10 +7132,13 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         }
         return vsOk ? FourShaderWhy(*d.ps, "pixel shader") : FourShaderWhy(*d.vs, "vertex shader");
     }
+    bool overlay = false;
     if (p.live && ps) {
         const mvrps::Info info = mvrps::InfoOfRt(ps);
         if (info.msDims) return "a pixel shader that reads a multisampled texture's size";
-        if (info.composite) return kFourOverlay;
+        overlay = info.composite;
+        if (overlay)
+            if (const char* why = FourOverlay(c, info)) return why;
         if (info.kind == mvrps::Kind::Patched) {
             if (p.other) return kFourOtherScreen;
             if (p.corner && p.vpScale != 1) return kFourShare;
@@ -7069,12 +7147,12 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     ID3D11VertexShader* wantVs = static_cast<ID3D11VertexShader*>(d.vs->patched);
     if (d.vsBound != wantVs) o_vsSet(c, d.vsBound = wantVs, nullptr, 0);
     ID3D11PixelShader* wantPs = psState == State::Ready ? static_cast<ID3D11PixelShader*>(d.ps->patched) : ps;
-    if (d.psBound != wantPs) sunfx::SetPsRaw(c, d.psBound = wantPs);
+    if (!overlay && d.psBound != wantPs) sunfx::SetPsRaw(c, d.psBound = wantPs);
     if (d.vs->camera) {
         if (const char* why = FourCamera(0)) return why;
         if (d.vsCb != d.camVs) o_vsCb(c, mvrvs::kCbSlot, 1, &(d.vsCb = d.camVs));
     }
-    if (psState == State::Ready) {
+    if (psState == State::Ready && !overlay) {
         if (d.ps->camera) {
             if (const char* why = FourCamera(1)) return why;
             d.psCb = d.camPs;
@@ -8019,7 +8097,12 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             l.cams.push_back(w);
         if (l.cams.size() > fourviews::kMaxWindows) FourLookNote("more camera windows in a pass than expected");
     }
-    for (unsigned k = 0; k < mvrps::kTextures && ps && ps->state == State::Ready; ++k) {
+    const auto BonnetWhy = [&]() -> const char* {
+        ID3D11ShaderResourceView* right = nullptr;
+        bool one = false;
+        return !l.fwd ? kFourNoRight : sunfx::BonnetForViews(right, one) ? nullptr : kFourBonnet;
+    };
+    for (unsigned k = 0; k < fourviews::kTextures && ps && ps->state == State::Ready; ++k) {
         if (ps->slot[k] == mvrps::kNoSlot) continue;
         ID3D11ShaderResourceView* v = read(ps->slot[k], r);
         if (!v) continue;
@@ -8030,7 +8113,8 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             return std::any_of(g_four.maps.begin(), g_four.maps.end(), [&](const FourTarget& t) { return t.orig == r.Get(); });
         };
         const bool map = Has(l.map, r.Get()) || (l.fwd && kept());
-        const char* why = l.fwd ? (k == mvrps::kLiveTrack ? (map ? nullptr : kFourNoMap) : shared() ? nullptr : kFourNoRight)
+        const char* why = k == fourviews::kBonnet ? BonnetWhy()
+                          : l.fwd ? (k == mvrps::kLiveTrack ? (map ? nullptr : kFourNoMap) : shared() ? nullptr : kFourNoRight)
                           : l.tail ? (map || Has(l.g, r.Get()) || (Has(l.mask, r.Get()) && !Has(l.bound, r.Get())) ? nullptr : kFourNoRight)
                           : k != mvrps::kLiveTrack ? kFourSelfRead
                           : map                    ? nullptr
@@ -9480,6 +9564,7 @@ void OuterREnd() {
     if (!g_four_rightIn) return;
     g_four_rightIn = false;
     SetRight(false);
+    sunfx::KeepBonnet();
 }
 void TestRight(const RightFns& fns) { g_rightFns = fns; }
 bool FourViewsWanted() { return g_four.on && On() && g_enabled; }
@@ -10236,6 +10321,12 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
                 p.paused = false;
                 other = true;
                 ++p.otherMaps;
+                if (g_fd.overlay) {  // the copy goes back from texture to target
+                    ID3D11ShaderResourceView* none = nullptr;
+                    Internal in;
+                    c->PSSetShaderResources(mvrps::kTexBase, 1, &none);
+                    g_fd.overlay = g_fd.texOk = false;
+                }
             } else if (!why && OtherMapped(n, rtv, dsv)) {  // view 1 drew them earlier in this pass: at once
                 p.paused = false;
                 p.other = other = true;

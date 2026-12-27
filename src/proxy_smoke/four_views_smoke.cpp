@@ -51,7 +51,7 @@ cbuffer COMMON_BUFFER1 : register(b13) {
 };
 cbuffer COMMON_BUFFER2 : register(b12) {
   row_major float4x4 view, viewI, projMatrix, viewProj, viewProjI, globalMatrix0;
-  float4 screenSpaceDimensions, frustumDimensions, padA[3], viewportPixelDimensions, padB[16];
+  float4 screenSpaceDimensions, frustumDimensions, padA[3], viewportPixelDimensions, padB[13], bonnetReflectionAndClamp, padD[2];
   float3 worldCameraPos; float padC;
   row_major float4x4 prevView, prevProjMatrix, prevViewProj;
   float4 cameraJitter; float emissiveTextureControl;
@@ -63,6 +63,7 @@ Texture2D globalTexture0 : register(t6);
 Texture2D<float> globalTexture3 : register(t7);
 Texture2D globalTexture1 : register(t8);
 Texture2D globalTexture4 : register(t9);
+Texture2D motionBlurMap_tex : register(t10);
 Texture2D<float> sunlightMaskMap_tex : register(t1);
 Texture2D inputTextureMap_tex : register(t4);
 Texture2D maskTextureMap_tex : register(t5);
@@ -117,6 +118,14 @@ V VSPlain(uint id : SV_VertexID) {
   o.b = 0;
   return o;
 }
+// The game's quad that lays the clouds over the pass's targets.
+struct O { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+O VSOver(uint id : SV_VertexID) {
+  O o; float2 uv = float2((id << 1) & 2, id & 2);
+  o.pos = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+  o.uv = uv * screenSpaceDimensions.xy;
+  return o;
+}
 struct G { float4 color : SV_Target0; float4 normal : SV_Target1; float lin : SV_Target2; };
 float4 Grid(float2 uv) { float2 g = step(0.5, frac(uv * 6)); return float4(g, frac(g.x + g.y) * 0.5, 1); }
 G PSObj(V i) {
@@ -149,6 +158,12 @@ float4 PSFwd(V i) : SV_Target {
   float4 g = globalTexture0.Load(int3(i.pos.xy, 0)), m = GLOBAL_liveTrackTextureMap_tex.Sample(smp, i.pos.xy * screenSpaceDimensions.zw);
   float ao = globalTexture3.Sample(smp, i.pos.xy * screenSpaceDimensions.zw);
   return float4((g.xyz * 0.5 + m.xyz * 0.2 + globalTexture4.Load(int3(i.pos.xy, 0)).xyz * 0.3) * (0.5 + 0.5 * ao), 1);
+}
+// The car paint: the reflected direction in view space onto the image of the eye's scene, as the game's.
+float4 PSPaint(V i) : SV_Target {
+  float3 n = normalize(cross(ddx(i.a.xyz), ddy(i.a.xyz)));
+  float2 uv = min(n.xy * bonnetReflectionAndClamp.xy + 0.5, bonnetReflectionAndClamp.zw);
+  return float4(PSFwd(i).xyz * 0.5 + motionBlurMap_tex.SampleLevel(smp, uv, 0).xyz * 0.5, 1);
 }
 float PSAo(V i) : SV_Target { return 0.3 + 0.7 * saturate(globalTexture2.Load(int3(i.pos.xy * 2, 0)) * 12); }
 float4 PSOver(V i) : SV_Target { return globalTexture3.Load(int3(i.pos.xy / 2, 0)); }
@@ -249,9 +264,17 @@ const char* const kTexName[kTex] = {"color", "normal", "linear depth", "depth", 
 struct Set {
     Tex x[kTex];
     UINT w = 0, h = 0, lw = 0, lh = 0;
+    Tex cap[2];  // the outer eyes' images for the bonnet reflection (the engine's textures only)
     bool Make(UINT w_, UINT h_, UINT lw_, UINT lh_, UINT slices = 1) {
         w = w_, h = h_, lw = lw_, lh = lh_;
         bool ok = true;
+        for (int e = 0; e < 2; ++e) {  // what CCaptureBonnetReflection would leave: another picture for each eye
+            ok = ok && ::Make(cap[e], w, h, kFormat[Fwd]);
+            std::vector<uint32_t> px((size_t)w * h);
+            for (UINT y = 0; y < h; ++y)
+                for (UINT q = 0; q < w; ++q) px[(size_t)y * w + q] = 0xFF000000u | (q * 255 / w) << (e ? 16 : 0) | (y * 255 / h) << 8;
+            if (ok) g_ctx->UpdateSubresource(cap[e].t.Get(), 0, nullptr, px.data(), w * 4, 0);
+        }
         for (int k = 0; k < kTex; ++k) {
             const bool lt = k >= LtA && k <= LtDepth;
             const UINT part = k == Mask || k == Rays ? 4 : k == Half || k == Ao ? 2 : 1;
@@ -404,6 +427,8 @@ void PutCamera(UINT at, const Eye& e, const M4& proj, UINT w, UINT h, UINT fullW
     memcpy(f + 96, screen, 16);
     memcpy(f + 116, vpd, 16);
     for (int j = 0; j < 3; ++j) f[184 + j] = (float)e.viewI.m[3][j];
+    const float paint[4] = {0.45f, 0.45f, 0.98f, 0.98f};
+    memcpy(f + 172, paint, 16);
     f[236] = kJitter[0] / jw;
     f[237] = kJitter[1] / h;
 }
@@ -491,8 +516,8 @@ void MakeFrame(const World& w, double cant) {
 }
 
 struct Shaders {
-    ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights;
+    ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, gSelf, ao, over, lights, paint, clouds;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
     ComPtr<ID3D11SamplerState> smp;
@@ -751,17 +776,27 @@ void DrawForward(int e, const Set& s) {
     }
     c->OMSetRenderTargets(1, s.x[Fwd].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
     Viewport(s.w, s.h);
+    if (g_extra.clouds) {  // over the scene's targets
+        c->OMSetDepthStencilState(k.off.Get(), 0);
+        c->PSSetShaderResources(0, 1, s.x[Half].srv.GetAddressOf());
+        Shade(k.overVs.Get(), k.clouds.Get());
+        c->Draw(3, 0);
+        ID3D11ShaderResourceView* off = nullptr;
+        c->PSSetShaderResources(0, 1, &off);
+        c->OMSetDepthStencilState(k.less.Get(), 0);
+    }
+    c->PSSetShaderResources(10, 1, g_w->game.cap[e].srv.GetAddressOf());
     c->PSSetShaderResources(6, 1, s.x[Color].srv.GetAddressOf());
     c->PSSetShaderResources(3, 1, s.x[LtMap].srv.GetAddressOf());
     c->PSSetShaderResources(7, 1, s.x[Ao].srv.GetAddressOf());
     c->PSSetShaderResources(9, 1, s.x[Lit].srv.GetAddressOf());
     for (const int o : {0, 1, 4}) {
         Window(false, 13, f.object[e][o][0], 464);
-        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), k.fwd.Get());
+        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
     }
     ID3D11ShaderResourceView* none = nullptr;
-    for (const UINT slot : {3u, 6u, 7u, 9u}) c->PSSetShaderResources(slot, 1, &none);
+    for (const UINT slot : {3u, 6u, 7u, 9u, 10u}) c->PSSetShaderResources(slot, 1, &none);
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -819,6 +854,7 @@ void __fastcall P3Execute(void* t) {
     ++g_forwardRan[e];
     DrawForward(e, g_w->Out());
 }
+bool g_oneImage = true;  // the bonnet reflection reads one image in both eyes
 void __fastcall SsaoExecute(void* t) {
     const int e = static_cast<Task*>(t)->eye;
     if (e < 0) return void(++g_focusRan);
@@ -888,6 +924,9 @@ Shot RunFrame() {
         }
     }
     mp::OnFrameStart(true);
+    qvfr::sunfx::OnFrameStart(g_ctx.Get(), false);
+    qvfr::sunfx::SetBonnetFromOuter(true);
+    qvfr::sunfx::SetBonnetOneImage(g_oneImage);
     const auto& f = g_f;
     for (int e = 0; e < 2; ++e) {
         qvfr::clones::SetFocusEye(e);
@@ -896,6 +935,7 @@ Shot RunFrame() {
         };
         window(e);
         if (e) mp::OuterRBegin();
+        qvfr::sunfx::BeginGroup(e, 0, 0, 1, 1);
         if (!e && mp::FourViewsWanted()) {
             window(1);
             fv::Eyes eyes;
@@ -942,6 +982,7 @@ Shot RunFrame() {
             }
         }
         Run(g_vtP3, e, e);
+        qvfr::sunfx::EndGroup();
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && !g_noImages)
                 s.view[e][k] = Read(w.Out().x[k].t.Get(), g_rightIn && w.kind == Kind::Arrays && w.have[k] && k <= LtDepth ? 2 : 0);
@@ -1116,7 +1157,18 @@ bool MakeShaders() {
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
     ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSGself", s.gSelf);
-    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights);
+    ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint);
+    vs("VSOver", s.overVs);
+    {  // the overlay counts as the game's known one, which reads its texture in slot 0
+        const char* src = "cbuffer C : register(b12) { float4 screenSpaceDimensions : packoffset(c24); float4 viewportPixelDimensions : packoffset(c29); };"
+                          "Texture2D inputSrcTextureMap_tex : register(t0); SamplerState smp : register(s0);"
+                          "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target {"
+                          " return inputSrcTextureMap_tex.Sample(smp, min(uv, screenSpaceDimensions.xy - 1.0 / viewportPixelDimensions.xy)); }";
+        ComPtr<ID3DBlob> b;
+        ok = ok && SUCCEEDED(D3DCompile(src, strlen(src), "overlay", nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, nullptr));
+        if (b) qvfr::mvrps::TestComposite(b->GetBufferPointer(), b->GetBufferSize());
+        ok = ok && b && SUCCEEDED(g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s.clouds));
+    }
     if (!ok) return false;
     const D3D11_INPUT_ELEMENT_DESC el{"PLACE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1};
     const float places[3][4] = {{-0.6f, 0.4f, 0, 0.2f}, {0.5f, 0.5f, 0.1f, 0.6f}, {0.2f, -0.6f, 0, 0.9f}};
@@ -1248,6 +1300,7 @@ int RunFourViewsSmoke() {
         if (!check(MakeWorld(w, k.kind, k.gw, k.gh, k.fw, k.fh, k.ow, k.oh), "targets")) return 1;
         Use(w);
         MakeFrame(w, k.cant);
+        g_oneImage = k.cant == 0;  // as quad sets it: only for eyes that look the same way
         mp::SetFourViews(false);
         RunFrame();
         const Shot old = RunFrame();
@@ -1535,6 +1588,7 @@ int RunFourViewsSmoke() {
     printf("Other sizes while they run\n");
     {
         World other;
+        g_oneImage = false;  // the one image is the frame before's, of the other size
         check(MakeWorld(other, Kind::Plain, 400, 336, 272, 224, 400, 336), "targets");
         Use(other);
         MakeFrame(other, 0);
@@ -1545,6 +1599,7 @@ int RunFourViewsSmoke() {
         mp::SetFourViews(true);
         check(WarmUp() > 0, "they start at the new size");
         check(Same(old, RunFrame(), kLimit, false), "all four views");
+        g_oneImage = true;
         Use(arrays);
         MakeFrame(arrays, 0);
         RunFrame();

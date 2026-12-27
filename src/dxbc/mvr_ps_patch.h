@@ -54,6 +54,7 @@ struct MvrPsPatchOptions {
     uint32_t texBase = 21;  // the extra view's screen texture i goes to slot texBase + i; must be unused
     std::vector<std::string> screenTextures = {"globalTexture0", "globalTexture1", "globalTexture2", "globalTexture3",
                                                "globalTexture4"};
+    uint32_t unscaled = 0;  // bit i: screen texture i is not read at the screen's UV, its coordinates stay as they are
     uint32_t viewReg = 0;  // input register of SV_RenderTargetArrayIndex; 0 = the one after the last input
     // With vertex shaders patched for MvrApi::Instanced: the view number is their output kViewSemantic in kViewReg
     // (viewReg does not count) instead of SV_RenderTargetArrayIndex. Row 2.x turns it on as well.

@@ -155,3 +155,15 @@ float4 PSComposite(float4 pos : SV_Position, float2 uv : TEXCOORD0, uint view : 
     }
     return overlay.Sample(overlaySampler, min(uv, screenSpaceDimensions.xy - 1.0 / viewportPixelDimensions.xy));
 }
+
+// The same with the four views (four_views.h) in one draw: each reads its own slice of the copy. The view number comes from
+// the vertex shader (dxbc::ViewFromVertexShader).
+cbuffer CompositeFour : register(b3) {
+    float4 fourUv[4];      // per view: the image's size in the copy's UV, the largest UV
+    float4 fourTarget[4];  // per view: 1 / the bound target's image size, the slice
+};
+float4 PSCompositeFour(float4 pos : SV_Position, float2 uv : TEXCOORD0, uint view : SV_RenderTargetArrayIndex) : SV_Target {
+    const uint v = view & 3;
+    const float2 at = pos.xy * fourTarget[v].xy;
+    return overlayCopy.SampleLevel(overlaySampler, float3(min(at * fourUv[v].xy, fourUv[v].zw), fourTarget[v].z), 0);
+}

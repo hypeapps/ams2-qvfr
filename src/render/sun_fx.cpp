@@ -1292,6 +1292,15 @@ void OnSetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
     g_curRt0 = n && rtv ? rtv[0] : nullptr;
 }
 
+bool BonnetForViews(ID3D11ShaderResourceView*& right, bool& one) {
+    right = g_bonnetSrv[1];
+    one = g_bonnetOne;
+    return g_bonnetOn;
+}
+void KeepBonnet() {
+    if (g_bonnetSrv[1]) g_bonnetFrame[1] = g_frameNo;
+}
+
 std::string Describe() {
     char buf[160];
     snprintf(buf, sizeof(buf), "sun effects from outer %s (shaders made: rays %llu, flare %llu)",

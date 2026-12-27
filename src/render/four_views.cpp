@@ -29,7 +29,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-static_assert(kTextures == mvrps::kTextures);
+static_assert(kTextures == mvrps::kTextures + 1 && kBonnet == mvrps::kTextures);
 static_assert(kPsRows == dxbc::kMvrPsEyesRows);
 static_assert(kViews == dxbc::kEyeViews);
 
@@ -46,6 +46,8 @@ dxbc::MvrPsPatchOptions PsOptions() {
     o.cbSlot = mvrps::kCbSlot;
     o.texBase = mvrps::kTexBase;
     o.screenTextures.push_back(mvrps::kLiveTrackName);
+    o.screenTextures.push_back("motionBlurMap_tex");
+    o.unscaled = 1u << kBonnet;
     o.viewInput = true;
     o.eyes = true;
     return o;

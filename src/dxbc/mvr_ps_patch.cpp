@@ -286,7 +286,9 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         own.screenTextures = kEyeRefusedTextures;
         std::vector<std::pair<uint32_t, uint32_t>> found;
         if (!ScreenTextureRegs(chunks, own, found, err)) return R::Refused;
-        if (!found.empty()) return refuse("reads " + kEyeRefusedTextures[found[0].second]);
+        for (const auto& [slot, k] : found)  // one the caller has a texture of every view for is a screen texture
+            if (std::find(opt.screenTextures.begin(), opt.screenTextures.end(), kEyeRefusedTextures[k]) == opt.screenTextures.end())
+                return refuse("reads " + kEyeRefusedTextures[k]);
     }
     if (!screenMask && !texMask && !eyes.Count() && !(opt.eyes && constMask)) return R::NotNeeded;
     if (screenMask && relativeInput) return refuse("relatively indexed inputs");
@@ -525,7 +527,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         std::vector<uint32_t> alt = ins;
         alt[ops[texOp].indexAt] = opt.texBase + static_cast<uint32_t>(tex);
         res.insert(res.end(), {kOpIf | kTestNonZero | (3u << 24), Select1(kOperandTemp, 0), tView});
-        if (use == TexUse::Uv) {
+        if (use == TexUse::Uv && !(opt.unscaled >> tex & 1)) {
             if (ops.size() < 2) return refuse("sample without coordinates");
             const Operand& c = ops[1];
             std::vector<uint32_t> mul = {kOpMul, Dst(kOperandTemp, 0xF), tUv};
