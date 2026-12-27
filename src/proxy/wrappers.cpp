@@ -14,6 +14,7 @@
 #include "sr.h"
 #include "experiment.h"
 #include "frame.h"
+#include "frame_prof.h"
 #include "framegen.h"
 #include "framegen_vr.h"
 #include "fps_hud.h"
@@ -56,6 +57,17 @@ const IfaceInfo kIfaces[vr::gen::kIfaceCount] = {
     {vr::gen::kOverlayVersion, vr::gen::kOverlayMethodNames, vr::gen::kOverlayMethodCount},
 };
 
+// Frame profile bucket names: interface without its version, then the method.
+const char* VrName(int iface, int method) {
+    thread_local char buf[96];
+    if (iface < 0 || iface >= vr::gen::kIfaceCount || method < 0 || method >= kIfaces[iface].count) return nullptr;
+    std::string v = kIfaces[iface].version;
+    v = v.substr(0, v.rfind('_'));
+    snprintf(buf, sizeof(buf), "%s::%s", v.c_str(), kIfaces[iface].names[method]);
+    return buf;
+}
+const bool g_vrNamerSet = (frameprof::SetVrNamer(&VrName), true);
+
 }  // namespace
 
 void TraceCall(int iface, int method) {
@@ -94,6 +106,7 @@ void LogCallStats(bool totals) {
     probe::LogStats(totals);
     quad::LogStats(totals);
     sr::LogStats(totals);
+    if (!totals) frameprof::LogStats();
     dlaa::LogStats(totals);
     fgsource::LogStats(totals);
     samplers::LogStats(totals);
@@ -256,8 +269,12 @@ public:
                                         uint32_t nGame) override {
         static callers::Site site{"IVRCompositor::WaitGetPoses"};
         callers::Note(site);
-        frame::OnWaitGetPosesBegin();
-        render::BeginFrame(framegen::WantsInputs(), FrameInputsNow());
+        frameprof::WgpEnter();
+        {
+            frameprof::PartScope fp(frameprof::Part::WgpBefore);
+            frame::OnWaitGetPosesBegin();
+            render::BeginFrame(framegen::WantsInputs(), FrameInputsNow());
+        }
         double t0 = NowMs();
         vr::EVRCompositorError err = vr::VRCompositorError_None;
         // Frame generation on the OpenVR path: its presenter calls SteamVR, the game is held to its pace here.
@@ -268,6 +285,8 @@ public:
             });
         if (!generated) err = CompositorWrapBase::WaitGetPoses(render, nRender, game, nGame);
         double t1 = NowMs();
+        frameprof::WgpReturned();
+        frameprof::PartScope fp(frameprof::Part::WgpAfter);
         Guarded("WaitGetPoses (log)", [&] {
             LogValue(wgp_, "IVRCompositor::WaitGetPoses(render %u, game %u), thread %lu", nRender, nGame,
                      GetCurrentThreadId());
@@ -292,28 +311,46 @@ public:
                                   vr::EVRSubmitFlags flags) override {
         static callers::Site site{"IVRCompositor::Submit"};
         callers::Note(site);
-        // Focus experiment: the compositor gets the game image placed into a full-FOV texture.
+        frameprof::SubmitEnter((int)eye);
         vr::Texture_t padded{};
-        const vr::Texture_t* out = experiment::PrepareSubmit(eye, tex, bounds, padded);
+        const vr::Texture_t* out = nullptr;
         const int e = eye == vr::Eye_Right ? 1 : 0;
-        const bool d3d11 = tex && tex->eType == vr::API_DirectX;
-        render::OnEyeImage(e, d3d11, d3d11 ? tex->handle : nullptr);
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitPre);
+            // Focus experiment: the compositor gets the game image placed into a full-FOV texture.
+            out = experiment::PrepareSubmit(eye, tex, bounds, padded);
+            const bool d3d11 = tex && tex->eType == vr::API_DirectX;
+            render::OnEyeImage(e, d3d11, d3d11 ? tex->handle : nullptr);
+        }
         // Quad mode: the compositor gets the composed eye (outer upscaled to the grid, focus 1:1 in its window).
         vr::Texture_t composed{};
-        const bool outD3d11 = out && out->eType == vr::API_DirectX && out->handle;
-        if (void* image = render::PrepareEye(e, outD3d11 ? out->handle : nullptr, FullBounds(bounds))) {
-            composed = *out;
-            composed.handle = image;
-            out = &composed;
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitCompose);
+            const bool outD3d11 = out && out->eType == vr::API_DirectX && out->handle;
+            if (void* image = render::PrepareEye(e, outD3d11 ? out->handle : nullptr, FullBounds(bounds))) {
+                composed = *out;
+                composed.handle = image;
+                out = &composed;
+            }
         }
-        if (eye == vr::Eye_Right) render::EndFrame();
-        panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
-        if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
+        if (eye == vr::Eye_Right) {
+            frameprof::PartScope fp(frameprof::Part::SubmitGpuEnd);
+            render::EndFrame();
+        }
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitOverlays);
+            panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
+            if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
+        }
         double t0 = NowMs();
         vr::EVRCompositorError err = vr::VRCompositorError_None;
         if (!framegen::ovr::Submit(eye, out, bounds, err)) err = CompositorWrapBase::Submit(eye, out, bounds, flags);
-        render::AfterEye(e);
-        frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
+        {
+            frameprof::PartScope fp(frameprof::Part::SubmitPost);
+            render::AfterEye(e);
+            frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
+        }
+        frameprof::SubmitLeave((int)eye);
         return err;
     }
 

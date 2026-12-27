@@ -216,6 +216,7 @@ add_library(qvfr_render STATIC
   resolve.cpp
   hooks.cpp
   context_hooks.cpp
+  frame_prof.cpp
   hook_prof.cpp
   probe.cpp
   shots.cpp
