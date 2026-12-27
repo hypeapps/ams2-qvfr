@@ -330,6 +330,10 @@ bool FourLightsWanted();
 bool RightLightsBegin();
 void RightLightsEnd(double ms, bool ok);  // ok = false: an engine fault
 void RightLightsRefused(const char* why);  // quad could not run them (static text)
+// Quad, outer R's CBeginEye after its clones went in, and its CEndEye before they go out: the group runs on outer R's own
+// copies when outer L's forward pass drew outer R in this frame.
+void OuterRBegin();
+void OuterREnd();
 bool FourViewsWanted();  // quad, at outer L's CBeginEye: this frame's eyes are asked for (fourviews::SetEyes)
 bool FourMapOfR();       // quad, before outer L's CPhase1Render: focus R's early live track map runs there too
 void SetLiveTrackEarly(bool on);
@@ -569,6 +573,9 @@ struct TestFourState {
     };
     std::vector<Block> blocks;
     unsigned long long lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those its group got back
+    unsigned long long fwd = 0, fwdDraws = 0;  // frames whose forward pass drew every view, its draws
+    unsigned fwdStops = 0;
+    std::string fwdWhy;
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.

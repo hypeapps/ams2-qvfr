@@ -24,7 +24,7 @@ namespace qvfr::fourviews {
 
 constexpr unsigned kCameraSlot = 12;  // COMMON_BUFFER2
 constexpr unsigned kViews = 4;        // 0 outer L, 1 outer R, 2 focus L, 3 focus R
-constexpr unsigned kMaxWindows = 8;   // camera windows of a pass
+constexpr unsigned kMaxWindows = 12;  // camera windows of a pass
 constexpr unsigned kTextures = 6;     // screen textures of the pixel shader patch, as mvrps::kTextures
 
 // ---------------------------------------------------------------- shaders
@@ -93,9 +93,12 @@ bool ObjectRows(float jx, float jy, float vs[kVsRows][4]);
 // Render thread. A new pass: the rows made before no longer count. `base`: buffers with `rows` alone, for shaders that do
 // not read the camera. False: no D3D11 objects.
 bool BeginRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base);
+// The same for the pass's targets of another size (set 1; a further call replaces them). The rows depend on the size: the
+// engine divides the jitter by it.
+bool SecondRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base);
 // The buffers for the left eye's window of constant buffer 12 (first and num in constants, num 0: the whole buffer), made at
-// its first use in the pass. False: not made (`why`).
-bool RowsFor(ID3D11DeviceContext1* c, ID3D11Buffer* window, UINT first, UINT num, Rows& out, const char** why);
+// its first use in the pass, with the rows of `set` (0 or 1). False: not made (`why`).
+bool RowsFor(ID3D11DeviceContext1* c, int set, ID3D11Buffer* window, UINT first, UINT num, Rows& out, const char** why);
 // A copy of a constant buffer window with sunScreenPos at float `at` moved to the right eye (not referenced, valid until the
 // next call for the same `stage` 0 or 1). Null: not made.
 ID3D11Buffer* SunFor(ID3D11DeviceContext1* c, int stage, ID3D11Buffer* window, UINT first, UINT num, UINT at);

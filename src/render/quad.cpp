@@ -2775,6 +2775,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         }
         if (g < FocusL) {
             clones::BeginGroup(gpu::Context(), clones::Outer);
+            if (g == OuterR) mvrpass::OuterRBegin();
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
             windscreen::BeginGroup();
@@ -2827,6 +2828,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         EmptyQueueRestoreLocked(g);
         VelocityRecordEndLocked(g);
         if (g_swap.ctx && g_swap.group == g) RestoreLocked();
+        if (g == OuterR) mvrpass::OuterREnd();
         clones::EndGroup(gpu::Context());  // no-op without its BeginGroup
         taaviews::EndGroup();              // no-op without its BeginGroup
         if (g_fault.load(std::memory_order_relaxed)) return;

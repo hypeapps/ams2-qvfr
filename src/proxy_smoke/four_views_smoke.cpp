@@ -506,6 +506,7 @@ Shaders g_s;
 struct Extra {
     bool refusedG = false, refusedLt = false, refusedTail = false, newShader = false, clouds = true;
     bool selfRead = false;            // the G-buffer pass: a pixel shader that reads globalTexture0
+    bool refusedFwd = false, refusedHalf = false;  // the forward pass: its last draw, the one into the target of half the size
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
 Extra g_extra;
@@ -744,7 +745,7 @@ void DrawForward(int e, const Set& s) {
         c->OMSetRenderTargets(1, s.x[Half].rtv.GetAddressOf(), nullptr);
         Viewport(s.w / 2, s.h / 2);
         Window(false, 13, f.object[e][5][0], 464);
-        Shade(k.cam.Get(), k.lt.Get());
+        Shade(g_extra.refusedHalf ? k.prev.Get() : k.cam.Get(), k.lt.Get());
         c->Draw(12 * 12 * 6, 0);
         c->OMSetRenderTargets(0, nullptr, nullptr);
     }
@@ -756,7 +757,7 @@ void DrawForward(int e, const Set& s) {
     c->PSSetShaderResources(9, 1, s.x[Lit].srv.GetAddressOf());
     for (const int o : {0, 1, 4}) {
         Window(false, 13, f.object[e][o][0], 464);
-        Shade(o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), k.fwd.Get());
+        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
     }
     ID3D11ShaderResourceView* none = nullptr;
@@ -894,6 +895,7 @@ Shot RunFrame() {
             mp::SetWindow(i, true, f.window[i][0], f.window[i][1], f.window[i][2], f.window[i][3], w.game.w, w.game.h);
         };
         window(e);
+        if (e) mp::OuterRBegin();
         if (!e && mp::FourViewsWanted()) {
             window(1);
             fv::Eyes eyes;
@@ -941,7 +943,9 @@ Shot RunFrame() {
         }
         Run(g_vtP3, e, e);
         for (int k = 0; k < kTex; ++k)
-            if (*kTexName[k] && !g_noImages) s.view[e][k] = Read(w.Out().x[k].t.Get());
+            if (*kTexName[k] && !g_noImages)
+                s.view[e][k] = Read(w.Out().x[k].t.Get(), g_rightIn && w.kind == Kind::Arrays && w.have[k] && k <= LtDepth ? 2 : 0);
+        if (e) mp::OuterREnd();
     }
     for (int e = 0; e < 2; ++e) {
         qvfr::clones::SetFocusEye(e);
@@ -1002,6 +1006,8 @@ double Differ(const Image& a, const Image& b, int tex) {
     return (double)bad / (double)n;
 }
 const char* const kView[4] = {"outer L", "outer R", "focus L", "focus R"};
+bool g_noDepths = false;    // the depths are not compared: as drawn on one side, a little behind on the other
+bool g_ownForward = false;  // outer L's forward pass draws the right eye's too: one set of matrices, all images compare
 bool g_gameDepth = false;  // the depth of view 1 and outer R as in the game (mvr_depth_*)
 bool AmdCard() { return g_smokeInstancing && g_smokeVendor == 0x1002; }
 bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all = false) {
@@ -1012,8 +1018,8 @@ bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all 
             if (a.px.empty() && b.px.empty()) continue;
             // The forward pass of the right eye draws with the engine's matrices over the depth of the derived ones: it needs
             // the depth the game gets, a little behind (g_gameDepth), and only without that outer R's depth can be compared.
-            if (!all && g_gameDepth && v == 1 && k == Depth) continue;
-            if (!all && !g_gameDepth && (v == 1 || v == 3) && k == Fwd) continue;
+            if (!all && ((g_gameDepth && v == 1) || (g_noDepths && (v || g_w->kind == Kind::Sr))) && k == Depth) continue;
+            if (!all && !g_gameDepth && !g_ownForward && (v == 1 || v == 3) && k == Fwd) continue;
             const bool bits = a.px == b.px;
             const double d = Differ(a, b, k);
             // With NVIDIA's Multi-View Rendering the old way moves outer into the corner by a matrix, which rounds.
@@ -1026,6 +1032,12 @@ bool Same(const Shot& want, const Shot& got, double limit, bool print, bool all 
             ok = ok && good;
         }
     return ok;
+}
+// Outer L's passes drew all of outer R's.
+bool AllFromL(const Shot& s) {
+    for (int i = 0; i < kRan; ++i)
+        if (s.ran[1][i] || s.ran[0][i] != 1) return false;
+    return s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 0 && s.focusForward == 0;
 }
 // Which of outer R's tasks up to the G-buffer ran: 0 none, 1 all; lit: its SSAO and lights ran in its own group.
 bool Drawn(const Shot& s, int k, int lit = 1) {
@@ -1072,6 +1084,12 @@ void Use(World& w) {
 int WarmUp(int max = 40, int lit = 1) {
     for (int i = 1; i <= max; ++i)
         if (Drawn(RunFrame(), 0, lit)) return i;
+    return 0;
+}
+
+int WarmUpForward(int max = 60) {
+    for (int i = 1; i <= max; ++i)
+        if (AllFromL(RunFrame())) return i;
     return 0;
 }
 
@@ -1276,17 +1294,26 @@ int RunFourViewsSmoke() {
             printf("    outer R  forward        %.3f%% of the pixels\n", 100 * Differ(oldDepth.view[1][Fwd], fourDepth.view[1][Fwd], Fwd));
             check(Drawn(fourDepth, 0) && Same(oldDepth, fourDepth, kLimit, false), "all four views, the forward pass of outer R too");
         }
-        // The forward pass too: outer R's SSAO and lights run in outer L's group.
-        mp::SetFourViews(3);
-        const mp::TestFourState st0 = mp::TestFourGet();
-        if (check(WarmUp(60, 0) > 0, "the forward pass too: outer R's SSAO and lights in outer L's group")) {
-            const Shot lit = RunFrame();
-            const mp::TestFourState st1 = mp::TestFourGet();
-            check(Drawn(lit, 0, 0) && Same(oldDepth, lit, kLimit, true) && st1.litGiven > st0.litGiven, "its group gets the images back, all four views");
-        }
+        // The forward pass too: outer R's SSAO and lights run in outer L's group. One set of matrices draws all, so the depths
+        // need nothing behind them and every image compares.
         mp::SetFourViews(false);
         mp::TestDepthBias(0, 0, false);
         g_gameDepth = false;
+        mp::SetFourViews(3);
+        const mp::TestFourState st0 = mp::TestFourGet();
+        const int warmF = WarmUpForward();
+        printf("  outer R's forward pass from outer L's from frame %d on%s%s\n", warmF, warmF ? "" : "; ", warmF ? "" : mp::TestFourGet().fwdWhy.c_str());
+        g_ownForward = true;
+        if (check(warmF > 0, "the forward pass too")) {
+            const Shot all = RunFrame();
+            const mp::TestFourState st1 = mp::TestFourGet();
+            check(AllFromL(all), "outer R's SSAO, lights and forward pass are skipped");
+            check(Same(old, all, kLimit, true), "all four views as the old way draws them");
+            check(st1.fwd > st0.fwd && st1.fwdDraws > st0.fwdDraws && !st1.fwdStops && st1.litGiven == st0.litGiven, "counted, without a stop");
+        }
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
     }
 
     // What ends the four views: the frame must be the old way's bit for bit but for outer L's and focus L's draws before it.
@@ -1332,6 +1359,76 @@ int RunFourViewsSmoke() {
     ends("A shader that reads the G-buffer in the G-buffer pass", arrays, [](bool x) { g_extra.selfRead = x; }, true);
     for (World* w : {&plain, &arrays, &sr})
         ends("A draw into a target of another size in the live track pass", *w, [](bool x) { g_extra.ltDraw = x; }, true);
+
+    // What ends them in the forward pass costs that pass alone: outer R gets its images back and draws its own.
+    const auto endsForward = [&](const char* name, World& w, const std::function<void(bool)>& change, bool counted) {
+        printf("%s\n", name);
+        Use(w);
+        MakeFrame(w, 0);
+        mp::TestDepthBias(-1, 0, false);  // outer R's own forward pass needs the depth as the game gets it
+        g_gameDepth = g_noDepths = true;
+        mp::SetFourViews(false);
+        change(true);
+        RunFrame();
+        const Shot old = RunFrame();
+        change(false);
+        mp::SetFourViews(3);
+        const mp::TestFourState was = mp::TestFourGet();
+        if (check(WarmUpForward() > 0, "the forward pass with four views")) {
+            change(true);
+            const Shot hit = RunFrame();
+            const mp::TestFourState st = mp::TestFourGet();
+            check(hit.ran[1][RanP1] == 0 && hit.ran[1][RanSsao] == 0 && hit.ran[1][RanP2] == 0 && hit.ran[1][RanP3Build] == 1 && hit.forward[1] == 1,
+                  "outer R records and draws its forward pass in the same frame, and only that");
+            check(st.litGiven == was.litGiven + 1 && hit.focusRan == 0 && hit.focusForward == 0 && mp::On(), "on the images outer L's group made, MVR stays on");
+            check(Same(old, hit, kLimit, false), "no view misses anything");
+            printf("  reason: %s\n", st.fwdWhy.c_str());
+            check(!st.fwdWhy.empty(), "with a reason");
+            const Shot next = RunFrame();
+            check(next.forward[1] == 1 && Same(old, next, kLimit, false), "the next frame too");
+            change(false);
+            if (counted) check(Drawn(RunFrame(), 0) && WarmUpForward(400) > 0, "the G-buffer goes on, and later the forward pass");
+        }
+        mp::SetFourViews(false);
+        mp::TestDepthBias(0, 0, false);
+        g_gameDepth = g_noDepths = false;
+    };
+    for (World* w : {&plain, &arrays, &sr}) {
+        const std::string on = w == &plain ? " (single textures)" : w == &arrays ? " (arrays)" : " (DLSS SR)";
+        endsForward(("A refused shader in the forward pass" + on).c_str(), *w, [](bool x) { g_extra.refusedFwd = x; }, true);
+        endsForward(("A refused shader in the forward pass's target of half the size" + on).c_str(), *w, [](bool x) { g_extra.refusedHalf = x; }, true);
+    }
+    for (const int draw : {17, 18, 19, 20}) {
+        endsForward(("An exception at draw " + std::to_string(draw)).c_str(), arrays, [&](bool x) {
+            if (mp::GetFourViews()) mp::TestFourFault(x ? draw : 0);
+        }, false);
+    }
+    printf("An exception at the end of the forward pass\n");
+    for (World* w : {&plain, &arrays, &sr}) {
+        Use(*w);
+        MakeFrame(*w, 0);
+        mp::TestDepthBias(-1, 0, false);
+        g_gameDepth = g_noDepths = true;
+        mp::SetFourViews(false);
+        RunFrame();
+        const Shot old = RunFrame();
+        mp::SetFourViews(3);
+        if (check(WarmUpForward() > 0, "the forward pass with four views")) {
+            mp::TestLiveFault(1, true);
+            Shot hit = RunFrame();
+            mp::TestLiveFault(0, true);
+            // Focus L draws its whole image in its own group, as after a fault of the old way's pass; these fake groups draw nothing.
+            check(hit.focusForward > 0 && hit.forward[1] == 1 && hit.ran[1][RanP3Build] == 1 && mp::On(), "outer R and focus L draw their own, MVR stays on");
+            for (int k = 0; k < kTex; ++k) hit.view[2][k] = old.view[2][k];
+            check(Same(old, hit, kLimit, false), "the other views miss nothing");
+            printf("  reason: %s\n", mp::TestFourGet().fwdWhy.c_str());
+            const Shot next = RunFrame();
+            check(Drawn(next, 1) && Same(old, next, kLimit, false), "the next frame the old way");
+        }
+        mp::SetFourViews(false);
+        mp::TestDepthBias(0, 0, false);
+        g_gameDepth = g_noDepths = false;
+    }
 
     printf("A target of another size in the live track pass without a draw\n");
     for (World* w : {&plain, &arrays, &sr}) {

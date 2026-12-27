@@ -286,12 +286,13 @@ struct FrameCb {
 struct Window {
     ID3D11Buffer* b = nullptr;  // only compared
     UINT first = 0, num = 0;
-    bool operator==(const Window& o) const { return b == o.b && first == o.first && num == o.num; }
+    int set = 0;  // -1: free
+    bool operator==(const Window& o) const { return b == o.b && first == o.first && num == o.num && set == o.set; }
 };
 struct Gpu {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11ComputeShader> rows, sun;
-    ComPtr<ID3D11Buffer> frame, vsWork, psWork, sunWork, vsCb[kMaxWindows], psCb[kMaxWindows], sunCb[2], base[2];
+    ComPtr<ID3D11Buffer> frame, vsWork, psWork, sunWork, vsCb[kMaxWindows], psCb[kMaxWindows], sunCb[2], base[2][2];
     ComPtr<ID3D11UnorderedAccessView> vsUav, psUav, sunUav;
     bool failed = false;
 };
@@ -300,8 +301,8 @@ Eyes g_eyes;
 double g_e[3][3] = {}, g_t[3] = {};
 Window g_windows[kMaxWindows];
 int g_windowN = 0;
-FrameCb g_frameCb;
-bool g_frameIn = false;  // g_frameCb is in the buffer
+FrameCb g_frameCb[2];  // by set of rows
+int g_frameIn = -1;    // the set in the buffer
 
 using D3 = double[3][3];
 // E = view_L^-1 * view_R of two rigid views. False: a view is none.
@@ -352,8 +353,10 @@ bool Ensure(ID3D11DeviceContext* c) {
     for (auto& b : g.vsCb) cb(kVsRows, b);
     for (auto& b : g.psCb) cb(kPsRows, b);
     for (auto& b : g.sunCb) cb(kSunRows, b);
-    cb(kVsRows, g.base[0]);
-    cb(kPsRows, g.base[1]);
+    for (auto& b : g.base) {
+        cb(kVsRows, b[0]);
+        cb(kPsRows, b[1]);
+    }
     work(kVsRows, g.vsWork, g.vsUav);
     work(kPsRows, g.psWork, g.psUav);
     work(kSunRows, g.sunWork, g.sunUav);
@@ -564,11 +567,10 @@ bool ObjectRows(float jx, float jy, float vs[kVsRows][4]) {
     return true;
 }
 
-bool BeginRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base) {
-    g_windowN = 0;
-    g_frameIn = false;
+static bool PutRows(ID3D11DeviceContext1* c, int set, const StaticRows& rows, Rows& base) {
     if (!Ensure(c)) return false;
-    FrameCb& f = g_frameCb;
+    FrameCb& f = g_frameCb[set];
+    if (g_frameIn == set) g_frameIn = -1;
     for (int i = 0; i < 3; ++i) {
         for (int j = 0; j < 3; ++j) f.e[i][j] = (float)g_e[i][j];
         f.e[i][3] = (float)g_t[i];
@@ -579,26 +581,37 @@ bool BeginRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base) {
     }
     memcpy(f.vs, rows.vs, sizeof(f.vs));
     memcpy(f.ps, rows.ps, sizeof(f.ps));
-    c->UpdateSubresource(g_g.base[0].Get(), 0, nullptr, rows.vs, 0, 0);
-    c->UpdateSubresource(g_g.base[1].Get(), 0, nullptr, rows.ps, 0, 0);
-    base = {g_g.base[0].Get(), g_g.base[1].Get()};
+    c->UpdateSubresource(g_g.base[set][0].Get(), 0, nullptr, rows.vs, 0, 0);
+    c->UpdateSubresource(g_g.base[set][1].Get(), 0, nullptr, rows.ps, 0, 0);
+    base = {g_g.base[set][0].Get(), g_g.base[set][1].Get()};
     return true;
 }
+bool BeginRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base) {
+    g_windowN = 0;
+    g_frameIn = -1;
+    return PutRows(c, 0, rows, base);
+}
+bool SecondRows(ID3D11DeviceContext1* c, const StaticRows& rows, Rows& base) {
+    for (int k = 0; k < g_windowN; ++k)
+        if (g_windows[k].set == 1) g_windows[k] = Window{nullptr, 0, 0, -1};
+    return PutRows(c, 1, rows, base);
+}
 
-bool RowsFor(ID3D11DeviceContext1* c, ID3D11Buffer* window, UINT first, UINT num, Rows& out, const char** why) {
+bool RowsFor(ID3D11DeviceContext1* c, int set, ID3D11Buffer* window, UINT first, UINT num, Rows& out, const char** why) {
     if (!window) return *why = "no camera constants bound", false;
-    const Window w{window, first, num};
+    const Window w{window, first, num, set};
     int k = 0;
     while (k < g_windowN && !(g_windows[k] == w)) ++k;
     if (k == g_windowN) {
+        for (k = 0; k < g_windowN && g_windows[k].set >= 0;) ++k;
         if (k >= (int)kMaxWindows) return *why = "more camera windows in a pass than expected", false;
-        if (!g_frameIn) c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb, 0, 0);
-        g_frameIn = true;
+        if (g_frameIn != set) c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb[set], 0, 0);
+        g_frameIn = set;
         Dispatch(c, g_g.rows.Get(), window, first, num, g_g.vsUav.Get(), g_g.psUav.Get());
         c->CopyResource(g_g.vsCb[k].Get(), g_g.vsWork.Get());
         c->CopyResource(g_g.psCb[k].Get(), g_g.psWork.Get());
         g_windows[k] = w;
-        ++g_windowN;
+        g_windowN = std::max(g_windowN, k + 1);
     }
     out = {g_g.vsCb[k].Get(), g_g.psCb[k].Get()};
     return true;
@@ -606,10 +619,10 @@ bool RowsFor(ID3D11DeviceContext1* c, ID3D11Buffer* window, UINT first, UINT num
 
 ID3D11Buffer* SunFor(ID3D11DeviceContext1* c, int stage, ID3D11Buffer* window, UINT first, UINT num, UINT at) {
     if (!window || stage < 0 || stage > 1 || at + 1 >= kSunRows * 4 || !g_g.dev) return nullptr;
-    g_frameCb.sun[0] = at;
-    g_frameCb.sun[1] = kSunRows;
-    c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb, 0, 0);
-    g_frameIn = true;
+    g_frameCb[0].sun[0] = at;
+    g_frameCb[0].sun[1] = kSunRows;
+    c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb[0], 0, 0);
+    g_frameIn = 0;
     Dispatch(c, g_g.sun.Get(), window, first, num, g_g.sunUav.Get(), nullptr);
     c->CopyResource(g_g.sunCb[stage].Get(), g_g.sunWork.Get());
     return g_g.sunCb[stage].Get();

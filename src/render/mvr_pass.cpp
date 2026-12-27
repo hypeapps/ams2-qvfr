@@ -723,6 +723,9 @@ struct Pass {
 Pass g_p;
 // The four views (below).
 bool FourStarts(bool lt);
+uint64_t g_four_lit = 0;  // the frame whose forward pass draws every view: outer R's SSAO and lights are done
+bool FourGbufDepth(const Copy& cp);
+void FourForwardOut(ID3D11DeviceContext* c);
 const char* FourBegin(ID3D11DeviceContext* c);
 void FourStop(const char* why, bool here = false);
 void FourLeave(ID3D11DeviceContext* c);
@@ -920,12 +923,15 @@ struct FwdShot {
 FwdShot g_fshot;
 StashG g_fwd[kMaxTargets];  // the corners of slice 1 after the forward pass, in the focus size
 int g_fwdN = 0;
+ComPtr<ID3D11Texture2D> g_fourDepthIn[4];  // the four views' own depths on their way into the slices
 ComPtr<ID3D11Texture2D> g_fwdDepthIn;  // focus's depth clone copied for a shader view (the copy-in)
 ComPtr<ID3D11Texture2D> g_fwdDepthIn0;  // B20 K4: outer's depth clone the same for slice 0 in the corner layout
 ComPtr<ID3D11Texture2D> g_fwdDepthInOther;  // the same for a depth of another size (Copy::other)
 struct SrvClone {
     ComPtr<ID3D11ShaderResourceView> game, clone;  // clone null: the texture has no focus clone
+    int eye = 0;  // whose: the focus eye's, kOwnImage: outer R's own copy (the four views)
 };
+constexpr int kOwnImage = 2;
 std::vector<SrvClone> g_srvClones;  // the forward pass's screen texture views on focus's clones
 constexpr size_t kSrvClonesMax = 64;
 char g_fwdLabels[kMaxTargets][96] = {};
@@ -981,8 +987,12 @@ bool g_gbufEarlyLogged[2] = {};  // a focus G-buffer task ran before that (logge
 // velocity pass gets this conservative copy instead (OuterVelocityDsv), as focus's gets g_vel. The outer groups run one
 // after the other, so one set of copies serves both eyes.
 VelDepths g_velOut;
+// The same of outer R's own depth when outer L's forward pass drew it (the four views): its velocity pass draws with the
+// engine's own matrices, which round differently.
+VelDepths g_velRight;
 bool g_velOutLogged = false;
 int g_curFocus = -1;  // the focus group whose clones are in (FocusGroupIn)
+bool g_four_rightIn = false;  // outer R's group runs on its own copies (OuterRBegin)
 uintptr_t g_phase3BuildVt = 0;  // focus's CPhase3BuildCommandThread (quad, by class name)
 uint64_t g_fwdOk[2] = {};       // the frame whose forward pass of the eye put view 1 into focus's clones
 bool g_liveFaultOff = false;    // the live forward pass off after faults at its end (LiveFault)
@@ -1331,6 +1341,7 @@ void ReleaseAll() {
     for (StashG& g : g_fwd) g = StashG{};
     g_fwdN = 0;
     g_fwdDepthIn.Reset();
+    for (auto& t : g_fourDepthIn) t.Reset();
     g_fwdDepthIn0.Reset();
     g_fwdDepthInOther.Reset();
     ResetMsScratch();
@@ -1928,10 +1939,11 @@ bool DepthIn(ID3D11DeviceContext* c, Copy& cp, ID3D11Texture2D* src, UINT slice,
              ComPtr<ID3D11Texture2D>& scratch) {
     DXGI_FORMAT dsvF, srvF;
     DepthFormats(cp.desc.Format, dsvF, srvF);
-    if (dsvF == DXGI_FORMAT_UNKNOWN || srvF == DXGI_FORMAT_UNKNOWN || slice > 1) return false;
+    if (dsvF == DXGI_FORMAT_UNKNOWN || srvF == DXGI_FORMAT_UNKNOWN || slice >= cp.slices) return false;
     const bool ms = cp.desc.SampleDesc.Count > 1;
     if (ms && slice != 1) return false;
-    ComPtr<ID3D11DepthStencilView>& dsv = slice ? cp.slice1Dsv : cp.slice0Dsv;
+    ComPtr<ID3D11DepthStencilView> more;
+    ComPtr<ID3D11DepthStencilView>& dsv = slice > 1 ? more : slice ? cp.slice1Dsv : cp.slice0Dsv;
     if (!dsv) {
         D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
         dv.Format = dsvF;
@@ -2544,9 +2556,10 @@ bool BindTex(ID3D11DeviceContext* c, UINT first, UINT n, ID3D11ShaderResourceVie
 ID3D11ShaderResourceView* CloneSrv(ID3D11ShaderResourceView* v, bool& held) {
     held = true;
     for (const SrvClone& e : g_srvClones)
-        if (e.game.Get() == v) return e.clone.Get();
+        if (e.game.Get() == v && e.eye == g_p.eye) return e.clone.Get();
     SrvClone e;
     e.game = v;
+    e.eye = g_p.eye;
     ComPtr<ID3D11Resource> r;
     v->GetResource(&r);
     // B20 K4: FocusTarget (focus's screen textures at the game's size are the engine's, or focus R's twins of them).
@@ -3185,8 +3198,9 @@ void RestorePsSlots(ID3D11DeviceContext* c) {
 
 // Mode 3 in the corner layout: the conservative copy of slice 0's corner (outer's forward depth) for outer's velocity
 // pass (g_velOut, OuterVelocityDsv). On failure that pass tests against the exact depth (no copy this frame).
-void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp) {
-    VelDepth* slot = VelSlot(g_velOut, cp.orig);
+// Of outer R's image in slice `slice` into g_velRight instead when `own` (its own depth, which its group binds) is given.
+void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp, ID3D11Resource* own = nullptr, UINT slice = 0) {
+    VelDepth* slot = VelSlot(own ? g_velRight : g_velOut, own ? own : cp.orig);
     if (!slot) return;
     VelDepth& v = *slot;
     v.frame = 0;
@@ -3210,8 +3224,8 @@ void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp) {
                                             : (ID3D11DepthStencilView*)CloneViewOf(v.tex.Get(), 1, &dv, sizeof(dv));
     if (!dsv) return;
     DepthPass(c, cp.depthSrv.Get(), dsv, cp.desc.Width, cp.desc.Height, DepthBias(), DepthSlope(), DepthDilate(),
-              nullptr, 0);
-    v.orig = cp.orig;
+              nullptr, slice);
+    v.orig = own ? own : cp.orig;
     v.frame = g_frame;
     ++g_fs.outerVelCopies;
     ++g_ftot.outerVelCopies;
@@ -3301,11 +3315,11 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     // conservative copy (g_velOut).
                     // By instancing view 0 is drawn as the game draws it: exact.
                     // O3: slice 0 came in from outer's clone as CPhase3Render's pass left it: back as it is.
-                    const bool fwd = p.forward, stash = !p.inst && (!fwd || (!p.fwdT && g_fwdDepth == 2)),
-                               bias = !p.inst && (stash || (!p.fwdT && g_fwdDepth == 1));
+                    const bool fwd = p.forward, exact = p.inst || (fwd && p.fourMain),
+                               stash = !exact && (!fwd || (!p.fwdT && g_fwdDepth == 2)), bias = !exact && (stash || (!p.fwdT && g_fwdDepth == 1));
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, 0);
-                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other && !p.inst) OuterVelocityDepth(c, cp);
+                    if (fwd && g_fwdDepth == 3 && Cfg().mvrOuterVelCons && !cp.other && !exact) OuterVelocityDepth(c, cp);
                 } else {
                     BackColor(c, cp);
                 }
@@ -3549,7 +3563,7 @@ const char* StartMvr(ID3D11DeviceContext* c, ID3D11Resource* main, int e, uint8_
     if (vs) vs->Release();
     p.vsPatched = patched;
     FillM(c);
-    if (e == 0 && (lt || !forward) && FourStarts(lt)) {  // not the forward passes: they read the G-buffer
+    if (e == 0 && (lt || !forward || (live && g_four_lit == g_frame)) && FourStarts(lt)) {
         t_pass = true;
         samplers::BeginFocusPart(!p.fourOuters, c);
         const char* four = FourBegin(c);
@@ -4340,7 +4354,7 @@ void VelocityDepth(ID3D11DeviceContext* c, Copy* cp, ID3D11Texture2D* clone) {
     auto* dsv = dsvF == DXGI_FORMAT_UNKNOWN ? nullptr
                                             : (ID3D11DepthStencilView*)CloneViewOf(v.tex.Get(), 1, &dv, sizeof(dv));
     if (!dsv) return;
-    DepthPass(c, cp->depthSrv.Get(), dsv, g_p.fw, g_p.fh, DepthBias(), DepthSlope(), DepthDilate());
+    DepthPass(c, cp->depthSrv.Get(), dsv, g_p.fw, g_p.fh, DepthBias(), DepthSlope(), DepthDilate(), nullptr, SliceFor(*cp));
     v.orig = cp->orig;
     v.frame = g_frame;
 }
@@ -4384,7 +4398,10 @@ ID3D11DepthStencilView* OuterVelocityDsv(ID3D11RenderTargetView* rt, ID3D11Depth
     ds->GetResource(&dr);
     if (!dr) return nullptr;
     const VelDepth* found = nullptr;
-    for (const VelDepth& c : g_velOut)
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
+    ds->GetDesc(&dd);
+    const bool right = g_four_rightIn;  // outer R's group on its own copies
+    for (const VelDepth& c : right ? g_velRight : g_velOut)
         if (c.tex && c.orig == dr.Get() && c.frame == g_frame) {
             found = &c;
             break;
@@ -4397,8 +4414,12 @@ ID3D11DepthStencilView* OuterVelocityDsv(ID3D11RenderTargetView* rt, ID3D11Depth
     D3D11_TEXTURE2D_DESC vd{};
     v.tex->GetDesc(&vd);
     if (!ok || !IsRg16(rd.Format) || rd.Width != vd.Width || rd.Height != vd.Height) return nullptr;
-    D3D11_DEPTH_STENCIL_VIEW_DESC dd{};
-    ds->GetDesc(&dd);
+    if (right && dd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY && dd.Texture2DArray.ArraySize == 1) {  // its slice
+        const UINT mip = dd.Texture2DArray.MipSlice;
+        dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        dd.Texture2DArray = {};
+        dd.Texture2D.MipSlice = mip;
+    }
     if (dd.ViewDimension != D3D11_DSV_DIMENSION_TEXTURE2D) return nullptr;
     auto* out = (ID3D11DepthStencilView*)CloneViewOf(v.tex.Get(), 1, &dd, sizeof(dd));
     if (out && !g_velOutLogged) {
@@ -4436,7 +4457,7 @@ void ForwardToClones(ID3D11DeviceContext* c) {
             sliced.push_back(&cp);
             continue;
         }
-        if (SliceFor(cp) != 1) return PassFailed(p, "view 1 in slice 2 of a forward target without a slice clone");
+        if (SliceFor(cp) != 1 && !cp.family) return PassFailed(p, "view 1 in slice 2 of a forward target without a slice clone");
         // B20 K4: focus's target (in the corner layout cp.orig is outer's clone; at the game's size the engine's texture)
         ID3D11Texture2D* clone = FocusTarget(cp.orig);
         if (!clone) return PassFailed(p, "a forward target without a focus clone");
@@ -4533,14 +4554,14 @@ void ForwardToClones(ID3D11DeviceContext* c) {
     gpu::SpanBegin(span);
     for (const Target& t : ts) {
         if (t.dsv && t.other) {  // as drawn (the velocity pass reads the pass's own depth)
-            DepthPass(c, t.cp->depthSrv.Get(), t.dsv, t.w, t.h, 0u, 0.0f, false);
+            DepthPass(c, t.cp->depthSrv.Get(), t.dsv, t.w, t.h, 0u, 0.0f, false, nullptr, SliceFor(*t.cp));
         } else if (t.dsv && p.fwdT && g_fwdT == 2 && !p.depthWritten) {
             ++p.outSkips;  // O3: view 1 wrote no depth or stencil, focus's clone holds it
         } else if (t.dsv) {
             // O3: slice 1 came in from focus's clone as CPhase3Render's pass left it (with its bias): back as it is
             const bool stash = !p.fwdT && g_fwdDepth == 2, bias = !p.fwdT && (g_fwdDepth == 1 || stash);
             DepthPass(c, t.cp->depthSrv.Get(), t.dsv, p.fw, p.fh, bias ? DepthBias() : 0u,
-                      stash ? DepthSlope() : 0.0f, stash && DepthDilate(), t.ms ? g_g.psDepthMs.Get() : nullptr);
+                      stash ? DepthSlope() : 0.0f, stash && DepthDilate(), t.ms ? g_g.psDepthMs.Get() : nullptr, SliceFor(*t.cp));
             // Mode 3's copy for the velocity pass: a single-sample R16G16 target cannot take a multisampled depth.
             if (g_fwdDepth == 3 && !t.ms && !p.fwdT) VelocityDepth(c, t.cp, t.clone);
         } else if (t.ms) {
@@ -4548,8 +4569,8 @@ void ForwardToClones(ID3D11DeviceContext* c) {
         } else {
             const D3D11_BOX box{0, 0, 0, t.w, t.h, 1};
             Internal in;
-            c->CopySubresourceRegion(t.clone, 0, 0, 0, 0, t.cp->arr.Get(), D3D11CalcSubresource(0, 1, t.cp->desc.MipLevels),
-                                     &box);
+            c->CopySubresourceRegion(t.clone, 0, 0, 0, 0, t.cp->arr.Get(),
+                                     D3D11CalcSubresource(0, SliceFor(*t.cp), t.cp->desc.MipLevels), &box);
         }
         NoteOrig(t.cp->orig);
     }
@@ -4681,6 +4702,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     }
     if (p.plainDraws > p.pausedDraws) PassFailed(p, "draws with one view (VS or PS without the patch)");
     if (!p.failed) ForwardToClones(c);
+    if (p.fourMain && !p.failed) FourForwardOut(c);
     t_step = "the counters of the pass";
     const double ms = NowMs() - p.t0;
     for (FwdStats* st : {&g_fs, &g_ftot}) {
@@ -4715,7 +4737,10 @@ void LiveEnd(ID3D11DeviceContext* c) {
     if (!p.failed) {
         g_fwdOk[e] = g_frame;
         ++g_testLive.ok;
-        NoteForwardPair(e);
+        if (p.family)
+            g_fwdPairFrame[e] = 0;
+        else
+            NoteForwardPair(e);
     } else {
         g_testLive.why = p.why;
         FwdReason(e, p.why.c_str());
@@ -6080,9 +6105,11 @@ struct FourBlock {  // something in outer L's passes the four views cannot take,
 };
 struct FourLook {  // a watched frame of outer L's two passes
     bool lt = false, fwd = false, tail = false, late = false, other = false, done = false;  // late: the G-buffer bound after the masks
+    bool began = false, fraction = false;  // forward: its first target of outer's size came; one of another size is bound
+    std::string otherWhy;
     UINT w = 0, h = 0;
     unsigned blocks = 0, pending = 0, draws = 0;
-    std::vector<ID3D11Resource*> map, g, mask, bound;  // the targets so far, those bound now; only compared
+    std::vector<ID3D11Resource*> map, g, mask, half, bound;  // the targets so far, those bound now; only compared
     struct Cam {
         ID3D11Buffer* b;
         UINT first, num;
@@ -6095,7 +6122,8 @@ struct FourStats {
     uint64_t oldPasses = 0;
     std::vector<Reason> reasons;
     uint64_t lit = 0, litGiven = 0;  // outer R's early SSAO and lights, those given back to its group
-    double litMs = 0;
+    uint64_t fwd = 0, fwdDraws = 0;  // frames whose forward pass drew every view, its draws
+    double litMs = 0, fwdMs = 0;
 };
 // When outer L's passes may draw every view: the live track and the G-buffer pass (GateG), the forward pass (GateF), which
 // needs the first in the same frame and stops alone.
@@ -6130,7 +6158,7 @@ struct FourState {
     uint8_t* watchTask = nullptr;
     uint64_t want = 0, lt = 0, gbuf = 0, ltSkip = 0, buildSkip = 0;  // frames
     // Outer R's SSAO and lights ran in outer L's group, on its own copies; its images went back into the shared targets.
-    uint64_t lit = 0, litGiven = 0;
+    uint64_t lit = 0, litGiven = 0, fwd = 0;
     std::vector<FourShared> shared;
     unsigned note = 0;             // the binds of the task running now are noted for `shared`
     uint8_t* noteTask = nullptr;
@@ -6140,7 +6168,8 @@ struct FourState {
     uint64_t blocksLost = 0;       // past kFourBlocks
     FourLook look;
     bool kept = false;
-    std::vector<FourTarget> maps, targets, masks;
+    std::vector<FourTarget> maps, targets, masks, halves;  // halves: the forward pass's targets of another size
+    std::vector<OtherClear> halfClears;  // of such targets, without a draw
     std::vector<TailCopy> tail;
     FourStats st, tot;
 };
@@ -6160,7 +6189,10 @@ struct FourDraws {
         UINT first = 0, num = 0;
         bool fresh = true;  // no rows made for it yet
     } win[2];  // VS and PS constant buffer 12
-    fourviews::Rows base;
+    fourviews::Rows base, bases[2];  // of the bound targets' size; by set of rows (1: targets of another size)
+    int set = 0;
+    UINT other[4] = {};  // the sizes set 1 is for: outer's target, focus's clone
+    ID3D11ShaderResourceView *texIn[mvrps::kTextures] = {}, *texOut[3][mvrps::kTextures] = {};  // the forward pass's latest views
     ID3D11Buffer *camVs = nullptr, *camPs = nullptr, *vsCb = nullptr, *psCb = nullptr;
     ID3D11ShaderResourceView* tex[kFourTex] = {};
     uint32_t texGen = 0;
@@ -6364,7 +6396,7 @@ void FourNoteTarget(ID3D11View* v) {
     if (!v) return;
     ComPtr<ID3D11Resource> r;
     v->GetResource(&r);
-    if (f.note == SharedG) {  // not the masks, the pass's tail
+    if (f.note != SharedLit) {  // not the masks, not the forward pass's targets of another size (their image is given back)
         const D3D11_TEXTURE2D_DESC d = SeenDescOf(r.Get());
         const Sizes cur = Cur();
         if (d.Width != (OuterCloned() ? cur.ow : g_win[0].w) || d.Height != (OuterCloned() ? cur.oh : g_win[0].h)) return;
@@ -6403,6 +6435,7 @@ const char* FourFwdWhy() {
     if (const char* why = LiveWanted(0)) return *why ? why : "the live forward pass is off (mvr_forward)";
     if (!TwinsReady()) return "focus R's own clones are not made yet";
     if (const char* why = FourSharedWhy()) return why;
+    if (!g.ready) return g.watchBad.empty() ? "the pass is watched first" : g.watchBad.c_str();
     return nullptr;
 }
 
@@ -6412,10 +6445,13 @@ const char* FourFwdWhy() {
 // A copy of a target for the four views' own passes: the game's array itself when it has four slices.
 int FourCopyFor(ID3D11DeviceContext* c, ID3D11Resource* res, const D3D11_TEXTURE2D_DESC& d, bool isArray) {
     Pass& p = g_p;
-    if (d.SampleDesc.Count != 1) return -1;
-    const bool corner = p.corner && !isArray && d.Width == p.w && d.Height == p.h;
-    const bool native = isArray && g_nativeOn && !p.fourOuters && d.ArraySize == 4 && IsScratch(res) == !p.lt;
-    const UINT slices = p.fourOuters ? 2 : 4, aw = corner ? p.sw : d.Width, ah = corner ? p.sh : d.Height;
+    const bool ms = d.SampleDesc.Count != 1;  // the forward pass's: only as the game's own array, focus's clones in it
+    const bool cornerOther = p.corner && !isArray && p.otherAw && d.Width == p.otherTw && d.Height == p.otherTh;
+    const bool corner = (p.corner && !isArray && d.Width == p.w && d.Height == p.h) || cornerOther;
+    const bool native = isArray && g_nativeOn && !p.fourOuters && d.ArraySize == 4 && IsScratch(res) == !(p.lt || ms);
+    if (ms && !native) return -1;
+    const UINT slices = p.fourOuters ? 2 : 4, aw = cornerOther ? p.otherAw : corner ? p.sw : d.Width,
+               ah = cornerOther ? p.otherAh : corner ? p.sh : d.Height;
     int slot = -1;
     for (int k = 0; k < (int)g_copies.size(); ++k) {
         Copy& cp = g_copies[k];
@@ -6433,8 +6469,9 @@ int FourCopyFor(ID3D11DeviceContext* c, ID3D11Resource* res, const D3D11_TEXTURE
     Copy cp;
     cp.orig = res;
     cp.desc = d;
-    cp.tw = d.Width;
-    cp.th = d.Height;
+    const D3D11_TEXTURE2D_DESC seen = isArray ? SeenDescOf(res) : d;
+    cp.tw = seen.Width;
+    cp.th = seen.Height;
     cp.lastSeen = g_frame;
     cp.depth = (d.BindFlags & D3D11_BIND_DEPTH_STENCIL) != 0;
     cp.native = native;
@@ -6476,6 +6513,7 @@ ID3D11ShaderResourceView* RightSrv(ID3D11ShaderResourceView* like) {
 }
 
 bool FourLtLast(ID3D11DeviceContext* c, const DrawCall* call);  // below
+const char* OtherWhy(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv, UINT& tw, UINT& th, UINT& cw, UINT& ch);
 
 // ---- entering and leaving
 
@@ -6502,14 +6540,12 @@ void FourCb(int stage, UINT start, UINT num, ID3D11Buffer* const* b, const UINT*
 
 // The draws of the MVR part from now on have `views` views: null, or why not (nothing is changed then). w x h: the size of
 // the targets.
-const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
+// The rows for targets of w x h; the pass's size for another size (Pass::otherJit) is set before.
+bool FourRows(unsigned views, UINT w, UINT h, fourviews::StaticRows& rows) {
     Pass& p = g_p;
-    FourDraws& d = g_fd;
-    d = FourDraws{};
-    fourviews::StaticRows rows;
     float jit[2] = {};
     if (!FrameJitter(jit)) jit[0] = jit[1] = 0;
-    if (!fourviews::ObjectRows(jit[0] / w, jit[1] / h, rows.vs)) return "no object matrices of the right eye";
+    if (!fourviews::ObjectRows(jit[0] / w, jit[1] / h, rows.vs)) return false;
     const uint32_t key[4] = {dxbc::kMvrVsMagic, FourSlice(1), FourSlice(2), FourSlice(3)}, psKey = dxbc::kMvrPsMagic;
     memcpy(rows.vs[12], key, sizeof(key));
     memcpy(&rows.ps[dxbc::kMvrPsEyesKeyRow][0], &psKey, sizeof(psKey));
@@ -6526,9 +6562,18 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
         memcpy(to[0], r[0], sizeof(r[0]) * 2);
         memcpy(to[2], r[dxbc::kMvrPsConstRow], sizeof(r[0]) * 2);
     }
+    return true;
+}
+const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
+    Pass& p = g_p;
+    FourDraws& d = g_fd;
+    d = FourDraws{};
+    fourviews::StaticRows rows;
+    if (!FourRows(views, w, h, rows)) return "no object matrices of the right eye";
     ID3D11DeviceContext1* c1 = g_g.c1.Get();
     Internal in;
-    if (!fourviews::BeginRows(c1, rows, d.base)) return "no D3D11 objects of the four views";
+    if (!fourviews::BeginRows(c1, rows, d.bases[0])) return "no D3D11 objects of the four views";
+    d.base = d.bases[0];
     ResetLastTex();
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
@@ -6547,6 +6592,37 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     o_vsCb(c, mvrvs::kCbSlot, 1, &d.vsCb);
     p.four = views;
     p.vpCheck = true;
+    return nullptr;
+}
+
+// The forward pass binds targets of another size (tw x th, focus's clones cw x ch) or its own again (tw 0): the rows, the
+// jitter in them and the viewports follow.
+const char* FourSize(ID3D11DeviceContext* c, UINT tw, UINT th, UINT cw, UINT ch) {
+    Pass& p = g_p;
+    FourDraws& d = g_fd;
+    p.other = tw != 0;
+    p.otherA = tw && !p.corner ? (double)cw / tw : 0;
+    p.otherB = tw && !p.corner ? (double)ch / th : 0;
+    const UINT size[4] = {tw, th, cw, ch};
+    memcpy(p.otherJit, size, sizeof(size));
+    p.vpCheck = true;
+    const int set = tw ? 1 : 0;
+    const bool made = !tw || (d.bases[1].vs && !memcmp(size, d.other, sizeof(size)));
+    if (set == d.set && made) return nullptr;
+    if (!made) {
+        fourviews::StaticRows rows;
+        if (!FourRows(4, tw, th, rows)) return "no object matrices of the right eye";
+        Internal in;
+        if (!fourviews::SecondRows(g_g.c1.Get(), rows, d.bases[1])) return "no D3D11 objects of the four views";
+        memcpy(d.other, size, sizeof(size));
+    }
+    d.set = set;
+    d.base = d.bases[set];
+    d.win[0].fresh = d.win[1].fresh = true;
+    d.camVs = d.camPs = d.psCb = nullptr;
+    Internal in;
+    d.vsCb = d.base.vs;
+    o_vsCb(c, mvrvs::kCbSlot, 1, &d.vsCb);
     return nullptr;
 }
 
@@ -6607,6 +6683,9 @@ constexpr const char kFourNoRight[] = "a screen texture without the right eye's 
                      kFourSelfRead[] = "a pixel shader reads the G-buffer in its own pass",
                      kFourNoMap[] = "a view without its live track map", kFourIndirect[] = "an indirect draw",
                      kFourInstances[] = "a draw with instances of its own for both outers",
+                     kFourOtherScreen[] = "a pixel shader with screen inputs draws into a target of another size",
+                     kFourShare[] = "a pixel shader with screen inputs draws at a part of the viewport (corner layout)",
+                     kFourOverlay[] = "a texture laid over the pass's targets",
                      kFourNoVs[] = "a draw without a vertex shader", kFourOther[] = "a draw into a target of another size",
                      kFourLayout[] = "no input layout with the views' step rates",
                      kFourLtTwice[] = "two draws read the live track pass's targets",
@@ -6651,10 +6730,48 @@ const char* FourCamera(int stage) {
     fourviews::Rows r;
     const char* why = "?";
     Internal in;
-    if (!fourviews::RowsFor(g_g.c1.Get(), w.b, w.first, w.num, r, &why)) return why;
+    if (!fourviews::RowsFor(g_g.c1.Get(), g_fd.set, w.b, w.first, w.num, r, &why)) return why;
     (stage ? d.camPs : d.camVs) = stage ? r.ps : r.vs;
     w.fresh = false;
     return nullptr;
+}
+
+// A pixel shader that lays a texture over the bound targets: why the four views cannot draw it. own: the pass drew the texture.
+const char* FourOverlayWhy(const mvrps::Info&, bool) { return kFourOverlay; }
+// The forward pass: the texture behind the game's view as outer R has it (null: outer L's alone).
+ID3D11ShaderResourceView* OwnSrv(ID3D11ShaderResourceView* g) {
+    for (const SrvClone& e : g_srvClones)
+        if (e.game.Get() == g && e.eye == kOwnImage) return e.clone.Get();
+    ComPtr<ID3D11Resource> r;
+    g->GetResource(&r);
+    UINT slice = 0;
+    ID3D11Texture2D* own = RightOf(r.Get(), &slice);
+    if (!own) return nullptr;
+    SrvClone e;
+    e.game = g;
+    e.eye = kOwnImage;
+    if (slice) {
+        e.clone = SliceSrv(own, slice, g);
+    } else {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+        g->GetDesc(&d);
+        e.clone = static_cast<ID3D11ShaderResourceView*>(CloneViewOf(own, 2, &d, sizeof(d)));
+    }
+    if (!e.clone) return nullptr;
+    g_srvClones.push_back(e);
+    return e.clone.Get();
+}
+// ... and as focus eye `eye` has it (CloneSrv).
+ID3D11ShaderResourceView* EyeSrv(ID3D11ShaderResourceView* g, int eye) {
+    Pass& p = g_p;
+    bool held = false;
+    if (!eye) return CloneSrv(g, held);
+    p.eye = 1;
+    clones::SetFocusEye(1);
+    ID3D11ShaderResourceView* v = CloneSrv(g, held);
+    clones::SetFocusEye(0);
+    p.eye = 0;
+    return v;
 }
 
 // The screen textures of views 1.. for a patched pixel shader.
@@ -6673,6 +6790,19 @@ const char* FourTextures(ID3D11DeviceContext* c) {
                 g_fourAt.Texture(g, d.ps->slot[k]);
                 return kFourNoRight;
             }
+            continue;
+        }
+        if (k != mvrps::kLiveTrack && p.live) {
+            if (g != d.texIn[k]) {
+                if (!(d.texOut[0][k] = OwnSrv(g))) {
+                    g_fourAt.Texture(g, d.ps->slot[k]);
+                    return kFourNoRight;
+                }
+                for (int e = 0; e < 2; ++e) d.texOut[1 + e][k] = EyeSrv(g, e);
+                d.texIn[k] = g;
+            }
+            for (unsigned v = 0; v < 3; ++v) tex[v * mvrps::kTextures + k] = d.texOut[v][k];
+            p.srvMisses += !d.texOut[1][k] || !d.texOut[2][k];
             continue;
         }
         if (k != mvrps::kLiveTrack) {
@@ -6812,6 +6942,88 @@ void FourFill(ID3D11DeviceContext* c) {
     }
 }
 
+// The forward pass's depth is the G-buffer pass's: every view's slice holds the depth its own matrices gave there, so nothing
+// goes in.
+bool FourGbufDepth(const Copy& cp) {
+    if (!cp.depth || g_four.gbuf != g_frame) return false;
+    for (const FourTarget& t : g_four.targets)
+        if (t.depth && t.orig == cp.orig && t.arr == cp.arr) return true;
+    return false;
+}
+// The images of targets of the forward pass bound since the latest draw, view by view: outer L's from the game's texture,
+// the others from their own (a target of another size, whose image outer R has no copy of: outer L's). Null, or why not.
+const char* FourForwardFill(ID3D11DeviceContext* c) {
+    Pass& p = g_p;
+    for (Copy& cp : g_copies) {
+        if (!cp.used || !cp.family || !cp.pending) continue;
+        cp.pending = false;
+        if (cp.filled) continue;
+        cp.filled = true;
+        if (FourGbufDepth(cp)) continue;
+        clones::RawScope raw;
+        const bool ms = cp.desc.SampleDesc.Count > 1;
+        if (cp.native) {  // multisampled: a color is drawn from scratch, a depth starts far (FillCopyAt)
+            for (UINT v = 1; v < 4 && cp.depth && ms; ++v)
+                if (!ClearFocusDepth(c, cp, kFourSlice[v])) return "the views' multisampled depth could not be cleared";
+            if (cp.depth) p.focusDepthClears += ms;
+            continue;
+        }
+        const bool corner = cp.aw != cp.desc.Width || cp.ah != cp.desc.Height;
+        std::vector<const OtherClear*> clears;
+        for (const OtherClear& oc : g_otherClears)
+            if (oc.res == cp.orig && oc.depth == cp.depth) clears.push_back(&oc);
+        for (unsigned v = 0; v < 4; ++v) {
+            const UINT slice = kFourSlice[v];
+            if (v && !clears.empty()) {  // cleared in this pass before the copy existed
+                for (const OtherClear* oc : clears) {
+                    ID3D11View* view = nullptr;
+                    if (oc->depth) {
+                        D3D11_DEPTH_STENCIL_VIEW_DESC d = oc->dd;
+                        if (SliceDesc(d, slice)) view = CloneViewOf(cp.arr.Get(), 1, &d, sizeof(d));
+                    } else {
+                        D3D11_RENDER_TARGET_VIEW_DESC d = oc->rd;
+                        if (SliceDesc(d, slice)) view = CloneViewOf(cp.arr.Get(), 0, &d, sizeof(d));
+                    }
+                    if (!view) return "no view for a clear of a target of another size";
+                    Internal in;
+                    if (oc->depth)
+                        c->ClearDepthStencilView((ID3D11DepthStencilView*)view, oc->flags, oc->d, oc->s);
+                    else
+                        c->ClearRenderTargetView((ID3D11RenderTargetView*)view, oc->col);
+                }
+                ++p.clearFills;
+                continue;
+            }
+            ID3D11Resource* from = cp.orig;
+            if (v == 1 && !cp.other && !(from = RightOf(cp.orig))) return kFourNoRight;
+            if (v > 1) {
+                if (v == 3) clones::SetFocusEye(1);
+                from = FocusTarget(cp.orig);
+                if (v == 3) clones::SetFocusEye(0);
+                if (!from) return "a forward target without a focus clone";
+            }
+            const D3D11_TEXTURE2D_DESC d = DescOf(from);
+            if (d.Format != cp.desc.Format || d.Width > cp.aw || d.Height > cp.ah) return "a view's own target of another size or format";
+            if (cp.depth) {
+                ComPtr<ID3D11Texture2D> t;
+                if (v || corner) {
+                    if (FAILED(from->QueryInterface(IID_PPV_ARGS(&t))) || !DepthIn(c, cp, t.Get(), slice, d.Width, d.Height, g_fourDepthIn[v]))
+                        return "a view's depth could not go into its slice";
+                } else {
+                    Internal in;
+                    c->CopySubresourceRegion(cp.arr.Get(), 0, 0, 0, 0, from, 0, nullptr);
+                }
+            } else {
+                Internal in;
+                for (UINT m = 0; m < cp.desc.MipLevels; ++m)
+                    c->CopySubresourceRegion(cp.arr.Get(), D3D11CalcSubresource(m, slice, cp.desc.MipLevels), 0, 0, 0, from, m, nullptr);
+            }
+            p.copyIns += v != 0;
+        }
+    }
+    return nullptr;
+}
+
 // Before a draw: null when it goes out with every view (or g_fourPlain: as the game's own), else why not.
 const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     Pass& p = g_p;
@@ -6820,6 +7032,8 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (p.four == 2 && call->instances > 1) return kFourInstances;
     if (!d.vs) return kFourNoVs;
     if (p.lt) FourFill(c);
+    if (p.live)
+        if (const char* why = FourForwardFill(c)) return why;
     // PSSetShader binds the game's shader: ours goes back over it.
     ID3D11PixelShader* ps = sunfx::CurrentPs(c);
     const uint32_t sets = sunfx::PsSets();
@@ -6842,6 +7056,15 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             return FourSplit(c, *call);
         }
         return vsOk ? FourShaderWhy(*d.ps, "pixel shader") : FourShaderWhy(*d.vs, "vertex shader");
+    }
+    if (p.live && ps) {
+        const mvrps::Info info = mvrps::InfoOfRt(ps);
+        if (info.msDims) return "a pixel shader that reads a multisampled texture's size";
+        if (info.composite) return kFourOverlay;
+        if (info.kind == mvrps::Kind::Patched) {
+            if (p.other) return kFourOtherScreen;
+            if (p.corner && p.vpScale != 1) return kFourShare;
+        }
     }
     ID3D11VertexShader* wantVs = static_cast<ID3D11VertexShader*>(d.vs->patched);
     if (d.vsBound != wantVs) o_vsSet(c, d.vsBound = wantVs, nullptr, 0);
@@ -6874,7 +7097,9 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         d.twin = fourviews::Layout(d.layout, 4, g_g.dev.Get(), failed);
         if (failed) return kFourLayout;
     }
-    for (FourStats* st : {&g_four.st, &g_four.tot}) ++(p.part == PartTail ? st->tailDraws : p.lt ? st->ltDraws : st->draws);
+    for (FourStats* st : {&g_four.st, &g_four.tot}) ++(p.part == PartTail ? st->tailDraws : p.lt ? st->ltDraws : p.live ? st->fwdDraws : st->draws);
+    ++p.draws;
+    p.otherDraws += p.other;
     return nullptr;
 }
 
@@ -7032,7 +7257,19 @@ void FourFallBack(ID3D11DeviceContext* c, const char* why) {
     }
     FourLeave(c);
     for (Copy& cp : g_copies)
-        if (cp.used && cp.family) cp.filled = true;  // drawn or cleared already
+        if (cp.used && cp.family && (!p.live || !cp.pending || FourGbufDepth(cp))) {  // drawn or cleared already
+            cp.filled = true;
+            cp.pending = false;
+        }
+    if (p.live) {  // the old way's rows, of the bound targets' size
+        BuildRows(p, g_win[p.eye]);
+        UploadRows(c);
+        float r[dxbc::kMvrPsRows][4];
+        PsRows(p, r);
+        Internal in;
+        c->UpdateSubresource(g_g.psRowsCb.Get(), 0, nullptr, r, 0, 0);
+        p.viewSlice = 1;
+    }
     Internal in;
     ID3D11Buffer* cb = g_g.rowsCb.Get();
     o_vsCb(c, mvrvs::kCbSlot, 1, &cb);
@@ -7128,6 +7365,10 @@ bool FourStarts(bool lt) {
     Pass& p = g_p;
     FourState& f = g_four;
     if (f.want != g_frame) return false;
+    if (p.live) {
+        p.family = p.fourTried = true;
+        return true;
+    }
     if (!lt && f.lt != g_frame) {
         FourWhyNot(GateG, "outer L's live track pass did not draw every view's map");
         return false;
@@ -7154,7 +7395,7 @@ const char* FourBegin(ID3D11DeviceContext* c) {
         g_four.kept = false;
         g_four.targets.clear();
         g_four.masks.clear();
-    } else {
+    } else if (p.lt) {
         g_four.maps.clear();
     }
     return FourEnter(c, p.fourOuters ? 2 : 4, p.w, p.h);
@@ -7337,6 +7578,9 @@ void FourLtEnd(ID3D11DeviceContext* c) {
         if (!cp.used || !cp.family || cp.depth) continue;
         const bool final = std::find(last.begin(), last.end(), cp.orig) != last.end();
         f.maps.push_back({cp.orig, cp.arr, cp.desc, p.fourOuters ? 1u : kFourSlice[1], false, final || last.empty()});
+        if (f.forward && cp.native && f.maps.back().last &&
+            std::none_of(f.shared.begin(), f.shared.end(), [&](const FourShared& s) { return s.res == cp.orig; }))
+            f.shared.push_back({cp.orig, SharedMap});
         if (p.fourOuters) continue;
         NoteOrig(cp.orig);  // focus R's clone of it
         if (cp.native) {
@@ -7421,6 +7665,77 @@ bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool 
     return true;
 }
 
+// After an exception in the end of outer L's forward pass: slice 0 into the game's targets, unless that was done (`due`).
+void FourKeepOuterL(ID3D11DeviceContext* c, bool due) {
+    t_internal = false;
+    if (!c || !due) return;
+    clones::RawScope raw;
+    for (const Copy& cp : g_copies) {
+        if (!cp.used || !cp.filled || !cp.family || cp.native) continue;
+        if (!cp.depth) {
+            Internal in;
+            BackColor(c, cp);
+        } else if (cp.backDsv && cp.depthSrv) {
+            DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height, 0, 0, false, nullptr, 0);
+        } else {
+            Internal in;
+            c->CopySubresourceRegion(cp.orig, 0, 0, 0, 0, cp.arr.Get(), 0, nullptr);
+        }
+    }
+}
+
+// The end of outer L's forward pass with every view, after view 1 went into focus L's clones (LiveEnd): focus R's image goes
+// the same way, outer R's into its own copies, on which its group then runs.
+void FourForwardOut(ID3D11DeviceContext* c) {
+    FourGuard("the end of the forward pass", [&] {
+        Pass& p = g_p;
+        FourState& f = g_four;
+        p.eye = 1;
+        clones::SetFocusEye(1);
+        ForwardToClones(c);
+        clones::SetFocusEye(0);
+        p.eye = 0;
+        if (p.failed) {
+            p.failed = false;
+            return FourStop(("focus R: " + p.why).c_str());
+        }
+        clones::RawScope raw;
+        f.halves.clear();
+        f.halfClears.clear();
+        for (Copy& cp : g_copies) {
+            if (!cp.used || !cp.filled || !cp.family) continue;
+            if (cp.other) {
+                f.halves.push_back({cp.orig, cp.arr, cp.desc, kFourSlice[1], cp.depth});
+                continue;
+            }
+            UINT slice = 0;
+            ID3D11Texture2D* own = RightOf(cp.orig, &slice);
+            if (!own) return FourStop(kFourNoRight);
+            const bool same = own == cp.arr.Get() && slice == kFourSlice[1];
+            if (!same && !FourGive(c, {{cp.orig, cp.arr, cp.desc, kFourSlice[1], cp.depth}}, false, true))
+                return FourStop("outer R's image could not go into its own copy");
+            if (cp.depth && cp.desc.SampleDesc.Count == 1 && g_fwdDepth == 3 && cp.depthSrv) OuterVelocityDepth(c, cp, own, kFourSlice[1]);
+        }
+        for (const OtherClear& oc : g_otherClears)
+            if (std::none_of(f.halves.begin(), f.halves.end(), [&](const FourTarget& t) { return t.orig == oc.res; })) f.halfClears.push_back(oc);
+        f.fwd = g_fwdOk[1] = g_fwdDone[1] = g_frame;
+        g_fwdPairFrame[1] = 0;
+        f.g[GateF].softRun = 0;
+        ++f.g[GateF].good;
+        const double ms = NowMs() - p.t0;
+        for (FourStats* st : {&f.st, &f.tot}) {
+            ++st->fwd;
+            st->fwdMs += ms;
+        }
+        if (f.tot.fwd == 1)
+            Log("MVR four views: outer L's forward pass draws outer R and focus R too from frame %llu; outer R skips the recording and "
+                "the rendering of its own",
+                (unsigned long long)g_frame);
+    });
+    g_p.eye = 0;
+    clones::SetFocusEye(0);
+}
+
 // Outer R's SSAO and lights ran in outer L's group, but its forward pass did not come from there: the images go from its own
 // copies into the shared targets, where the rest of its group reads and draws. The lights are in the G-buffer's color
 // already, so they must not run again. The depth goes back in FourGive.
@@ -7468,7 +7783,7 @@ bool FourSkipsR(uintptr_t vt) {
     if (g_ltRenderVt && vt == g_ltRenderVt) {
         if (f.ltSkip != g_frame) return false;
         const double t0 = NowMs();
-        FourGive(Imm(), f.maps, true);
+        FourGive(Imm(), f.maps, true, f.fwd == g_frame && !f.maps.empty() && RightOf(f.maps[0].orig));
         const double ms = NowMs() - t0;
         f.st.giveMs += ms;
         f.tot.giveMs += ms;
@@ -7479,7 +7794,8 @@ bool FourSkipsR(uintptr_t vt) {
         f.buildSkip = g_frame;
         return true;
     }
-    if (vt == g_ssaoVt || vt == g_phase2Vt) return f.litGiven == g_frame;
+    if (vt == g_ssaoVt || vt == g_phase2Vt) return f.litGiven == g_frame || f.fwd == g_frame;
+    if ((g_phase3Vt && vt == g_phase3Vt) || (g_phase3BuildVt && vt == g_phase3BuildVt)) return f.fwd == g_frame;
     if (vt != g_phase1Vt) return false;
     for (FourStats* st : {&f.st, &f.tot}) ++st->frames;
     if (f.buildSkip != g_frame) {
@@ -7491,8 +7807,24 @@ bool FourSkipsR(uintptr_t vt) {
     }
     const double t0 = NowMs();
     gpu::SpanBegin(gpu::CopyBackR);
-    if (!FourGive(Imm(), f.targets, false) || !FourGive(Imm(), f.masks, false)) FourStop("outer R's depth could not go back");
-    if (f.lit == g_frame) FourGiveLit(Imm());
+    if (f.fwd == g_frame) {  // its G-buffer, SSAO, lights and forward image are in its own copies
+        FourGive(Imm(), f.masks, false);
+        FourGive(Imm(), f.halves, false);
+        Internal in;
+        clones::RawScope raw;
+        for (const OtherClear& oc : f.halfClears) {
+            ComPtr<ID3D11Texture2D> t;
+            if (FAILED(oc.res->QueryInterface(IID_PPV_ARGS(&t)))) continue;
+            if (oc.depth) {
+                if (auto* v = (ID3D11DepthStencilView*)CloneViewOf(t.Get(), 1, &oc.dd, sizeof(oc.dd))) Imm()->ClearDepthStencilView(v, oc.flags, oc.d, oc.s);
+            } else if (auto* v = (ID3D11RenderTargetView*)CloneViewOf(t.Get(), 0, &oc.rd, sizeof(oc.rd))) {
+                Imm()->ClearRenderTargetView(v, oc.col);
+            }
+        }
+    } else {
+        if (!FourGive(Imm(), f.targets, false) || !FourGive(Imm(), f.masks, false)) FourStop("outer R's depth could not go back");
+        if (f.lit == g_frame) FourGiveLit(Imm());
+    }
     gpu::SpanEnd(gpu::CopyBackR);
     const double ms = NowMs() - t0;
     for (FourStats* st : {&f.st, &f.tot}) {
@@ -7524,7 +7856,7 @@ bool Has(const std::vector<ID3D11Resource*>& v, ID3D11Resource* r) { return std:
 void FourLookBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencilView* dsv) {
     FourLook& l = g_four.look;
     l.bound.clear();
-    l.late = l.other = false;
+    l.late = l.other = l.fraction = false;
     bool outer = false;
     ID3D11View* first = nullptr;
     const auto target = [&](ID3D11View* v) {
@@ -7535,7 +7867,7 @@ void FourLookBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencil
         outer = outer || (d.Width == l.w && d.Height == l.h);
         l.bound.push_back(r.Get());
         if (!first) first = v;
-        if (!l.tail && d.SampleDesc.Count != 1 && d.Width == l.w && d.Height == l.h) {
+        if (!l.tail && !l.fwd && d.SampleDesc.Count != 1 && d.Width == l.w && d.Height == l.h) {
             g_fourAt.Texture(v, -1);
             FourLookNote("a multisampled target");
         }
@@ -7545,6 +7877,21 @@ void FourLookBind(UINT n, ID3D11RenderTargetView* const* rtv, ID3D11DepthStencil
     target(dsv);
     for (UINT i = 0; i < n && rtv; ++i) target(rtv[i]);
     if (l.bound.empty()) return;
+    if (l.fwd) {
+        if (outer) {
+            l.began = true;
+            return;
+        }
+        if (!l.began) return l.bound.clear();
+        UINT tw = 0, th = 0, cw = 0, ch = 0;
+        const char* why = g_p.live && g_p.part == PartMvr ? OtherWhy(n, rtv, dsv, tw, th, cw, ch) : "not in the pass's part with focus";
+        l.other = why != nullptr;
+        l.half.insert(l.half.end(), l.bound.begin(), l.bound.end());
+        l.otherWhy = why ? why : "";
+        l.fraction = true;
+        g_fourAt.Texture(first, -1);
+        return;
+    }
     const std::vector<ID3D11Resource*>& own = l.lt ? l.map : l.g;
     if (outer) {
         l.late = l.tail;
@@ -7603,7 +7950,7 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         g_fourAt.w = target.w;
         g_fourAt.h = target.h;
         g_fourAt.fmt = target.fmt;
-        return FourLookNote(kFourOther);
+        return FourLookNote(l.otherWhy.empty() ? kFourOther : kFourOther + (": " + l.otherWhy));
     }
     if (l.late) return FourLookNote("a draw into the G-buffer after the masks");
     if (!call || call->kind == DrawCall::None) return FourLookNote(kFourIndirect);
@@ -7632,6 +7979,16 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             return;
         }
         if (l.done) return FourLookNote(kFourLtLate);
+    }
+    if (l.fwd && gamePs) {
+        const mvrps::Info info = mvrps::InfoOfRt(gamePs);
+        if (info.msDims) return FourLookNote("a pixel shader that reads a multisampled texture's size");
+        if (info.composite) {
+            if (const char* why = FourOverlayWhy(info, read(mvrps::kCompositeSlot, r) && Has(l.half, r.Get()))) FourLookNote(why);
+            return;
+        }
+        if (info.kind == mvrps::Kind::Patched && l.fraction) FourLookNote(kFourOtherScreen);
+        if (info.kind == mvrps::Kind::Patched && g_p.corner && g_p.vpScale != 1) FourLookNote(kFourShare);
     }
     const bool vsOk = vs.state == State::Ready, psOk = !ps || ps->state == State::Ready || ps->state == State::NotNeeded;
     if (const char* why = FourStateWhy(c)) FourLookNote(why);
@@ -7666,8 +8023,15 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         if (ps->slot[k] == mvrps::kNoSlot) continue;
         ID3D11ShaderResourceView* v = read(ps->slot[k], r);
         if (!v) continue;
-        const bool map = Has(l.map, r.Get());
-        const char* why = l.tail ? (map || Has(l.g, r.Get()) || (Has(l.mask, r.Get()) && !Has(l.bound, r.Get())) ? nullptr : kFourNoRight)
+        const auto shared = [&] {
+            return std::any_of(g_four.shared.begin(), g_four.shared.end(), [&](const FourShared& s) { return s.res == r.Get(); });
+        };
+        const auto kept = [&] {
+            return std::any_of(g_four.maps.begin(), g_four.maps.end(), [&](const FourTarget& t) { return t.orig == r.Get(); });
+        };
+        const bool map = Has(l.map, r.Get()) || (l.fwd && kept());
+        const char* why = l.fwd ? (k == mvrps::kLiveTrack ? (map ? nullptr : kFourNoMap) : shared() ? nullptr : kFourNoRight)
+                          : l.tail ? (map || Has(l.g, r.Get()) || (Has(l.mask, r.Get()) && !Has(l.bound, r.Get())) ? nullptr : kFourNoRight)
                           : k != mvrps::kLiveTrack ? kFourSelfRead
                           : map                    ? nullptr
                                                    : kFourNoMap;
@@ -7684,7 +8048,7 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         fourviews::Layout(il.Get(), fourviews::kViews, dev, failed);
         if (failed) FourLookNote(kFourLayout);
     }
-    if (g_p.part == PartMvr && g_p.corner && !l.lt && !l.tail) {
+    if (g_p.part == PartMvr && g_p.corner && !l.lt && !l.tail && !l.fraction) {
         D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE], a, b;
         UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
         c->RSGetViewports(&n, vp);
@@ -7694,12 +8058,18 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         g_p.oddViewports = odd;
     }
 }
-// Outer L's live track or G-buffer task begins in a watched frame.
-void FourLookStart(bool lt) {
+// Outer L's live track, G-buffer or forward task begins in a watched frame.
+void FourLookStart(bool lt, bool fwd = false) {
     FourState& f = g_four;
     FourLook& l = f.look;
     if (lt) l = FourLook{};
     l.lt = lt;
+    l.fwd = fwd;
+    if (fwd) {
+        l.draws = l.pending = l.blocks = 0;
+        l.began = l.fraction = false;
+        l.half.clear();
+    }
     l.tail = l.late = l.other = l.done = false;
     l.bound.clear();
     l.cams.clear();
@@ -7711,6 +8081,15 @@ void FourLookStart(bool lt) {
 // The end of a watched MVR part: the game's targets it drew into become arrays of four slices.
 void FourWatchTargets() {
     const Pass& p = g_p;
+    if (p.live) {  // multisampled: focus's clones are slices of the game's array, and so are outer R's images
+        for (const Copy& cp : g_copies) {
+            if (!cp.used || cp.desc.SampleDesc.Count == 1 || cp.tw != p.w || cp.th != p.h || g_four.observe) continue;
+            if (cp.native && cp.desc.ArraySize == 4 && !IsScratch(cp.orig)) continue;
+            WantFour(cp.orig, false);
+            ++g_four.g[GateF].watchArrays;
+        }
+        return;
+    }
     if (p.corner || !g_nativeOn || g_four.observe) return;
     for (const Copy& cp : g_copies) {
         if (!cp.used || cp.tw != p.w || cp.th != p.h || cp.desc.MipLevels != 1) continue;
@@ -7719,9 +8098,9 @@ void FourWatchTargets() {
         ++g_four.g[GateG].watchArrays;
     }
 }
-void FourWatchEnd() {
+void FourWatchEnd(int gate) {
     FourState& f = g_four;
-    FourGate& g = f.g[GateG];
+    FourGate& g = f.g[gate];
     f.watching = false;
     g.watchNext = g_frame + 1;
     if (!f.look.draws) {
@@ -7730,7 +8109,7 @@ void FourWatchEnd() {
         g.watchNext = g_frame + kFourWatchAgain;
     } else if (f.look.pending) {
         g.watchBad = "the patched shaders are being made";
-    } else if (!f.watchedLt) {
+    } else if (gate == GateG && !f.watchedLt) {
         g.watchBad = "no live track pass of outer L";
         g.watchNext = g_frame + kFourWatchAgain;
     } else if (g.watchArrays && ++g.arrayTries < 8) {
@@ -7742,7 +8121,7 @@ void FourWatchEnd() {
     }
     if (!f.observe) return;
     if (!g.watchBad.empty())
-        FourWhyNot(GateG, g.watchBad);
+        FourWhyNot(gate, g.watchBad);
     else if (g.modesOk)
         g.okFrame = g_frame;
 }
@@ -7771,6 +8150,7 @@ void FourFrameStart(bool clonesNew) {
         f.shared.clear();
     }
     f.watching = false;
+    g_four_rightIn = false;
     f.note = 0;
     f.noteTask = nullptr;
     for (FourGate& g : f.g) {
@@ -7781,7 +8161,6 @@ void FourFrameStart(bool clonesNew) {
         g.watchArrays = 0;
         g.watchBad.clear();
     }
-    if (!f.g[GateG].watch) return;
     f.look = FourLook{};
     f.watchedLt = false;
 }
@@ -7799,6 +8178,7 @@ void FourRelease() {
     fourviews::Release();
 }
 
+bool OtherCopyView(ID3D11View* v);  // below
 // From the clears of a pass with several views: every view's slice (or, in the tail, both outers' of a bound mask).
 template <class View, class F>
 ID3D11View* FourClear(View* v, F&& array) {
@@ -7809,7 +8189,7 @@ ID3D11View* FourClear(View* v, F&& array) {
             if (t.bound && t.orig == r.Get()) return t.both.Get();
         return v;
     }
-    if (!OuterSize(v)) return v;  // of another size: the game's own
+    if (!OuterSize(v) && !(g_p.live && OtherCopyView(v))) return v;  // of another size: the game's own
     ID3D11View* m = array(Imm(), v);
     if (const int k = m ? CopyOfView(m) : -1; k >= 0) {
         g_copies[k].filled = true;
@@ -9084,13 +9464,23 @@ void RightLightsEnd(double ms, bool ok) {
     FourState& f = g_four;
     SetRight(false);
     if (!ok) return FourWhyNot(GateF, "an engine fault in outer R's early SSAO and lights");
-    f.lit = g_frame;
+    f.lit = g_four_lit = g_frame;
     for (FourStats* st : {&f.st, &f.tot}) {
         ++st->lit;
         st->litMs += ms;
     }
 }
 void RightLightsRefused(const char* why) { FourWhyNot(GateF, why); }
+void OuterRBegin() {
+    if (!g_four.on || g_four.fwd != g_frame) return;
+    SetRight(true);
+    g_four_rightIn = true;
+}
+void OuterREnd() {
+    if (!g_four_rightIn) return;
+    g_four_rightIn = false;
+    SetRight(false);
+}
 void TestRight(const RightFns& fns) { g_rightFns = fns; }
 bool FourViewsWanted() { return g_four.on && On() && g_enabled; }
 bool FourMapOfR() {
@@ -9108,6 +9498,10 @@ TestFourState TestFourGet() {
                     g.whyFrame == g_frame ? g.why : g.watchBad};
     t.lit = s.lit;
     t.litGiven = s.litGiven;
+    t.fwd = s.fwd;
+    t.fwdDraws = s.fwdDraws;
+    t.fwdStops = g_four.g[GateF].stops;
+    t.fwdWhy = g_four.g[GateF].whyFrame == g_frame ? g_four.g[GateF].why : g_four.g[GateF].watchBad;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
     return t;
 }
@@ -9309,6 +9703,11 @@ bool BeforeTask(uint8_t* task, int group) {
         g_four.watchTask = task;
         if (g_four.watching) FourLookStart(vt == g_ltRenderVt);
     }
+    if (group == kOuterL && g_four.g[GateF].watch && g_phase3Vt && vt == g_phase3Vt && g_four_lit != g_frame) {
+        g_four.watching = EnsureGpu(Imm());
+        g_four.watchTask = task;
+        if (g_four.watching) FourLookStart(false, true);
+    }
     if (group == kOuterR && (g_rSkip.on || g_rSkip.gbuf == g_frame)) {
         bool skipR = false;
         Protect("BeforeTask", [&] { skipR = OuterRSkipTask(vt); });
@@ -9435,6 +9834,11 @@ void LiveFault(const char* where, unsigned long code) {
         t_step = step;
         return Fail(where, code);
     }
+    if (p.family && !fwdT) {  // the four views: outer L keeps what the pass drew, and the next frames go the old way
+        Guard([&] { FourKeepOuterL(c, mvrPart); });
+        g_four.fault = true;
+        FourStop("an exception at the end of the pass");
+    }
     t_pass = false;
     Guard([&] { ReleasePassRefs(p); });
     p = Pass{};
@@ -9513,7 +9917,7 @@ void AfterTask(uint8_t* task) {
             if (!g_four.watching || g_four.watchTask != task) return;
             g_four.watching = false;
             uintptr_t vt = 0;
-            if (hooks::TryRead(task, &vt, 8) && vt == g_phase1Vt) FourWatchEnd();
+            if (hooks::TryRead(task, &vt, 8) && (vt == g_phase1Vt || vt == g_phase3Vt)) FourWatchEnd(vt == g_phase1Vt ? GateG : GateF);
         }
     } watchEnd{task};
     if (g_p.part == PartNone || task != g_p.task) return;
@@ -9749,7 +10153,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             return true;
         }
         // In the corner layout outer's velocity pass draws on outer's conservative copy (its draws as they are).
-        if (g_curFocus < 0 && AnyThisFrame(g_velOut) && Cfg().mvrOuterVelCons) {
+        if (g_curFocus < 0 && AnyThisFrame(g_four_rightIn ? g_velRight : g_velOut) && Cfg().mvrOuterVelCons) {
             Protect("MapTargets (outer velocity)", [&] { vel = OuterVelocityDsv(rtv[0], dsv); });
             if (vel) {
                 for (UINT i = 0; i < n && i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) rtvOut[i] = rtv[i];
@@ -9819,14 +10223,20 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
                 NoteTail(n, rtv, dsv);
                 return;
             }
-            if (p.four) {  // the game's views as they are; only a draw there ends the four views (FourBeforeDraw)
-                if (!p.paused) ++p.pauses;
-                p.paused = true;
-                return;
-            }
             UINT tw = 0, th = 0, cw = 0, ch = 0;
-            const char* why = OtherWhy(n, rtv, dsv, tw, th, cw, ch);
-            if (!why && OtherMapped(n, rtv, dsv)) {  // view 1 drew them earlier in this pass: at once
+            const char* why = p.four && p.lt ? "" : OtherWhy(n, rtv, dsv, tw, th, cw, ch);
+            if (p.four) {  // the game's views as they are where the views cannot; only a draw there ends them (FourBeforeDraw)
+                if (!why) why = FourSize(c, tw, th, cw, ch);
+                if (why) {
+                    if (!p.paused) ++p.pauses;
+                    p.paused = true;
+                    p.otherWhy = why;
+                    return;
+                }
+                p.paused = false;
+                other = true;
+                ++p.otherMaps;
+            } else if (!why && OtherMapped(n, rtv, dsv)) {  // view 1 drew them earlier in this pass: at once
                 p.paused = false;
                 p.other = other = true;
                 OtherRows(c, tw, th, cw, ch);
@@ -9850,7 +10260,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
             }
         } else if (any && p.other) {  // outer's targets again
             p.other = false;
-            SetRows(c, 0, 0);
+            if (p.four)
+                FourSize(c, 0, 0, 0, 0);
+            else
+                SetRows(c, 0, 0);
         }
         if (any && p.paused) {
             p.paused = false;
@@ -9871,6 +10284,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
         bool failed = dsv && !*dsvOut;
         for (UINT i = 0; i < n && rtv; ++i) failed |= rtv[i] && !rtvOut[i];
         if (failed) {  // a view without its copy: no MVR for the rest (view 1 would land in slice 0)
+            if (p.four && p.live) FourStop("a forward target without a copy of four slices");
             EndMvr(c, false);
             return;
         }
