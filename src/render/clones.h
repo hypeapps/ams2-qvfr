@@ -150,7 +150,7 @@ bool IsClone(ID3D11Resource* res);
 void WantArray(ID3D11Resource* original, UINT slices = 2, bool outerSlice = false);
 // The four views of outer L's passes (mvr_pass, mvr_four_views): `original` (the engine's texture or already an array of
 // ours) gets an array of four slices at the next frame start, a smaller one is made again. `ownClones`: focus's clones of
-// it stay textures of their own, slices 1..3 are the pass's (else slices 1 and 2 are focus's clones as with three).
+// it stay textures of their own, slices 1..3 are the pass's (else slices 1 and 3 are focus L's and focus R's clones).
 // Render thread.
 void WantFourSlices(ID3D11Resource* original, bool ownClones);
 // Any thread, lock-free: `res` is an array whose slices from 1 on are no clones (WantFourSlices with ownClones).
@@ -164,8 +164,8 @@ void WantSceneSlices(ID3D11Resource* original);
 bool IsArray(ID3D11Resource* res);
 // Render thread (B20 K5): `res` is an array whose outer clone is its own slice 0; w, h: outer's corner of it.
 bool OuterSlice(ID3D11Resource* res, uint32_t* w = nullptr, uint32_t* h = nullptr);
-// Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, 2 focus R
-// with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
+// Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, the last one
+// focus R with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
 // w, h: focus's size of the slice clone (when not null and the result is not 0). B20 K5b: with DLSS SR running (the
 // focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices).
 int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr);

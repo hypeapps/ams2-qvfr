@@ -1472,9 +1472,9 @@ int CopyFor(ID3D11DeviceContext* c, ID3D11Resource* res) {
     // into that array, one that is not yet asks for it (made at the next frame start).
     const bool three = cornerMain && GbufSlices();
     ID3D11Texture2D* const fsArr = three && g_nativeOn ? FocusSliceArray(res, d, aw, ah) : nullptr;
-    // An array of four slices (the four views) has the slices this pass draws into in front: two, or three with focus's
-    // clones as slices 1 and 2.
-    const UINT own = d.ArraySize < 4 ? d.ArraySize : IsScratch(res) ? 2 : 3;
+    // An array of four slices (the four views): this pass draws into the first two, or with focus's clones as slices 1 and
+    // 3 into slice 0 and one of them.
+    const UINT own = d.ArraySize < 4 ? d.ArraySize : IsScratch(res) ? 2 : 4;
     const UINT slices = native ? own : fsArr ? DescOf(fsArr).ArraySize : three ? 3 : 2;
     if (three && g_nativeOn && !fsArr && t_pass && !g_p.forward && !(d.BindFlags & D3D11_BIND_DEPTH_STENCIL) &&
         d.SampleDesc.Count == 1 && d.MipLevels == 1)
@@ -1662,13 +1662,13 @@ bool OuterSize(ID3D11View* v) {
 }
 
 // B12 step 5: the slice view 1 of this pass draws into for copy cp: 2 in outer R's live forward pass on a three-slice
-// array of the game (slice 1 holds focus L's forward until focus L's group), and (B20 K5b) in outer R's G-buffer pass on
+// array of the game (the last one of an array of four; slice 1 holds focus L's forward until focus L's group), and (B20 K5b) in outer R's G-buffer pass on
 // the corner layout's three-slice copies (slice 1 holds focus L's G-buffer colors), else 1 (the forward pass's own
 // three-slice copies in K5b: they are bound with the G-buffer's depth copy). Outer R's live track pass on the game's
 // three-slice arrays: 2 as in the live forward pass.
 NvU32 SliceFor(const Copy& cp) {
     if (g_p.eye != 1 || cp.slices < 3) return 1;
-    return !g_p.forward || ((g_p.live || g_p.lt) && cp.native) ? 2 : 1;
+    return cp.family || !g_p.forward || ((g_p.live || g_p.lt) && cp.native) ? cp.slices - 1 : 1;
 }
 // The slice of cp's array that is focus's clone for the pass's eye (0: a clone of its own; only three-slice arrays).
 int FocusSliceOfCopy(const Copy& cp) {
@@ -6044,7 +6044,9 @@ bool SliceDesc(D3D11_DEPTH_STENCIL_VIEW_DESC& d, UINT slice) {
 // (four_views.h), each into its slice through its viewport. Slices 0 and 1 are outer's and focus L's as without them, so at
 // any trouble the rest of the pass goes on the old way in the same copies (FourFallBack) and outer R records and draws its
 // own passes in its group: no frame misses an object.
-constexpr UINT kFourSlice[4] = {0, 3, 1, 2};  // by view
+// Each eye's outer and focus lie next to each other, so a pass of one eye finds its two views in two slices from kRightBase on.
+constexpr UINT kRightBase = 2;
+constexpr UINT kFourSlice[4] = {0, kRightBase, 1, kRightBase + 1};  // by view
 constexpr int kFourTex = (int)mvrps::kTextures * 3;  // t21..t38
 // After a stop the passes go the old way for kFourPause frames, twice as many after each further stop, at most kFourPauseMax;
 // kFourGood good frames in a row begin with the short pause again. kFourSoftRun: soft stops in a row that count as a stop.

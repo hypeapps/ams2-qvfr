@@ -303,7 +303,7 @@ bool GetOuterRSkip();
 // and CPhase1Render draw outer R and focus R too, by instancing on any card (four_views.h, mvr_eyes.h). Outer R's group then
 // skips the recording and the rendering of both (CLiveTrackBuildCommandThread, CPhase1BuildCommandThread) and gets its
 // images in the place of CPhase1Render; focus R gets outer's as with outer R's own pass. CPhase3Render stays per eye.
-// - Copies: arrays of four slices (outer L, focus L, focus R, outer R), the game's own ones (clones::WantFourSlices) or, in
+// - Copies: arrays of four slices (outer L, focus L, outer R, focus R), the game's own ones (clones::WantFourSlices) or, in
 //   the corner layout and without mvr_native_targets, the module's.
 // - The live track pass draws all four maps; where focus's maps are not made from outer's pass (DLSS SR, outer in its own
 //   clones) the two outers', and focus R's early run (EarlyMap) moves into outer L's group (FourMapOfR).

@@ -289,7 +289,7 @@ int Slice(ID3D11Resource* r, int eye, uint32_t* w, uint32_t* h) {
     if (!IsArray(r) || !IsLt(r)) return 0;
     if (w) *w = g_w->game.lw;
     if (h) *h = g_w->game.lh;
-    return eye == 1 ? 2 : 1;
+    return eye == 1 ? 3 : 1;
 }
 ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
     r = Original(r);

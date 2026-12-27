@@ -2285,9 +2285,9 @@ int RunClones() {
                        "four slices, own clones: focus writes its textures, slices 1 to 3 keep the pass's images");
             else
                 expect(eyeTex[0] == arr4 && eyeTex[1] == arr4 && cl::FocusSlice(arr4, 0) == 1 &&
-                           cl::FocusSlice(arr4, 1) == 2 && slicePixel(arr4, 1) == kL && slicePixel(arr4, 2) == kR &&
-                           slicePixel(arr4, 3) == kPass,
-                       "four slices: focus L writes slice 1, focus R slice 2, slice 3 keeps the pass's image");
+                           cl::FocusSlice(arr4, 1) == 3 && slicePixel(arr4, 1) == kL && slicePixel(arr4, 3) == kR &&
+                           slicePixel(arr4, 2) == kPass,
+                       "four slices: focus L writes slice 1, focus R slice 3, slice 2 keeps the pass's image");
             expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: focus leaves slice 0");
             // Asked again: the same array stays.
             cl::WantFourSlices(arr4, own != 0);

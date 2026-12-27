@@ -97,8 +97,9 @@ struct Tex {
     ID3D11Texture2D* twin[2] = {};
     bool twinWanted[2] = {};  // made at the next frame start
     // B12 step 5 (mvr_ms_slices): clone[Focus] (and the twin) is res itself, a three-slice array of ours: focus L's
-    // views see slice `slice`, the twin's slice + 1, in focus's size sw x sh. 0: a texture of its own.
-    int slice = 0;
+    // views see slice `slice`, the twin's slice `twinSlice` (the last one of the array), in focus's size sw x sh. 0: a
+    // texture of its own.
+    int slice = 0, twinSlice = 0;
     uint32_t sw = 0, sh = 0;
     // B20 K5 (WantArray with outerSlice): clone[Outer] is res itself too, its views (the engine's kind: slice 0) in
     // outer's size osw x osh, the corner at the top left (outer smaller than the game's size).
@@ -995,7 +996,7 @@ UINT SliceOfLocked(const Tex& t, Set si, ID3D11Texture2D* clone, bool twin) {
     // B20 K5b with DLSS SR: the focus scene clone's own array (the twin is the same array).
     if (si == FocusScene && t.sslice && clone && clone == t.clone[FocusScene]) return twin ? 2u : 1u;
     if (KindOf(si) != Focus || !t.slice || (ID3D11Resource*)clone != t.res) return 0;
-    return (UINT)(twin ? t.slice + 1 : t.slice);
+    return (UINT)(twin ? t.twinSlice : t.slice);
 }
 
 // A view of `clone` made for the engine's view v: noted as v's translation back, and with its sizes for the viewport
@@ -1179,12 +1180,13 @@ bool BuildSetLocked(ID3D11Device* dev, Set si, int& clones, double& mb) {
             c = shared;
             ++sharedN;
         } else if (ID3D11Texture2D* arr = si == Focus ? SliceArrayLocked(t, d) : nullptr) {
-            // B12 step 5: focus's clone is slice 1 of the array (the twin slice 2), its corner in focus's size. B20 K5:
+            // B12 step 5: focus's clone is slice 1 of the array (the twin the last one), its corner in focus's size. B20 K5:
             // also at the game's size (before the identity set: the slice, not slice 0). The live track map's targets
             // (MVR's live track pass) at the game's size: the whole slice.
             c = arr;
             c->AddRef();  // the clone's reference, released like a clone of its own
             t.slice = 1;
+            t.twinSlice = (int)DescOf(arr).ArraySize - 1;
             t.sw = d.Width;
             t.sh = d.Height;
             ++sliced;
@@ -2393,7 +2395,7 @@ ID3D11Resource* MapResLocked(ID3D11Resource* r, const char* method, void* caller
                 else
                     Log("Clones: B12 slices: a focus group's %s from %s takes %s, whose focus clone is slice %d of its "
                         "array, as a resource (%s)",
-                        method, Where(caller).c_str(), TexName(t), eye == 1 && t.twin[0] ? t.slice + 1 : t.slice,
+                        method, Where(caller).c_str(), TexName(t), eye == 1 && t.twin[0] ? t.twinSlice : t.slice,
                         resolve ? "resolved from that slice"
                         : copy  ? "copied in that slice"
                                 : "the call sees slice 0, not focus's");
@@ -4173,7 +4175,7 @@ int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w, uint32_t* h) {
             return;
         }
         if (!t.slice || !t.clone[Focus]) return;
-        out = eye == 1 && t.twin[0] ? t.slice + 1 : t.slice;
+        out = eye == 1 && t.twin[0] ? t.twinSlice : t.slice;
         if (w) *w = t.sw;
         if (h) *h = t.sh;
     });
