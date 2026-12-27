@@ -48,6 +48,11 @@ int RunInstancingPerf();                                       // instancing_tes
 int RunInstancingPatchDir(const std::string& dir, bool verbose);  // instancing_test.cpp
 int RunFourViewsTests(bool debug);                             // four_views_test.cpp
 int RunFourViewsPerf();                                        // four_views_test.cpp
+int RunEyesVsDir(const std::string& dir, int part, int parts, unsigned vendor, bool verbose);  // eyes_test.cpp
+int RunEyesPsDir(const std::string& dir, int part, int parts, unsigned vendor, bool verbose);  // eyes_test.cpp
+int RunEyesPairs(const std::string& dir, const std::string& list, int part, int parts, unsigned vendor,
+                 bool verbose);  // eyes_test.cpp
+int RunEyesCase();               // eyes_test.cpp
 int RunPsPatchTests(bool debug, unsigned vendor = 0);                     // ps_patch_test.cpp
 int RunPsPatchDir(const std::string& dir, const std::string& outDir, bool verbose, unsigned vendor = 0);  // ps_patch_test.cpp
 int RunMsDimsTests(bool debug);                                                      // ps_patch_test.cpp
@@ -1610,6 +1615,9 @@ int main(int argc, char** argv) {
             "qvfr_mvr_test --instancing [--debug] [--skip-perf]   (the patches for cards without MVR, NVIDIA and AMD)\n"
             "qvfr_mvr_test --instancing --patch-dir DIR | --ps-dir DIR\n"
             "qvfr_mvr_test --four-views [--debug] [--skip-perf]   (both eyes' outer and focus in one pass)\n"
+            "qvfr_mvr_test --four-views --patch-dir DIR | --ps-dir DIR | --pairs-dir DIR --pairs FILE\n"
+            "              [--part N --parts N] [--vendor nvidia|amd] [--verbose]   (the patches for that pass over a capture's\n"
+            "              shaders; FILE: lines \"pass vs ps draws\")\n"
             "qvfr_mvr_test --ps-patch [--debug]   (B9b: the pixel shader patch with MVR)\n"
             "qvfr_mvr_test --ps-dir DIR [--ps-out DIR] [--verbose]   (B9b: the patch over ps_*.dxbc of a capture)\n");
         return 0;
@@ -1627,8 +1635,17 @@ int main(int argc, char** argv) {
         return failed | (HasArg(argc, argv, "--skip-perf") ? 0 : RunInstancingPerf());
     }
 
+    if (HasArg(argc, argv, "--four-views")) {
+        const std::string vsDir = ArgStr(argc, argv, "--patch-dir"), eyesPsDir = ArgStr(argc, argv, "--ps-dir"),
+                          pairsDir = ArgStr(argc, argv, "--pairs-dir"), card = ArgStr(argc, argv, "--vendor");
+        const int part = ArgInt(argc, argv, "--part", 0), parts = std::max(1, ArgInt(argc, argv, "--parts", 1));
+        const unsigned vendor = card == "nvidia" ? 0x10DE : card == "amd" ? 0x1002 : 0;
+        if (!vsDir.empty()) return RunEyesVsDir(vsDir, part, parts, vendor, g_verbose);
+        if (!eyesPsDir.empty()) return RunEyesPsDir(eyesPsDir, part, parts, vendor, g_verbose);
+        if (!pairsDir.empty()) return RunEyesPairs(pairsDir, ArgStr(argc, argv, "--pairs"), part, parts, vendor, g_verbose);
+    }
     if (HasArg(argc, argv, "--four-views"))
-        return RunFourViewsTests(debug) | (HasArg(argc, argv, "--skip-perf") ? 0 : RunFourViewsPerf());
+        return RunFourViewsTests(debug) | RunEyesCase() | (HasArg(argc, argv, "--skip-perf") ? 0 : RunFourViewsPerf());
 
     NvAPI_Status st = NvAPI_Initialize();
     if (st != NVAPI_OK) {
