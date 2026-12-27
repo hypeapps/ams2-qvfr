@@ -460,6 +460,7 @@ thread_local ID3D11Resource* t_endRes = nullptr;  // referenced: the RTV may be 
 // Convergence reads (SetFixationSink): outer L's linear depth, found at its G-buffer bind (three targets, the third R32,
 // as bound after the clones' and MVR's maps), read round the aim at its CEndEye.
 std::atomic<FixationSink> g_fixSink{nullptr};
+std::atomic<GroupsSink> g_groupsSink{nullptr};
 std::mutex g_fixM;  // the aim and the far plane
 bool g_fixAimValid = false;
 float g_fixAim[2] = {};
@@ -2561,6 +2562,14 @@ void ReadFixation(FixationRequest& f) {
 }
 
 void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
+    if (const GroupsSink sink = g_groupsSink.load(std::memory_order_relaxed)) {
+        bool first = false;
+        Safe("CBeginEye (first)", [&] {
+            std::lock_guard lock(g_m);
+            first = g_graph.ok && Find(g_graph.begin, task) == OuterL;
+        });
+        if (first) sink();
+    }
     Safe("CBeginEye", [&] {
         std::lock_guard lock(g_m);
         int g = Find(g_graph.begin, task);
@@ -3755,9 +3764,12 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             g_fovY[i] = std::fabs(std::atan(e.b) - std::atan(e.t));
             g_fovY[2 + i] = std::fabs(std::atan(e.fb) - std::atan(e.ft));
         }
+        if (g_graph.ok) {
+            if (g_window.frame == g_frameNo) --g_st.bySource[g_window.src];  // placed again in this frame
+            ++g_st.bySource[src];
+        }
         g_window.frame = g_frameNo;
         g_window.src = src;
-        if (g_graph.ok) ++g_st.bySource[src];
         if (g_shotFrame) ShotRectsLocked(g_window.eye);
         fw.src = src;
         fw.x0 = g_window.eye[0].x0;
@@ -4105,6 +4117,8 @@ void LogStats(bool totals) {
 }
 
 void SetFixationSink(FixationSink sink) { g_fixSink.store(sink, std::memory_order_relaxed); }
+
+void SetGroupsSink(GroupsSink sink) { g_groupsSink.store(sink, std::memory_order_relaxed); }
 
 void SetFixationAim(bool valid, float tanX, float tanY) {
     std::lock_guard lock(g_fixM);

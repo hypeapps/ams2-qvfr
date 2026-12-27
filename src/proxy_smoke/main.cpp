@@ -103,6 +103,8 @@
 //   --xr-gaze-layers                  without SteamVR: which implicit OpenXR layers move below ours (test manifests)
 //   --gaze-sync                       without SteamVR and without the proxy DLL: when the layer syncs for the gaze, on
 //                                     made-up runtimes (gaze_sync_smoke.cpp)
+//   --gaze-thread                     without SteamVR and without the proxy DLL: the gaze lookup on its own thread
+//                                     (gaze_thread_smoke.cpp)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
 //   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
@@ -3111,6 +3113,7 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--gaze-sync")) return RunGazeSync();
+        else if (!strcmp(argv[i], "--gaze-thread")) return RunGazeThread();
         else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;

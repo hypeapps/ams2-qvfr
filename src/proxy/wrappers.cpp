@@ -29,6 +29,7 @@
 #include "runtime.h"
 #include "ini_config.h"
 #include "vr_system.h"
+#include "xr_layer.h"
 
 namespace qvfr {
 
@@ -213,6 +214,7 @@ public:
         static callers::Site site{"IVRSystem::GetEyeToHeadTransform"};
         callers::Note(site);
         vr::HmdMatrix34_t m = SystemWrapBase::GetEyeToHeadTransform(eye);
+        if (eye == vr::Eye_Right) xrlayer::EyesAsked();
         frame::NoteEyeToHead(eye, m);
         Guarded("GetEyeToHeadTransform", [&] {
             const auto& a = m.m;

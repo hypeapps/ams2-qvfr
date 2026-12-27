@@ -1240,6 +1240,15 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
     });
 }
 
+void OnEyeGroups() {
+    if (!xrlayer::EyeGroupsBegin()) return;
+    Guarded("eye groups (gaze)", [&] {
+        std::lock_guard lock(g_mutex);
+        XrGaze(g_cur.gaze);
+        g_cur.window = quad::SetGaze(g_cur.gaze.ok, g_cur.gaze.ndcL, g_cur.gaze.ndcR, g_bench != Bench::Idle);
+    });
+}
+
 void FilterLastPoses(vr::TrackedDevicePose_t* render, uint32_t nRender, vr::TrackedDevicePose_t* game, uint32_t nGame) {
     Guarded("GetLastPoses (filter)", [&] {
         std::lock_guard lock(g_mutex);

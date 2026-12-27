@@ -23,6 +23,9 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
 void FilterLastPoses(vr::TrackedDevicePose_t* render, uint32_t nRender, vr::TrackedDevicePose_t* game, uint32_t nGame);
 void FilterDevicePoses(vr::ETrackingUniverseOrigin origin, vr::TrackedDevicePose_t* poses, uint32_t n);
 void OnSetTrackingSpace(vr::ETrackingUniverseOrigin origin);
+// The frame's first eye group begins (quad::SetGroupsSink): a gaze that was looked up on a thread of its own since
+// WaitGetPoses returned places the focus window again.
+void OnEyeGroups();
 
 void OnSubmit(vr::EVREye eye, const vr::Texture_t* tex, const vr::VRTextureBounds_t* bounds, vr::EVRSubmitFlags flags,
               vr::EVRCompositorError err, double durMs);

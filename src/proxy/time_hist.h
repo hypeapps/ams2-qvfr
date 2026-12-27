@@ -24,6 +24,7 @@ public:
         sum_ += ms;
         ++count_;
     }
+    double Mean() const { return count_ ? sum_ / (double)count_ : 0; }
     // The upper edge of the bucket with quantile `q`; the longest one when it is past the buckets.
     double Quantile(double q) const {
         uint64_t left = (uint64_t)(q * (double)count_);
@@ -38,7 +39,7 @@ public:
         if (!count_) return "none";
         char buf[128];
         snprintf(buf, sizeof(buf), "%llux mean %.3f p50 %.3f p99 %.3f max %.3f", (unsigned long long)count_,
-                 sum_ / (double)count_, Quantile(0.5), Quantile(0.99), max_);
+                 Mean(), Quantile(0.5), Quantile(0.99), max_);
         return buf;
     }
 };

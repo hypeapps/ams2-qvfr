@@ -22,6 +22,11 @@ struct Gaze {
 bool Loaded();            // a loader negotiated with the layer in this process
 bool GazeAttached();      // the gaze action set is attached to the current session
 bool ReadGaze(Gaze& out); // the newest located gaze; false when the layer has none (not loaded, not attached)
+// Render thread, every frame: the game got the right eye's transform (its last OpenXR call before the eye groups), and the
+// first eye group begins. Between them the gaze lookup may run on a thread of its own (gaze_thread.h); true: ReadGaze has
+// this frame's gaze only now.
+void EyesAsked();
+bool EyeGroupsBegin();
 double DisplayPeriodMs(); // predictedDisplayPeriod of the last xrWaitFrame (0 = none yet)
 // Running totals of the session's xrWaitFrame display times: the refreshes they span and those the runtime showed an
 // older frame in (a frame came later than one refresh after the previous one). With frame generation (framegen.h) the

@@ -22,6 +22,7 @@
 #include "fps_hud.h"
 #include "framegen.h"
 #include "gaze_sync.h"
+#include "gaze_thread.h"
 #include "runtime.h"
 #include "time_hist.h"
 
@@ -96,6 +97,12 @@ struct Session {
     // nothing about the cost, so those are apart.
     TimeHist appSyncMs, ownSyncMs, idleSyncMs, lookupMs;
     TimeHist newerMs{0.1};                   // from OpenComposite's last query to the layer's sync
+    // The lookup on the gaze thread (gaze_thread.h).
+    LatePlaces late;
+    XrTime lateTime = 0;                     // this frame's display time
+    bool lateOff = false;                    // given up for this session
+    uint64_t threaded = 0, notReady = 0;     // frames that left it to the thread, those without its result in time
+    TimeHist threadMs, spareMs;              // the lookup there; from its end to the first eye group
     std::string endFrameSig;                 // layer layout of the last logged xrEndFrame
     int endFrameLogs = 0;
     double statsMs = 0;
@@ -110,11 +117,16 @@ std::atomic<uint64_t> g_refreshes{0}, g_repeated{0};
 hud::Dispatch g_hudApi;
 hud::Overlay g_hud;
 bool g_shouldRender = false;
+GazeThread g_gazeThread;
 
 constexpr double kOwnSyncAfterMs = 50;  // no xrSyncActions with the game's input for this long: we sync ourselves
 // OpenComposite's query gets the last sync's result while that is younger than this: the layer's own syncs come at least
 // every GazeSync::kEveryMs, and without the gaze the query itself is let through that often.
 constexpr double kQueryAnswerMs = 1.5 * GazeSync::kEveryMs;
+// The lookup goes to the gaze thread when it takes this long on average, and comes back for the rest of the session once
+// this share of its frames (after so many) had no result at the first eye group.
+constexpr double kThreadFromMs = 0.05, kThreadLateShare = 0.05;
+constexpr uint64_t kThreadJudgedFrames = 500;
 constexpr double kSampleForMs = 60000, kSampleEveryMs = 500;  // gaze samples in the log after the first gaze
 
 const char* R(XrResult r) {
@@ -231,6 +243,7 @@ void LogSystem(XrSystemId sys) {
 }
 
 void ResetSession() {
+    g_gazeThread.Quiet();
     g_hud.Stop();  // destroy its swapchain before the session/VIEW space disappear
     g_shouldRender = false;
     g_periodNs = 0;
@@ -260,6 +273,11 @@ void LogSessionStats(const char* why) {
         s.number, !s.attached || s.gazeSync.GetMode() == GazeSync::Mode::OnDemand ? "once a second" : "every frame",
         s.gazeSync.Movements(), s.gazeSync.Jumps(), (unsigned long long)s.answered, s.newerMs.Text().c_str(),
         s.appSyncMs.Text().c_str(), s.ownSyncMs.Text().c_str(), s.idleSyncMs.Text().c_str(), s.lookupMs.Text().c_str());
+    if (s.threaded)
+        Log("OpenXR layer: session %d: gaze thread%s: %llu frames, not ready at the first eye group in %llu; ms: lookup %s; "
+            "ready before the group by %s",
+            s.number, s.lateOff ? " (off)" : "", (unsigned long long)s.threaded, (unsigned long long)s.notReady,
+            s.threadMs.Text().c_str(), s.spareMs.Text().c_str());
 }
 
 XrResult Sync(Session& s, const XrActionsSyncInfo& info, TimeHist& hist) {
@@ -317,20 +335,6 @@ bool LocateGaze(Session& s, XrTime time, XrSpaceLocation& loc) {
     return false;
 }
 
-// The unit vector a pose looks along: (0, 0, -1) rotated by its orientation, v' = v + 2 q.xyz x (q.xyz x v + w v).
-bool Forward(const XrQuaternionf& q, double d[3]) {
-    const double v[3] = {0, 0, -1};
-    const double t[3] = {q.y * v[2] - q.z * v[1] + q.w * v[0], q.z * v[0] - q.x * v[2] + q.w * v[1],
-                         q.x * v[1] - q.y * v[0] + q.w * v[2]};
-    d[0] = v[0] + 2 * (q.y * t[2] - q.z * t[1]);
-    d[1] = v[1] + 2 * (q.z * t[0] - q.x * t[2]);
-    d[2] = v[2] + 2 * (q.x * t[1] - q.y * t[0]);
-    const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (len <= 1e-6) return false;
-    for (int i = 0; i < 3; ++i) d[i] /= len;
-    return true;
-}
-
 GazeLook LookUp(Session& s, XrTime time, XrSpaceLocation& loc) {
     GazeLook l;
     XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -369,32 +373,9 @@ void LogSyncChange(const Session& s, GazeSync::Change change) {
     }
 }
 
-// After xrWaitFrame: our own sync, unless OpenComposite syncs the game's input itself, then the gaze at the display time.
-void UpdateGaze(XrSession session, XrTime time) {
-    Session& s = g_s;
-    if (session != s.h || !s.attached || !s.gazeSpace || !s.viewSpace) return;
+// A lookup's result, as ReadGaze gives it.
+void Deliver(Session& s, const GazeLook& look, const XrSpaceLocation& loc) {
     const double now = NowMs();
-    const bool sync = (s.lastAppSyncMs < 0 || now - s.lastAppSyncMs > kOwnSyncAfterMs) && s.gazeSync.Due(now);
-    const bool compare = sync && s.gazeSync.Compares();
-    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-    GazeLook before;
-    if (compare) before = LookUp(s, time, loc);
-    if (sync) {
-        std::vector<XrActiveActionSet> sets = s.appSets;  // keep OpenComposite's sets active as it last asked
-        sets.push_back({g_set, XR_NULL_PATH});
-        XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-        si.countActiveActionSets = (uint32_t)sets.size();
-        si.activeActionSets = sets.data();
-        const XrResult r = Sync(s, si, s.ownSyncMs);
-        if (s.lastQueryMs >= 0 && now - s.lastQueryMs < kOwnSyncAfterMs) s.newerMs.Add(now - s.lastQueryMs);
-        if (s.ownSyncs++ == 0)
-            Log("OpenXR layer: session %d: OpenComposite syncs no input of the game, the layer syncs itself (with %zu of "
-                "OpenComposite's sets): %d (%s)",
-                s.number, s.appSets.size(), (int)r, R(r));
-    }
-    const GazeLook look = LookUp(s, time, loc);
-    if (sync) LogSyncChange(s, s.gazeSync.Synced(now, s.lastSync == XR_SUCCESS, compare ? &before : nullptr, look));
-    else s.gazeSync.Skipped(look.active);
     Gaze g;
     g.seq = s.waits;
     if (!look.active) ++s.gazeInactive;
@@ -432,6 +413,62 @@ void UpdateGaze(XrSession session, XrTime time) {
     {
         std::lock_guard lock(g_gm);
         g_gaze = g;
+    }
+}
+
+// The thread's lookup of this frame, or, when it was not ready at the first eye group, of the frame before.
+bool DeliverLate(Session& s, uint64_t frame, double* doneMs = nullptr) {
+    GazeThread::Result r;
+    if (!g_gazeThread.Take(frame, r)) return false;
+    s.threadMs.Add(r.ms);
+    s.gazeSync.Skipped(r.look.active);
+    Deliver(s, r.look, r.loc);
+    if (doneMs) *doneMs = r.doneMs;
+    return true;
+}
+
+// Whether this frame's lookup may go to the gaze thread. A gaze located through LOCAL takes more calls, and a layer of
+// another maker below ours may not expect a second thread.
+bool WantsThread(const Session& s, bool sync) {
+    return !sync && !s.lateOff && s.gazeSync.GetMode() == GazeSync::Mode::OnDemand && !s.gazeViaLocal &&
+           s.lookupMs.Mean() >= kThreadFromMs && !runtime::MovedLayerHasGaze();
+}
+
+// After xrWaitFrame: our own sync, unless OpenComposite syncs the game's input itself, then the gaze at the display time,
+// here or on the gaze thread.
+void UpdateGaze(XrSession session, XrTime time) {
+    Session& s = g_s;
+    if (session != s.h || !s.attached || !s.gazeSpace || !s.viewSpace) return;
+    const double now = NowMs();
+    const bool sync = (s.lastAppSyncMs < 0 || now - s.lastAppSyncMs > kOwnSyncAfterMs) && s.gazeSync.Due(now);
+    DeliverLate(s, s.waits - 1);
+    if (s.late.Plan(WantsThread(s, sync))) {
+        s.lateTime = time;
+        if (s.threaded++ == 0)
+            Log("OpenXR layer: session %d: the gaze lookup goes to a thread of its own (it took %.3f ms of the game's)",
+                s.number, s.lookupMs.Mean());
+    } else {
+        const bool compare = sync && s.gazeSync.Compares();
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        GazeLook before;
+        if (compare) before = LookUp(s, time, loc);
+        if (sync) {
+            std::vector<XrActiveActionSet> sets = s.appSets;  // keep OpenComposite's sets active as it last asked
+            sets.push_back({g_set, XR_NULL_PATH});
+            XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
+            si.countActiveActionSets = (uint32_t)sets.size();
+            si.activeActionSets = sets.data();
+            const XrResult r = Sync(s, si, s.ownSyncMs);
+            if (s.lastQueryMs >= 0 && now - s.lastQueryMs < kOwnSyncAfterMs) s.newerMs.Add(now - s.lastQueryMs);
+            if (s.ownSyncs++ == 0)
+                Log("OpenXR layer: session %d: OpenComposite syncs no input of the game, the layer syncs itself (with %zu of "
+                    "OpenComposite's sets): %d (%s)",
+                    s.number, s.appSets.size(), (int)r, R(r));
+        }
+        const GazeLook look = LookUp(s, time, loc);
+        if (sync) LogSyncChange(s, s.gazeSync.Synced(now, s.lastSync == XR_SUCCESS, compare ? &before : nullptr, look));
+        else s.gazeSync.Skipped(look.active);
+        Deliver(s, look, loc);
     }
     const int interval = Cfg().statsIntervalS;
     if (s.statsMs == 0) s.statsMs = now;
@@ -506,6 +543,7 @@ XrResult XRAPI_CALL HookDestroyInstance(XrInstance instance) {
     framegen::SessionGone();
     Guarded("xr DestroyInstance", [&] {
         std::lock_guard lock(g_m);
+        g_gazeThread.Stop();
         Log("OpenXR layer: xrDestroyInstance");
         if (g_s.h) LogSessionStats("at instance end");
         g_hud.Stop();
@@ -1109,6 +1147,43 @@ bool ReadGaze(Gaze& out) {
     std::lock_guard lock(g_gm);
     out = g_gaze;
     return out.seq != 0;
+}
+
+void EyesAsked() {
+    if (!g_loaded.load()) return;
+    Guarded("xr gaze thread (start)", [&] {
+        std::lock_guard lock(g_m);
+        Session& s = g_s;
+        if (!s.late.Eyes()) return;
+        if (!g_gazeThread.Start({s.waits, s.h, g_action, s.gazeSpace, s.viewSpace, s.lateTime, g_next.getActionStatePose,
+                                 g_next.locateSpace})) {
+            s.lateOff = true;
+            Log("OpenXR layer: no thread for the gaze lookup; it stays on the game's");
+        }
+    });
+}
+
+bool EyeGroupsBegin() {
+    if (!g_loaded.load()) return false;
+    bool fresh = false;
+    Guarded("xr gaze thread (result)", [&] {
+        std::lock_guard lock(g_m);
+        Session& s = g_s;
+        if (!s.late.Groups()) return;
+        double doneMs = 0;
+        fresh = DeliverLate(s, s.waits, &doneMs);
+        if (fresh) {
+            s.spareMs.Add(NowMs() - doneMs);
+            return;
+        }
+        ++s.notReady;
+        if (s.threaded < kThreadJudgedFrames || (double)s.notReady < kThreadLateShare * (double)s.threaded) return;
+        s.lateOff = true;
+        Log("OpenXR layer: session %d: the gaze thread was late in %llu of %llu frames; the lookup is the game's thread's "
+            "again",
+            s.number, (unsigned long long)s.notReady, (unsigned long long)s.threaded);
+    });
+    return fresh;
 }
 
 }  // namespace qvfr::xrlayer
