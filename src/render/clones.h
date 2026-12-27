@@ -116,6 +116,7 @@ bool SwappedIn(Set set);
 // (clones without a twin stay shared). Original() of a twin is the engine's texture.
 // Render thread, at the start of each eye group: the focus eye of the work that follows (0 L, 1 R).
 void SetFocusEye(int eye);
+int FocusEye();
 // B20 K4: with DLSS SR running in this frame (SetSrActive) the twin is of the focus scene clone when the texture has one
 // (CloneOf(…, FocusScene) and the focus scene set's swap give it to eye 1 too), else of the focus clone.
 // Render thread: `original`'s focus clone gets a twin at the next frame start (no-op without a focus clone).
@@ -147,6 +148,13 @@ bool IsClone(ID3D11Resource* res);
 // array is the array too: outer's swapped fields and views are like the engine's (slice 0), the size fields and the
 // viewport check say outer's size (the corner at the top left of slice 0). Focus's clones are slices 1 and 2 as above.
 void WantArray(ID3D11Resource* original, UINT slices = 2, bool outerSlice = false);
+// The four views of outer L's passes (mvr_pass, mvr_four_views): `original` (the engine's texture or already an array of
+// ours) gets an array of four slices at the next frame start, a smaller one is made again. `ownClones`: focus's clones of
+// it stay textures of their own, slices 1..3 are the pass's (else slices 1 and 2 are focus's clones as with three).
+// Render thread.
+void WantFourSlices(ID3D11Resource* original, bool ownClones);
+// Any thread, lock-free: `res` is an array whose slices from 1 on are no clones (WantFourSlices with ownClones).
+bool IsScratchArray(ID3D11Resource* res);
 // B20 K5b with DLSS SR (docs/mvr.md): `original`'s focus scene clone becomes a three-slice array of ours (single-sample,
 // one mip, focus's render size) when the clones are made again at the next frame start. Focus L's swapped fields and
 // translated views see slice 1, focus R's (its twin, no memory of its own) slice 2; slice 0 is the MVR pass's scratch

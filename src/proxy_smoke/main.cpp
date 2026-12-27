@@ -2207,6 +2207,101 @@ int RunClones() {
     expect(cl::TestGet().arrays == 0 && !cl::IsArray(arr3), "slices: no array left");
     cl::Shutdown();
 
+    // Scenario 4c (MVR four views): an array of four slices from the engine's texture and from arrays of two and three
+    // slices, with focus's clones as textures of their own (the G-buffer) and as slices 1 and 2 (the live track map).
+    for (int own = 0; own < 2; ++own)
+        for (UINT from : {1u, 2u, 3u}) {
+            const int before = bad;
+            cl::SetSizes(64, 48, 64, 48, 32, 24);
+            ID3D11Texture2D* texV = tex(64, 48);
+            ID3D11RenderTargetView* rtvV = rtv(texV);
+            FakeObj V;
+            V.at<void*>(0x58) = texV;
+            V.at<void*>(0x80) = rtvV;
+            V.at<const char*>(0xf0) = "Fake V";
+            V.at<uint16_t>(0x68) = 64;
+            V.at<uint16_t>(0x6a) = 48;
+            cl::TestRegister(false, &V);
+            for (int f = 0; f < 17; ++f) {
+                cl::OnFrameStart(ctx, true);
+                if (f == 16) break;
+                cl::BeginGroup(ctx, cl::Outer);
+                ctx->ClearRenderTargetView(rtvV, green);
+                cl::EndGroup(ctx);
+                cl::BeginGroup(ctx, cl::Focus);
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), blue);
+                cl::EndGroup(ctx);
+            }
+            expect(cl::TestGet().phase == 2 && cl::TestGet().clones[1] == 1, "four slices: ready with V's focus clone");
+            if (from > 1) {
+                cl::WantArray(texV, from);
+                cl::OnFrameStart(ctx, true);
+                cl::WantTwin(V.at<ID3D11Texture2D*>(0x58));
+                cl::OnFrameStart(ctx, true);
+                expect(arraySize(V.at<ID3D11Texture2D*>(0x58)) == from, "four slices: the smaller array first");
+            }
+            ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), red);  // what slice 0 has to keep
+            ID3D11Texture2D* const small4 = V.at<ID3D11Texture2D*>(0x58);
+            cl::WantFourSlices(small4, own != 0);
+            expect(V.at<void*>(0x58) == small4, "four slices: nothing changes before the frame start");
+            cl::OnFrameStart(ctx, true);
+            ID3D11Texture2D* const arr4 = V.at<ID3D11Texture2D*>(0x58);
+            expect(arr4 != texV && arr4 != small4 && cl::IsArray(arr4) && arraySize(arr4) == 4 && size(arr4) == size(texV) &&
+                       cl::TestGet().arrays == 1 && resOf(V.at<void*>(0x80)) == arr4,
+                   "four slices: one array of four slices in the fields");
+            expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: slice 0 keeps the contents");
+            expect(cl::IsScratchArray(arr4) == (own != 0) && !cl::IsScratchArray(texV), "four slices: scratch or not");
+            cl::WantTwin(arr4);
+            cl::OnFrameStart(ctx, true);
+            expect(cl::HasTwin(arr4), "four slices: focus R's twin");
+            // What the pass writes into the slices from 1 on, and focus's own groups.
+            ID3D11RenderTargetView* rest = nullptr;
+            const CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2DARRAY, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1, 3);
+            const float grey[4] = {0.0f, 1.0f, 1.0f, 1.0f};
+            expect(SUCCEEDED(dev->CreateRenderTargetView(arr4, &rd, &rest)), "four slices: a view of slices 1 to 3");
+            {
+                cl::RawScope raw;
+                if (rest) ctx->ClearRenderTargetView(rest, grey);
+            }
+            ID3D11Texture2D* eyeTex[2] = {};
+            for (int eye = 0; eye < 2; ++eye) {
+                cl::SetFocusEye(eye);
+                expect(cl::FocusEye() == eye, "four slices: the focus eye that is set");
+                eyeTex[eye] = cl::CloneOf(arr4, cl::Focus);
+                cl::BeginGroup(ctx, cl::Focus);
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), eye ? green : blue);
+                cl::EndGroup(ctx);
+            }
+            cl::SetFocusEye(0);
+            const uint32_t kL = 0xFFFF0000u, kR = 0xFF00FF00u, kPass = 0xFFFFFF00u;
+            if (own)
+                expect(eyeTex[0] && eyeTex[1] && eyeTex[0] != arr4 && eyeTex[1] != arr4 && eyeTex[0] != eyeTex[1] &&
+                           size(eyeTex[0]) == std::make_pair(32u, 24u) && size(eyeTex[1]) == std::make_pair(32u, 24u) &&
+                           pixel(eyeTex[0]) == kL && pixel(eyeTex[1]) == kR && slicePixel(arr4, 1) == kPass &&
+                           slicePixel(arr4, 2) == kPass && slicePixel(arr4, 3) == kPass,
+                       "four slices, own clones: focus writes its textures, slices 1 to 3 keep the pass's images");
+            else
+                expect(eyeTex[0] == arr4 && eyeTex[1] == arr4 && cl::FocusSlice(arr4, 0) == 1 &&
+                           cl::FocusSlice(arr4, 1) == 2 && slicePixel(arr4, 1) == kL && slicePixel(arr4, 2) == kR &&
+                           slicePixel(arr4, 3) == kPass,
+                       "four slices: focus L writes slice 1, focus R slice 2, slice 3 keeps the pass's image");
+            expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: focus leaves slice 0");
+            // Asked again: the same array stays.
+            cl::WantFourSlices(arr4, own != 0);
+            cl::OnFrameStart(ctx, true);
+            expect(V.at<void*>(0x58) == arr4, "four slices: the array stays when asked for again");
+            if (rest) rest->Release();
+            cl::TestDestroy(false, &V);
+            expect(V.at<void*>(0x58) == texV && V.at<void*>(0x80) == rtvV, "four slices: the engine's own back at the destroy");
+            cl::OnFrameStart(ctx, true);
+            expect(cl::TestGet().arrays == 0 && !cl::IsArray(arr4) && !cl::IsScratchArray(arr4) && cl::TestGet().leaks == 0,
+                   "four slices: no array left");
+            cl::Shutdown();
+            rtvV->Release();
+            texV->Release();
+            if (bad != before) printf("  four slices: from %u slice%s, %s clones\n", from, from > 1 ? "s" : "", own ? "own" : "slices as");
+        }
+
     // Scenario 4b (MVR B20 K5): the corner layout, outer 48 x 36 smaller than focus at the game's size 64 x 48 (the
     // identity focus set). J: written by outer and focus; its engine texture becomes a three-slice array whose slice 0
     // is outer's clone too (WantArray with outerSlice), slices 1 and 2 focus L's and focus R's.

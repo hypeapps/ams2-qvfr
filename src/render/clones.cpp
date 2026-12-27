@@ -363,6 +363,7 @@ struct ArrRec {
     std::vector<void*> keys;         // its entries in g_arrView
     double mb = 0;
     bool outerSlice = false;         // B20 K5: outer's clone is its slice 0 (corner), focus's slices 1 and 2
+    bool scratch = false;            // WantFourSlices with ownClones: focus's clones are textures of their own
 };
 constexpr int kMaxArrays = 16;
 std::vector<ArrRec> g_arrs;
@@ -377,9 +378,11 @@ struct ArrWant {
     ID3D11Resource* res;  // only compared
     UINT slices;
     bool outerSlice;      // B20 K5
+    bool scratch = false;
 };
 std::vector<ArrWant> g_arrWant;  // asked for since the last frame start
 std::atomic<ID3D11Resource*> g_arrList[kMaxArrays] = {};  // the arrays, for IsArray on any thread
+std::atomic<ID3D11Resource*> g_scratchList[kMaxArrays] = {};  // of them the scratch ones (IsScratchArray)
 std::atomic<bool> g_arrOn{false};
 std::atomic<uint64_t> g_arrCopies{0}, g_arrCopiesTot{0};  // CopyResource with an array turned into slice 0 copies
 std::vector<void*> g_arrCallers;                  // logged callers of a replaced texture's own views
@@ -1101,7 +1104,7 @@ struct Zeros {
 // `outer` (B20 K5): one whose slice 0 is outer's clone too (WantArray with outerSlice).
 ID3D11Texture2D* SliceArrayLocked(const Tex& t, const D3D11_TEXTURE2D_DESC& d, bool outer = false) {
     for (const ArrRec& a : g_arrs) {
-        if ((ID3D11Resource*)a.arr != t.res || (outer && !a.outerSlice)) continue;
+        if ((ID3D11Resource*)a.arr != t.res || a.scratch || (outer && !a.outerSlice)) continue;
         const D3D11_TEXTURE2D_DESC ad = DescOf(a.arr);
         if (ad.ArraySize >= 3 && ad.MipLevels == 1 && d.MipLevels == 1 && d.Width <= ad.Width && d.Height <= ad.Height &&
             d.Format == ad.Format && d.SampleDesc.Count == ad.SampleDesc.Count)
@@ -1623,8 +1626,14 @@ bool DepthTypeless(DXGI_FORMAT f) {
 void PublishArraysLocked() {
     int n = 0;
     for (const ArrRec& a : g_arrs)
-        if (n < kMaxArrays) g_arrList[n++].store(a.arr, std::memory_order_relaxed);
-    for (int i = n; i < kMaxArrays; ++i) g_arrList[i].store(nullptr, std::memory_order_relaxed);
+        if (n < kMaxArrays) {
+            g_scratchList[n].store(a.scratch ? a.arr : nullptr, std::memory_order_relaxed);
+            g_arrList[n++].store(a.arr, std::memory_order_relaxed);
+        }
+    for (int i = n; i < kMaxArrays; ++i) {
+        g_arrList[i].store(nullptr, std::memory_order_relaxed);
+        g_scratchList[i].store(nullptr, std::memory_order_relaxed);
+    }
     g_arrOn.store(!g_arrs.empty(), std::memory_order_release);
 }
 
@@ -1820,6 +1829,39 @@ ID3D11Resource* ArrResLocked(ID3D11Resource* r, const char* method, void* caller
     return it->second;
 }
 
+// Arrays asked for with more slices than they have (WantFourSlices): the engine's own texture back in its place with
+// the array's slice 0 in it, so the build below makes the larger one. The clones are dropped before (they may be slices
+// of the array). True: one was put back.
+bool PutBackSmallArraysLocked(ID3D11DeviceContext* imm) {
+    bool any = false;
+    for (ArrWant& w : g_arrWant)
+        for (size_t i = 0; i < g_arrs.size(); ++i) {
+            ArrRec& a = g_arrs[i];
+            if ((ID3D11Resource*)a.arr != w.res) continue;
+            const UINT mips = DescOf(a.arr).MipLevels;
+            t_internal = true;
+            for (UINT m = 0; m < mips; ++m) imm->CopySubresourceRegion(a.old, m, 0, 0, 0, a.arr, m, nullptr);
+            t_internal = false;
+            RestoreArrFields(a, nullptr, false);
+            w.res = a.old;
+            w.outerSlice = w.outerSlice || a.outerSlice;
+            if (auto it = g_tex.find(a.obj); it != g_tex.end() && it->second.res == a.arr) {
+                g_byRes.erase(a.arr);
+                it->second.res = a.old;
+                g_byRes[a.old] = a.obj;
+            }
+            DropArrLocked(a);
+            g_arrs.erase(g_arrs.begin() + i);
+            any = true;
+            break;
+        }
+    if (any) {
+        MapsChanged();
+        PublishArraysLocked();
+    }
+    return any;
+}
+
 // The arrays asked for since the last frame start, made and written into the engine objects. Returns the number made.
 int BuildArraysLocked(ID3D11DeviceContext* imm) {
     std::vector<ArrWant> want;
@@ -1854,7 +1896,8 @@ int BuildArraysLocked(ID3D11DeviceContext* imm) {
             continue;
         }
         D3D11_TEXTURE2D_DESC ad = d;
-        ad.ArraySize = slices >= 3 && d.MipLevels == 1 ? 3 : 2;  // B12 step 5: three for the multisampled forward
+        // B12 step 5: three for the multisampled forward
+        ad.ArraySize = slices >= 3 && d.MipLevels == 1 ? std::min(slices, 4u) : 2;
         ad.MiscFlags &= ~(UINT)(D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX |
                                 D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_GDI_COMPATIBLE);
         if ((ad.BindFlags & D3D11_BIND_DEPTH_STENCIL) && DepthTypeless(ad.Format))
@@ -1862,6 +1905,7 @@ int BuildArraysLocked(ID3D11DeviceContext* imm) {
         ArrRec a;
         a.obj = obj;
         a.outerSlice = w.outerSlice && ad.ArraySize >= 3;
+        a.scratch = w.scratch;
         if (FAILED(dev->CreateTexture2D(&ad, nullptr, &a.arr)) || !a.arr) {
             ++failed;
             Log("Clones: B17: cannot create the %u-slice array of %s (%u x %u fmt %d)", ad.ArraySize, TexName(t),
@@ -2910,8 +2954,8 @@ bool CopySlice0(ID3D11DeviceContext* c, ID3D11Resource* dst, ID3D11Resource* src
     bool ok = d2 && s2;
     if (ok) {
         const D3D11_TEXTURE2D_DESC dd = DescOf(d2), sd = DescOf(s2);
-        ok = dd.Width == sd.Width && dd.Height == sd.Height && dd.MipLevels == sd.MipLevels && dd.ArraySize <= 3 &&
-             sd.ArraySize <= 3 && dd.SampleDesc.Count == sd.SampleDesc.Count &&
+        ok = dd.Width == sd.Width && dd.Height == sd.Height && dd.MipLevels == sd.MipLevels && dd.ArraySize <= 4 &&
+             sd.ArraySize <= 4 && dd.SampleDesc.Count == sd.SampleDesc.Count &&
              dd.SampleDesc.Quality == sd.SampleDesc.Quality;  // B12: multisampled as a whole subresource
         for (UINT m = 0; ok && m < dd.MipLevels; ++m) {
             hookprof::Orig o;  // the copy the game asked for
@@ -3540,7 +3584,17 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
         }
         // B17: arrays asked for go into the engine objects; clones made from the old views are made again from the new
         // ones (what was learned stays, so they are made below in this frame start).
-        if (!g_arrWant.empty() && imm && BuildArraysLocked(imm) && g_phase == Ready) {
+        const auto grows = [] {
+            for (const ArrWant& w : g_arrWant)
+                if (IsArrayFast(w.res)) return true;
+            return false;
+        };
+        bool putBack = false;
+        if (imm && grows()) {
+            if (g_phase == Ready) DropClonesLocked();
+            putBack = PutBackSmallArraysLocked(imm);
+        }
+        if (!g_arrWant.empty() && imm && (BuildArraysLocked(imm) || putBack) && g_phase == Ready) {
             DropClonesLocked();
             g_phase = Learning;
             Log("Clones: B17: clones made again on the two-slice arrays' views");
@@ -3988,6 +4042,10 @@ ID3D11Texture2D* CloneOf(ID3D11Resource* res, Set set) {
     return out;
 }
 
+int FocusEye() {
+    std::lock_guard lock(g_cm);
+    return g_eye;
+}
 void SetFocusEye(int eye) {
     std::lock_guard lock(g_cm);
     g_eye = eye == 1 ? 1 : 0;
@@ -4033,6 +4091,34 @@ void WantArray(ID3D11Resource* original, UINT slices, bool outerSlice) {
             if (w.res == original) return;
         g_arrWant.push_back({original, slices, outerSlice});
     });
+}
+
+void WantFourSlices(ID3D11Resource* original, bool ownClones) {
+    if (!original) return;
+    Protect("WantFourSlices", [&] {
+        std::lock_guard lock(g_cm);
+        if (g_failed || !g_installed || g_arrRes.count(original) || !g_byRes.count(original)) return;
+        bool array = false;
+        for (const ArrRec& a : g_arrs)
+            if ((ID3D11Resource*)a.arr == original) {
+                if (DescOf(a.arr).ArraySize >= 4 && a.scratch == ownClones) return;
+                array = true;
+            }
+        for (ArrWant& w : g_arrWant)
+            if (w.res == original) {
+                w.slices = 4;
+                w.scratch = ownClones;
+                return;
+            }
+        if (!array && (int)(g_arrs.size() + g_arrWant.size()) >= kMaxArrays) return;
+        g_arrWant.push_back({original, 4, false, ownClones});
+    });
+}
+bool IsScratchArray(ID3D11Resource* res) {
+    if (!res || !g_arrOn.load(std::memory_order_acquire)) return false;
+    for (const auto& p : g_scratchList)
+        if (p.load(std::memory_order_relaxed) == res) return true;
+    return false;
 }
 
 void WantSceneSlices(ID3D11Resource* original) {
