@@ -1389,6 +1389,7 @@ void RunDisplays(Check&& check, std::vector<std::unique_ptr<World>>& worlds, dou
         Use(*w);
         MakeFrame(*w, 0);
         (kind ? g_extra.displays : g_extra.display) = true;
+        mp::SetStateTrack(kind ? 2 : 1);  // 2: the state read back at every draw
         mp::SetFourViews(false);
         for (int i = 0; i < 20; ++i) RunFrame();  // its mesh is found within some frames
         const Shot old = RunFrame();
@@ -1407,6 +1408,7 @@ void RunDisplays(Check&& check, std::vector<std::unique_ptr<World>>& worlds, dou
         g_ownForward = false;
         mp::SetFourViews(false);
         g_extra = Extra{};
+        mp::SetStateTrack(1);
         qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
     }
     qvfr::displayredraw::Shutdown();
