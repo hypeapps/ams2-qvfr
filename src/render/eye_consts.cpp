@@ -657,18 +657,30 @@ double Differ(const TaskData& tl, const ReadDraw& l, const TaskData& tr, const R
     return numbers ? sum / numbers : 0;
 }
 
-// The non-camera constants a draw reads, by the name Differ gives them, once per draw.
-void CountReads(const ReadDraw& d, std::map<std::string, size_t>& read) {
-    std::set<std::string> names;
+// The non-camera constants a draw reads, by the name Differ gives them, once per draw. zeros: draws in which it is all zero in
+// both eyes, so its equality says nothing (`differ`: what is not equal in this draw).
+struct ReadCount {
+    size_t draws = 0, zeros = 0;
+};
+void CountReads(const TaskData& t, const ReadDraw& d, const Diffs& differ, std::map<std::string, ReadCount>& read) {
+    std::map<std::string, bool> names;  // by name: a number that is not zero
     for (int stage = 0; stage < 2; ++stage) {
         if (!d.reads[stage]) continue;
         for (const auto& c : d.reads[stage]->constants) {
             const int s = SlotIndex(c.slot);
             const Field* f = s < 0 ? nullptr : FieldAt(s, c.at);
-            if (s >= 0 && !(f && f->camera) && !c.name.empty()) names.insert((stage ? "PS " : "VS ") + c.name);
+            if (s < 0 || (f && f->camera) || c.name.empty()) continue;
+            bool& some = names[(stage ? "PS " : "VS ") + c.name];
+            const Window& w = d.d->w[stage][s];
+            const uint8_t* p = Data(t, w);
+            for (UINT at = c.at; p && at < c.at + c.bytes && at < w.bytes; ++at) some = some || p[at];
         }
     }
-    for (const std::string& n : names) ++read[n];
+    for (const auto& [n, some] : names) {
+        ReadCount& r = read[n];
+        ++r.draws;
+        r.zeros += !some && !differ.count(n);
+    }
 }
 
 // worldViewProj of the right eye from the left eye's, as the shader patch makes it.
@@ -829,7 +841,8 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
 
     size_t alone = 0, equal = 0, moved = 0, onlyUnused = 0, noted = 0, objects = 0;
     Diffs diffs;
-    std::map<std::string, size_t> kinds, single, read;
+    std::map<std::string, size_t> kinds, single;
+    std::map<std::string, ReadCount> read;
     std::vector<double> moves, movesAway, movesFirst;
     std::vector<std::string> notes;
     double apart = 0;
@@ -844,7 +857,7 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
         Diffs own;
         bool unused = false;
         Differ(tl, a, tr, b, &own, &unused);
-        CountReads(a, read);
+        CountReads(tl, a, own, read);
         equal += own.empty();
         onlyUnused += own.empty() && unused;
         if (!own.empty()) {
@@ -920,12 +933,13 @@ void ReportReads(const TaskData& tl, const TaskData& tr) {
         if (std::none_of(std::begin(kWatched), std::end(kWatched), [&](const char* w) { return field == w; })) continue;
         const auto d = diffs.find(name);
         const size_t differ = d == diffs.end() ? 0 : d->second.draws;
-        char line[200];
-        snprintf(line, sizeof(line), "    of the eye or not: %s read in %zu draws, equal in both eyes in %zu, difference up to %.3g", name.c_str(),
-                 n, n - std::min(n, differ), differ ? d->second.most : 0.0);
+        const size_t alike = n.draws - std::min(n.draws, differ + n.zeros);
+        char line[240];
+        snprintf(line, sizeof(line), "    of the eye or not: %s read in %zu draws, equal in both eyes in %zu (and all zero in %zu more), difference up to %.3g",
+                 name.c_str(), n.draws, alike, n.zeros, differ ? d->second.most : 0.0);
         LogRaw(line);
-        g_result.watchedReads += n;
-        g_result.watchedEqual += n - std::min(n, differ);
+        g_result.watchedReads += n.draws;
+        g_result.watchedEqual += alike;
     }
     auto list = [](const std::map<std::string, size_t>& lines, const char* what) {
         std::vector<std::pair<size_t, std::string>> v;

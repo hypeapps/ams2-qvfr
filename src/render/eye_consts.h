@@ -55,7 +55,7 @@ struct Result {
     size_t readAlone = 0;                  // left eye draws without a pair
     size_t readNoMesh = 0;                 // draws with bones whose mesh was not read
     size_t readDiffs = 0;                  // constants that differ in a pair, by name
-    size_t watchedReads = 0, watchedEqual = 0;  // draws that read a watched constant (kWatched), of them equal in both eyes
+    size_t watchedReads = 0, watchedEqual = 0;  // draws that read a watched constant (kWatched), of them equal in both eyes and not zero
     size_t cameras = 0;                    // runs of draws with one camera, the most of any task
     size_t stale = 0;                      // draws with an unread slot 12 window of another camera
     double pixelsPatch = 0;                // largest move of a vertex with the shader patch's matrices

@@ -200,7 +200,7 @@ bool RunMeshes(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1
             for (int b = 0; b < 5; ++b)
                 for (int c = 0; c < 12; ++c) bone[b * 12 + c] = b < 3 ? (float)(c % 5 == 0) + 0.01f * i : 1000.0f * e + c;
             if (wrongBone && e && i == 1) bone[2 * 12 + 3] += 0.5f;
-            ((float*)(o + 256))[0] = wrongBone && e ? 0.06f : 0;  // mirrorsVOffset
+            ((float*)(o + 256))[0] = wrongBone && e ? 0.06f : 0.5f;  // mirrorsVOffset
             float* instance = (float*)(o + 1024);
             for (int n = 0; n < 40; ++n)
                 for (int c = 0; c < 16; ++c) instance[n * 16 + c] = n < 2 && c % 4 != 3 ? (float)n + c : 77.0f * e + c;
