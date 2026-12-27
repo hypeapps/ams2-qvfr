@@ -16,6 +16,7 @@
 
 #include "common.h"
 #include "dxbc.h"
+#include "eye_consts.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass_composite_ps.h"  // kMvrPassCompositePS (fxc from shaders/mvr_pass.hlsl)
@@ -292,6 +293,7 @@ HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D1
         *out = ps;
     else
         hr = create(dev, code, len, link, out);
+    if (SUCCEEDED(hr) && out) eyeconsts::NoteShader(*out, code, len);
     if (SUCCEEDED(hr) && out && *out && made.kind != Kind::Unknown) {
         std::unique_lock lock(g_sm);
         g_shaders[*out] = made;

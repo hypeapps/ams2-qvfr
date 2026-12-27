@@ -48,9 +48,23 @@ M View(float side, float yaw) {
 
 struct Setup {
     bool otherWorld = false, otherSun = false, extraDraw = false;
+    bool swapped = false;  // the right eye draws objects 4 and 5, two of the same mesh, the other way round
 };
 
-bool Run(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, const Setup& s, qvfr::eyeconsts::Result& out) {
+// Reads the camera, the sun's colour, worldViewProj and world, as the scene's vertex shaders do.
+const char* kVs = R"(
+cbuffer COMMON_BUFFER2 : register(b12) {
+  row_major float4x4 view; float4 rest0[35]; float4 keyLightColour; float4 rest1[21];
+};
+cbuffer COMMON_BUFFER1 : register(b13) { row_major float4x4 worldViewProj; float4 encryptionKey; row_major float4x4 world; float4 rest2[20]; };
+float4 main(float4 p : POSITION, out float4 o : COLOR) : SV_Position {
+  o = float4(mul(p, world).xyz * keyLightColour.x, view[0].x);
+  return mul(p, worldViewProj);
+}
+)";
+
+bool Run(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, ID3D11VertexShader* vs, const Setup& s,
+         qvfr::eyeconsts::Result& out) {
     const CD3D11_BUFFER_DESC bd(kRing, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE);
     ComPtr<ID3D11Buffer> ring;
     if (FAILED(dev->CreateBuffer(&bd, nullptr, &ring))) return false;
@@ -62,8 +76,10 @@ bool Run(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, 
         uint8_t* cam = data.data() + base[e];
         memcpy(cam, &view, 64);
         memcpy(cam + 128, &proj, 64);
-        const float screen[4] = {2368, 1984, 1.0f / 2368, 1.0f / 1984}, sun[4] = {s.otherSun && e ? 2.0f : 1.0f, 1, 1, 1};
+        const float screen[4] = {1, 1, 1.0f / 2368, 1.0f / 1984}, pixels[4] = {2368, 1984, 2368, 1984};
+        const float sun[4] = {s.otherSun && e ? 2.0f : 1.0f, 1, 1, 1};
         memcpy(cam + 384, screen, 16);
+        memcpy(cam + 464, pixels, 16);
         memcpy(cam + 624, sun, 16);
         cam[1000] = (uint8_t)e;  // past the buffer the shaders declare: not a difference
         for (UINT i = 0; i < kDraws; ++i) {
@@ -86,14 +102,16 @@ bool Run(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DeviceContext1* c1, 
     if (!qvfr::drawprobe::Armed()) return false;
     for (int e = 0; e < 2; ++e) {
         qvfr::eyeconsts::TaskBegin(e, "CPhase1Render");
+        ctx->VSSetShader(vs, nullptr, 0);
         UINT first = base[e] / 16, num = kCamWindow / 16;
         c1->VSSetConstantBuffers1(12, 1, ring.GetAddressOf(), &first, &num);
         c1->PSSetConstantBuffers1(12, 1, ring.GetAddressOf(), &first, &num);
         for (UINT i = 0; i < kDraws + (s.extraDraw && !e ? 1 : 0); ++i) {
-            first = (base[e] + kCamWindow + std::min(i, kDraws - 1) * kWindow) / 16;
+            const UINT object = s.swapped && e && (i == 4 || i == 5) ? 9 - i : std::min(i, kDraws - 1);
+            first = (base[e] + kCamWindow + object * kWindow) / 16;
             num = kWindow / 16;
             c1->VSSetConstantBuffers1(13, 1, ring.GetAddressOf(), &first, &num);
-            qvfr::drawprobe::OnDraw(ctx, nullptr, "DrawIndexed", 300 + i, 0);
+            qvfr::drawprobe::OnDraw(ctx, nullptr, "DrawIndexed", 300 + (i == 5 ? 4 : i), 0);
         }
         qvfr::eyeconsts::TaskEnd();
         qvfr::eyeconsts::TaskBegin(e, "CSSAORender");  // not one of the probed tasks
@@ -120,22 +138,42 @@ int RunEyeConsts() {
         printf("  %s: %s\n", what, good ? "OK" : "WRONG");
         ok = ok && good;
     };
+    ComPtr<ID3DBlob> code, error;
+    ComPtr<ID3D11VertexShader> vs;
+    if (FAILED(D3DCompile(kVs, strlen(kVs), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, &error)) ||
+        FAILED(dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &vs))) {
+        printf("  vertex shader: %s\n", error ? (const char*)error->GetBufferPointer() : "not created");
+        return 1;
+    }
+    qvfr::eyeconsts::NoteShader(vs.Get(), code->GetBufferPointer(), code->GetBufferSize(), true);
     qvfr::eyeconsts::Result r;
     check(!qvfr::drawprobe::Armed(), "off before the probe");
-    check(Run(dev.Get(), ctx.Get(), c1.Get(), {}, r), "probe of two equal eyes ran");
+    check(Run(dev.Get(), ctx.Get(), c1.Get(), vs.Get(), {}, r), "probe of two equal eyes ran");
     printf("  pairs %zu, unpaired %zu, camera fields %zu, other fields %zu, worldView in %zu, error %.2g m, %.4f / %.4f px\n",
            r.pairs, r.unpaired, r.cameraFields, r.otherFields, r.worldViews, r.worldViewError, r.pixelsView, r.pixelsClip);
     check(r.pairs == kDraws && r.unpaired == 0, "both eyes draw the same list");
     check(r.cameraFields == 2 && r.otherFields == 0, "only view and projMatrix differ");
     check(r.worldViews == kDraws * 3 / 4 && r.worldViewError < 1e-4 && r.worldDiffers == 0, "worldView_R = worldView_L * E");
     check(r.pixelsView < 0.05 && r.pixelsClip < 0.05 && r.eSpread == 0, "the right eye's vertices stay in place");
+    printf("  by what the shader reads: %zu pairs, %zu moved, %zu alone, %zu cameras, %.4f px\n", r.readPairs, r.readMoved, r.readAlone,
+           r.cameras, r.pixelsPatch);
+    check(r.readPairs == kDraws && !r.readMoved && !r.readAlone && r.cameras == 1, "every draw has its pair, one camera");
+    check(r.pixelsPatch < 0.05, "the shader patch's matrices keep the right eye's vertices in place");
+    Setup swapped;
+    swapped.swapped = true;
+    check(Run(dev.Get(), ctx.Get(), c1.Get(), vs.Get(), swapped, r), "probe of another order ran");
+    printf("  position from clip %.1f px; by what the shader reads: %zu pairs, %zu moved, %zu alone, %.4f px\n", r.pixelsClip, r.readPairs,
+           r.readMoved, r.readAlone, r.pixelsPatch);
+    check(r.pixelsClip > 1 && r.readPairs == kDraws && r.readMoved == 2 && !r.readAlone && r.pixelsPatch < 0.05,
+          "two draws the other way round are paired by their constants");
     Setup changed;
     changed.otherWorld = changed.otherSun = changed.extraDraw = true;
-    check(Run(dev.Get(), ctx.Get(), c1.Get(), changed, r), "probe of different eyes ran");
+    check(Run(dev.Get(), ctx.Get(), c1.Get(), vs.Get(), changed, r), "probe of different eyes ran");
     printf("  pairs %zu, unpaired %zu, camera fields %zu, other fields %zu, world differs in %zu, error %.2g m, %.4f / %.4f px\n",
            r.pairs, r.unpaired, r.cameraFields, r.otherFields, r.worldDiffers, r.worldViewError, r.pixelsView, r.pixelsClip);
     check(r.pairs == kDraws && r.unpaired == 1, "the left eye's extra draw found");
     check(r.otherFields == 1, "the changed sun colour found");
+    check(r.readAlone == kDraws + 1 && r.readPairs == 0, "the sun colour every draw reads leaves none with a pair");
     check(r.worldDiffers == 1 && r.worldViewError > 0.4 && r.pixelsView > 1 && r.pixelsClip > 1, "the other world matrix found");
     if (info) {
         UINT64 bad = 0;

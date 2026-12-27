@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common.h"
+#include "eye_consts.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "dxbc.h"
@@ -333,6 +334,7 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
         std::unique_lock lock(g_sm);
         g_shaders[*out] = info;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (IsPatchedRt) looks again
+        eyeconsts::NoteShader(*out, code, len);
     }
     return hr;
 }
