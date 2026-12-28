@@ -1170,13 +1170,13 @@ void ClearGroups() {
 
 using TaskNameFn = const char*(__fastcall*)(void*);
 
-// The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 void NameTask(ProfTask& e) {
     e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
     e.blurBuild = !strcmp(e.name, "CPostForwardBlurBuildCommandThread");
     e.blurRender = !strcmp(e.name, "CPostForwardBlurRender");
     e.liveTrack = e.group >= FocusL && !strcmp(e.name, "CLiveTrackRender");
 }
+// The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {
     out[0] = 0;
     __try {

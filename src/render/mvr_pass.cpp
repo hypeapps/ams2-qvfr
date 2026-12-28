@@ -9914,9 +9914,6 @@ bool GetLiveTrackEarly() { return g_ltEarlyOn; }
 
 void SetForwardRenderVtable(uintptr_t vt) {
     g_fwdRenderVt = vt;
-}
-void SetPostForwardVtable(uintptr_t vt) {
-    g_blurVt = vt;
     if (!g_installed) return;
     if (vt)
         Log("MVR forward transparent: CForwardRender found (vtable AMS2AVX.exe+0x%llX); outer's draws focus's "
@@ -9926,6 +9923,7 @@ void SetPostForwardVtable(uintptr_t vt) {
     else
         Log("MVR forward transparent: no CForwardRender in the outer groups; focus draws its own transparent objects");
 }
+void SetPostForwardVtable(uintptr_t vt) { g_blurVt = vt; }
 void SetForwardTransparent(int mode) {
     g_fwdT = std::clamp(mode, 0, 2);
     if (g_fwdT != 2) g_keep = FwdKeep{};
