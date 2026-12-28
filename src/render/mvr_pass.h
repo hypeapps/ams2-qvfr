@@ -87,6 +87,8 @@ void CancelShot();  // the shot did not start: the comparison is dropped without
 // space, focus = (sx x + ox w, sy y + oy w, z, w). valid = false: no focus projection in this frame. w x h: outer's
 // target size (the game's render size; 0: not checked).
 void SetWindow(int eye, bool valid, double sx, double ox, double sy, double oy, uint32_t w, uint32_t h);
+// The near plane of the engine's projection in metres (depth = 1 - near / z), for [debug] mvr_depth_mm; 0: not known.
+void SetNearPlane(float metres);
 // mvr_motion's window source (docs/mvr.md B10): the eye's SetWindow map of this frame and of the last frame (cur when
 // the last frame had none), {sx, ox, sy, oy}; fromOuter: the focus group of the eye skipped its own forward pass in this
 // frame (B9d). False: no valid window in this frame.

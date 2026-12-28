@@ -489,13 +489,18 @@ void FullScreen(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11DepthStenci
     if (key) c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &key);
 }
 
+float g_nearPlane = 0;  // SetNearPlane, metres (0: not known)
 // The depth of slice 1's corner (w x h) into `dsv` (`ps`: PSDepth by default, PSDepthMs for a multisampled depth;
 // `slice`: PSDepth's slice, 0 for outer's corner in the corner layout, B20 K2).
 void DepthPass(ID3D11DeviceContext* c, ID3D11ShaderResourceView* src, ID3D11DepthStencilView* dsv, UINT w, UINT h,
-               uint32_t biasUlps, float slope, bool dilate, ID3D11PixelShader* ps = nullptr, UINT slice = 1) {
+               uint32_t biasUlps, float slope, bool dilate, ID3D11PixelShader* ps = nullptr, UINT slice = 1, float metres = 0) {
     Internal in;
     uint32_t v[8] = {biasUlps, 0, w, h, dilate ? 1u : 0u, slice, 0, 0};
     memcpy(&v[1], &slope, sizeof(slope));
+    if (metres > 0) {
+        memcpy(&v[6], &metres, sizeof(metres));
+        memcpy(&v[7], &g_nearPlane, sizeof(g_nearPlane));
+    }
     if (memcmp(v, g_g.depthCbData, sizeof(v)) != 0) {
         c->UpdateSubresource(g_g.depthCb.Get(), 0, nullptr, v, 0, 0);
         memcpy(g_g.depthCbData, v, sizeof(v));
@@ -896,6 +901,8 @@ bool DepthDilate() {
     if (g_mode == Mode::SkipRaw) return false;
     return g_testBias >= 0 ? g_testDilate : Cfg().mvrDepthDilate;
 }
+// How much farther (metres) a depth is that the engine's own matrices of another recording are tested against.
+float DepthMetres() { return g_mode == Mode::SkipRaw || g_testBias >= 0 ? 0.0f : Cfg().mvrDepthMm * 0.001f; }
 int g_lastSkip[2] = {-1, -1};  // the focus group's choice in its latest frame (-1: none yet)
 
 void AddReason(std::vector<Reason>& v, const std::string& why) {
@@ -3273,7 +3280,7 @@ void OuterVelocityDepth(ID3D11DeviceContext* c, const Copy& cp, ID3D11Resource* 
                                             : (ID3D11DepthStencilView*)CloneViewOf(v.tex.Get(), 1, &dv, sizeof(dv));
     if (!dsv) return;
     DepthPass(c, cp.depthSrv.Get(), dsv, cp.desc.Width, cp.desc.Height, DepthBias(), DepthSlope(), DepthDilate(),
-              nullptr, slice);
+              nullptr, slice, DepthMetres());
     v.orig = own ? own : cp.orig;
     v.frame = g_frame;
     ++g_fs.outerVelCopies;
@@ -4408,7 +4415,7 @@ void VelocityDepth(ID3D11DeviceContext* c, Copy* cp, ID3D11Texture2D* clone) {
     auto* dsv = dsvF == DXGI_FORMAT_UNKNOWN ? nullptr
                                             : (ID3D11DepthStencilView*)CloneViewOf(v.tex.Get(), 1, &dv, sizeof(dv));
     if (!dsv) return;
-    DepthPass(c, cp->depthSrv.Get(), dsv, g_p.fw, g_p.fh, DepthBias(), DepthSlope(), DepthDilate(), nullptr, SliceFor(*cp));
+    DepthPass(c, cp->depthSrv.Get(), dsv, g_p.fw, g_p.fh, DepthBias(), DepthSlope(), DepthDilate(), nullptr, SliceFor(*cp), DepthMetres());
     v.orig = cp->orig;
     v.frame = g_frame;
 }
@@ -7901,7 +7908,8 @@ bool FourGive(ID3D11DeviceContext* c, const std::vector<FourTarget>& list, bool 
             auto* dsv = static_cast<ID3D11DepthStencilView*>(CloneViewOf(to.Get(), 1, &dd, sizeof(dd)));
             if (!srv || !dsv) return false;
             clones::RawScope raw;
-            DepthPass(c, srv, dsv, t.desc.Width, t.desc.Height, own ? 0 : DepthBias(), own ? 0 : DepthSlope(), !own && DepthDilate(), nullptr, 0);
+            DepthPass(c, srv, dsv, t.desc.Width, t.desc.Height, own ? 0 : DepthBias(), own ? 0 : DepthSlope(), !own && DepthDilate(), nullptr, 0,
+                      own ? 0 : DepthMetres());
             continue;
         }
         Internal in;
@@ -9136,6 +9144,7 @@ void CancelShot() {
     if (g_fshot.armed) Protect("CancelShot", [&] { g_fshot = FwdShot{}; });
 }
 
+void SetNearPlane(float metres) { g_nearPlane = metres > 0 && metres < 10 ? metres : 0; }
 void SetWindow(int eye, bool valid, double sx, double ox, double sy, double oy, uint32_t width, uint32_t height) {
     if (eye < 0 || eye > 1) return;
     Win& w = g_win[eye];

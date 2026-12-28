@@ -229,6 +229,9 @@ struct Config {
     // Live: the stash's depth made conservative for focus's later LESS_EQUAL passes (forward, velocity): the farthest of
     // its 3 x 3 neighbourhood (dilate), plus mvr_depth_slope pixels' worth of its local slope, plus this many float steps.
     int mvrDepthBias = 32;
+    // Live: at least so many millimetres farther (mvr_depth_mm), for the passes that the engine draws with its own matrices of
+    // another recording of the scene: the velocity passes, outer R's forward pass over the depth of the four views.
+    float mvrDepthMm = 1.0f;
     float mvrDepthSlope = 0.0f;
     bool mvrDepthDilate = true;
     // Live: MVR forward step 1 (docs/mvr.md B9a): focus L's SSAO and lights (1) or its SSAO only (2) run in outer L's

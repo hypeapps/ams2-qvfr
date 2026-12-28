@@ -71,6 +71,10 @@ Texture2D inputTextureMap_tex : register(t4);
 Texture2D maskTextureMap_tex : register(t5);
 SamplerState smp : register(s0);
 
+// The velocity pass: a value for the camera's motion, an object's own.
+float4 PSCamVel(float4 pos : SV_Position) : SV_Target { return float4(500, 500, 0, 0); }
+float4 PSObjVel(float4 pos : SV_Position) : SV_Target { return float4(tint.xy, 0, 0); }
+
 struct V { float4 pos : SV_Position; float4 a : TEXCOORD0; float4 b : TEXCOORD1; };
 float4 Local(uint id, out float2 uv) {
   const float2 c[6] = {float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1)};
@@ -465,6 +469,9 @@ void PutCamera(UINT at, const Eye& e, const M4& proj, UINT w, UINT h, UINT fullW
     f[237] = kJitter[1] / h;
 }
 
+// The scene at a cockpit's distances, and the engine's rounding of the right eye's object matrices (metres): the world positions
+// are far from the origin, so each object is moved a little in every eye.
+double g_nearScene = 1, g_eyeError = 0;
 void MakeFrame(const World& w, double cant) {
     Frame& f = g_f;
     UINT at = kWindow;  // the start stays zero
@@ -493,8 +500,8 @@ void MakeFrame(const World& w, double cant) {
     for (int k = 0; k < kObjects; ++k) {
         M4 o = Rot(place[k][4], place[k][5], place[k][6]);
         for (int i = 0; i < 3; ++i)
-            for (int j = 0; j < 3; ++j) o.m[i][j] *= place[k][3];
-        for (int j = 0; j < 3; ++j) o.m[3][j] = place[k][j];
+            for (int j = 0; j < 3; ++j) o.m[i][j] *= place[k][3] * g_nearScene;
+        for (int j = 0; j < 3; ++j) o.m[3][j] = place[k][j] * g_nearScene;
         f.obj[k].world = Rounded(Mul(o, head));
         const float tint[4] = {0.4f + 0.1f * k, 1.0f - 0.1f * k, 0.8f, 1};
         memcpy(f.obj[k].tint, tint, sizeof(tint));
@@ -516,7 +523,8 @@ void MakeFrame(const World& w, double cant) {
             for (int c = 0; c < 3; ++c) {
                 f.object[e][k][c] = take(512);
                 float* o = At(f.object[e][k][c]);
-                const M4 wv = Mul(f.obj[k].world, eye.view);
+                M4 wv = Mul(f.obj[k].world, eye.view);
+                for (int j = 0; j < 3 && e; ++j) wv.m[3][j] += g_eyeError * (((k + j) % 3 == 1) ? -0.6 : 1);
                 Store(Mul(wv, proj[c]), o);
                 Store(f.obj[k].world, o + 20);
                 Store(wv, o + 36);
@@ -552,7 +560,7 @@ void MakeFrame(const World& w, double cant) {
 struct Shaders {
     ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
     Tex screen2;
-    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, fwdSun, gSelf, ao, over, lights, paint, clouds, glass, display;
+    ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, fwdSun, camVel, objVel, gSelf, ao, over, lights, paint, clouds, glass, display;
     Tex screen;  // a cockpit display's texture
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> places, index;
@@ -573,6 +581,7 @@ struct Extra {
     bool effect = false;                           // the forward pass's last draw has the pixel shader of the sun's rays
     bool displays = false;  // displays, two textures and one of them blended, in the middle of the forward pass, draws in between
     bool display = false;                          // the forward pass draws a cockpit display last
+    bool velocity = false;  // CForwardRender: the camera's motion before the transparent objects, the objects' own after them
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
 Extra g_extra;
@@ -866,6 +875,32 @@ void DrawForward(int e, const Set& s) {
 
 // CForwardRender: a pass of its own target first, then transparent objects over the forward pass's color and depth; `write`:
 // one of them writes depth.
+Tex g_velocity[2];  // by eye
+void DrawVelocity(int e, const Set& s, bool objects) {
+    Frame& f = g_f;
+    Shaders& k = g_s;
+    ID3D11DeviceContext* c = g_ctx.Get();
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->IASetInputLayout(nullptr);
+    c->RSSetState(k.rs.Get());
+    c->OMSetBlendState(nullptr, nullptr, ~0u);
+    c->OMSetDepthStencilState(objects ? k.test.Get() : k.off.Get(), 0);
+    c->OMSetRenderTargets(1, g_velocity[e].rtv.GetAddressOf(), s.x[Depth].dsv.Get());
+    Viewport(s.w, s.h);
+    if (!objects) {
+        Window(true, 12, f.camera[e][CamMain], 976);
+        Shade(k.plain.Get(), k.camVel.Get());
+        c->Draw(3, 0);
+    }
+    for (const int o : {0, 3, 5}) {
+        if (!objects) break;
+        Window(false, 13, f.object[e][o][0], 464);
+        Window(true, 0, f.global[e][o], 256);
+        Shade(k.obj.Get(), k.objVel.Get());
+        c->Draw(12 * 12 * 6, 0);
+    }
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+}
 void DrawTransparent(int e, const Set& s, bool write) {
     Frame& f = g_f;
     Shaders& k = g_s;
@@ -948,7 +983,11 @@ bool g_glassWrites = false;
 int g_focusGlass = 0;  // focus groups that would draw their own transparent objects
 void __fastcall TransparentExecute(void* t) {
     const int e = static_cast<Task*>(t)->eye;
-    if (e >= 0) DrawTransparent(e, g_w->Out(), g_glassWrites);
+    if (e < 0) return;
+    // One bind follows the other without an unbind, as in the game's command list.
+    if (g_extra.velocity) DrawVelocity(e, g_w->Out(), false);
+    DrawTransparent(e, g_w->Out(), g_glassWrites);
+    if (g_extra.velocity) DrawVelocity(e, g_w->Out(), true);
 }
 bool g_oneImage = true;  // the bonnet reflection reads one image in both eyes
 void __fastcall SsaoExecute(void* t) {
@@ -1013,6 +1052,7 @@ struct Shot {
     Image view[4][kTex];  // outer L, outer R, focus L, focus R
     int ran[2][kRan] = {}, focusRan = 0, forward[2] = {}, focusForward = 0;
     Image display[2];  // the focus eyes' displays drawn again at the output size
+    Image velocity[2];
     int focusGlass = 0;  // focus views whose transparent objects outer's group did not draw
 };
 bool g_noImages = false;  // only what ran; the frame still waits for the GPU, as the game's do
@@ -1101,6 +1141,7 @@ Shot RunFrame() {
         for (int k = 0; k < kTex; ++k)
             if (*kTexName[k] && !g_noImages)
                 s.view[e][k] = Read(w.Out().x[k].t.Get(), g_rightIn && w.kind == Kind::Arrays && w.have[k] && k <= LtDepth ? 2 : 0);
+        if (g_extra.velocity) s.velocity[e] = Read(g_velocity[e].t.Get());
         if (e) mp::OuterREnd();
     }
     for (int e = 0; e < 2; ++e) {
@@ -1294,7 +1335,7 @@ bool MakeShaders() {
     };
     vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
-    ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSFwd", s.fwdSun), ps("PSGself", s.gSelf);
+    ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSFwd", s.fwdSun), ps("PSCamVel", s.camVel), ps("PSObjVel", s.objVel), ps("PSGself", s.gSelf);
     ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass), ps("PSDisplay", s.display);
     {
         ok = ok && Make(s.screen, 300, 170, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -1376,6 +1417,67 @@ void STDMETHODCALLTYPE D_Vp(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT
         if (mp::MapViewports(c, n, m)) vps = m;
     }
     o_vp(c, n, vps);
+}
+
+// The engine's velocity pass of outer R, on the depth outer L's passes drew with matrices of their own rounding.
+template <class Check>
+void RunVelocity(Check&& check, std::vector<std::unique_ptr<World>>& worlds) {
+    World &plain = *worlds[0], &arrays = *worlds[1], &sr = *worlds[4];
+    printf("Outer R's velocity pass after its transparent objects, a cockpit's distances\n");
+    for (World* w : {&plain, &arrays, &sr}) {
+        Use(*w);
+        g_nearScene = 0.15;
+        for (const double error : {0.0001, 0.00025}) {
+            g_eyeError = error;
+            MakeFrame(*w, 0);
+            for (Tex& t : g_velocity)
+                if (!check(Make(t, w->ow, w->oh, DXGI_FORMAT_R16G16_FLOAT), "a velocity target")) return;
+            g_extra.velocity = true;
+            mp::TestDepthBias(-1, 0, false);  // as in the game
+            mp::SetFourViews(false);
+            RunFrame();
+            const Shot old = RunFrame();
+            const auto apart = [&](const Shot& got, int e, int& camera) {  // pixels with another vector, those with the camera's
+                const Image &a = old.velocity[e], &b = got.velocity[e];
+                int n = 0;
+                camera = 0;
+                for (size_t i = 0; i + 3 < a.px.size() && i < b.px.size(); i += 4) {
+                    uint16_t x, y;
+                    memcpy(&x, &a.px[i], 2), memcpy(&y, &b.px[i], 2);
+                    if (HalfToFloat(x) >= 500) continue;  // the sky and what has no velocity draw
+                    n += std::fabs(HalfToFloat(x) - HalfToFloat(y)) > 0.01f;
+                    camera += HalfToFloat(y) >= 500;
+                }
+                return n;
+            };
+            {  // without the four views: as without focus's transparent objects in outer's CForwardRender
+                mp::SetForwardTransparent(0);
+                RunFrame();
+                const Shot plainTask = RunFrame();
+                mp::SetForwardTransparent(2);
+                int camera[2], n[2];
+                for (int e = 0; e < 2; ++e) n[e] = apart(plainTask, e, camera[e]);
+                printf("    the transparent objects of focus in its own task: outer L %d px, outer R %d px differ\n", n[0], n[1]);
+                check(!n[0] && !n[1], "the velocity pass is the same without the four views");
+            }
+            for (const int mode : {1, 3}) {
+                mp::SetFourViews(mode);
+                if (!check(mode == 3 ? WarmUpForward() > 0 : WarmUp() > 0, mode == 3 ? "the forward pass with four views" : "the G-buffer with four views")) continue;
+                const Shot four = RunFrame();
+                int camera[2], n[2];
+                for (int e = 0; e < 2; ++e) n[e] = apart(four, e, camera[e]);
+                const int all = (int)(w->ow * w->oh);
+                printf("    mode %d, matrices %.2f mm apart: outer L %d px (%d the camera's), outer R %d px (%d the camera's) of %d; outer R's forward %.3f%%\n", mode,
+                       1000 * error, n[0], camera[0], n[1], camera[1], all, 100 * Differ(old.view[1][Fwd], four.view[1][Fwd], Fwd));
+                // In the corner layout by NVIDIA's MVR the old way tests outer against a depth made wider at the edges.
+                check((w == &sr && !g_smokeInstancing ? n[0] * 150 < all : !n[0]) && n[1] * 400 < all && camera[1] * 400 < all, "every object keeps its own motion");
+            }
+            mp::SetFourViews(false);
+            mp::TestDepthBias(0, 0, false);
+            g_extra.velocity = false;
+        }
+        g_nearScene = 1, g_eyeError = 0;
+    }
 }
 
 // The displays that are drawn a second time (display_redraw.h) while the forward pass draws four views, and the draws after them.
@@ -1832,6 +1934,7 @@ int RunFourViewsSmoke() {
     mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
     mp::TestFourVerify(true);
+    mp::SetNearPlane(0.10002f);  // of MakeFrame's projection
     fv::TestSync(true);
 
     int fails = 0;
@@ -1855,7 +1958,7 @@ int RunFourViewsSmoke() {
                           {"arrays, the forward pass multisampled", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0, true},
                           {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
                           {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0}};
-    const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays");
+    const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays") || !strcmp(g_smokePart, "velocity");
     std::vector<std::unique_ptr<World>> worlds;
     for (const Case& k : cases) {
         printf("%s\n", k.name);
@@ -1958,6 +2061,7 @@ int RunFourViewsSmoke() {
         check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
     }
 
+    if (!*g_smokePart || !strcmp(g_smokePart, "velocity")) RunVelocity(check, worlds);
     if (!*g_smokePart || !strcmp(g_smokePart, "displays")) RunDisplays(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "forward-stops")) RunForwardStops(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "stops")) RunStops(check, worlds, kLimit);

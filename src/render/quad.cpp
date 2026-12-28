@@ -1812,6 +1812,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
 // focus projection.
 void MvrWindowLocked(int i) {
     if (!mvrpass::On()) return;
+    if (const uint8_t* vr = VrDevice()) mvrpass::SetNearPlane(-((const float*)(vr + g_vrEyeData + i * g_vrEyeSize + kEyeProj))[14]);
     const bool valid = g_focus.on && !g_focus.projFailed;
     const focus::Eye e = ProjectionWindowLocked(i);
     if (!valid || e.fr == e.fl || e.fb == e.ft) {

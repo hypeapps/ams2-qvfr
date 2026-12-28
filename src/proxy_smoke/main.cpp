@@ -56,8 +56,8 @@
 //                                     (mvr_forward_smoke.cpp)
 //   --four-views                      without SteamVR and without the proxy DLL: outer L's passes with outer and focus of
 //                                     both eyes against each eye's own passes, and what ends them (four_views_smoke.cpp)
-//   --part images|displays|forward-stops|stops|NAME  with --four-views: only the comparison of every layout, only the
-//                                     cockpit displays, only what ends the forward pass or the others, or only the
+//   --part images|displays|velocity|forward-stops|stops|NAME  with --four-views: only the comparison of every layout, only the
+//                                     cockpit displays, only outer R's velocity pass, only what ends the forward pass or the others, or only the
 //                                     layouts whose name contains NAME
 //   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass, --mvr-forward or --four-views: by instancing on the
 //                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
