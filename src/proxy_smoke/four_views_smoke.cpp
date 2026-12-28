@@ -105,6 +105,9 @@ V VSInst(uint id : SV_VertexID, uint inst : SV_InstanceID, float4 at : PLACE) {
   o.b = float4(uv, at.w, 1);
   return o;
 }
+// Clip distances of its own: no shader for Multi-View Rendering, one for four instances.
+struct VC { V v; float clip : SV_ClipDistance0; };
+VC VSClip(uint id : SV_VertexID) { VC o; o.v = VSObj(id); o.clip = 1; return o; }
 V VSPrev(uint id : SV_VertexID) {
   V o = VSObj(id);
   o.b.z = mul(float4(0, 0, 0, 1), prevViewProj).w * 1e-6;
@@ -600,7 +603,7 @@ void MakeFrame(const World& w, double cant) {
 }
 
 struct Shaders {
-    ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs;
+    ComPtr<ID3D11VertexShader> obj, cam, inst, prev, full, plain, overVs, clip;
     Tex screen2;
     ComPtr<ID3D11PixelShader> gObj, gCam, gTrack, gSky, gNew, lt, ltLast, sun, maskObj, rays, fwd, fwdSun, camVel, objVel, gSelf, ao, over, lights, paint, clouds, glass, display;
     Tex screen;  // a cockpit display's texture
@@ -617,6 +620,7 @@ Shaders g_s;
 // What a frame does besides its normal draws.
 struct Extra {
     bool refusedG = false, refusedLt = false, refusedTail = false, newShader = false, clouds = true;
+    bool clipVs = false;              // the forward pass's last draw has a vertex shader with clip distances
     bool selfRead = false;            // the G-buffer pass: a pixel shader that reads globalTexture0
     bool refusedFwd = false, refusedHalf = false;  // the forward pass: its last draw, the one into the target of half the size
     bool litDepth = false;                         // the lights write the G-buffer's depth
@@ -888,7 +892,7 @@ void DrawForward(int e, const Set& s) {
     c->PSSetShaderResources(9, 1, s.x[Lit].srv.GetAddressOf());
     for (const int o : {0, 1, 4}) {
         Window(false, 13, f.object[e][o][0], 464);
-        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : o == 4 && g_extra.effect ? k.fwdSun.Get() : k.fwd.Get());
+        Shade(o == 4 && g_extra.refusedFwd ? k.prev.Get() : o == 4 && g_extra.clipVs ? k.clip.Get() : o == 1 || o == 4 ? k.cam.Get() : k.obj.Get(), o == 1 ? k.paint.Get() : o == 4 && g_extra.effect ? k.fwdSun.Get() : k.fwd.Get());
         c->Draw(12 * 12 * 6, 0);
         // The displays' shaders stay bound for the draws after them, as in the game: nothing sets them again.
         for (int i = 0; i < 2 && o == 0 && g_extra.displays; ++i) {
@@ -1398,7 +1402,7 @@ bool MakeShaders() {
         const auto b = Compile(n, "ps_5_0");
         ok = ok && b && SUCCEEDED(g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &o));
     };
-    vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain);
+    vs("VSObj", s.obj), vs("VSCam", s.cam), vs("VSInst", s.inst), vs("VSPrev", s.prev), vs("VSFull", s.full), vs("VSPlain", s.plain), vs("VSClip", s.clip);
     ps("PSObj", s.gObj), ps("PSCam", s.gCam), ps("PSTrack", s.gTrack), ps("PSSky", s.gSky), ps("PSNew", s.gNew), ps("PSLt", s.lt);
     ps("PSLtLast", s.ltLast), ps("PSSun", s.sun), ps("PSMaskObj", s.maskObj), ps("PSRays", s.rays), ps("PSFwd", s.fwd), ps("PSFwd", s.fwdSun), ps("PSCamVel", s.camVel), ps("PSObjVel", s.objVel), ps("PSGself", s.gSelf);
     ps("PSAo", s.ao), ps("PSOver", s.over), ps("PSLights", s.lights), ps("PSPaint", s.paint), ps("PSGlass", s.glass), ps("PSDisplay", s.display);
@@ -1579,6 +1583,75 @@ void RunDisplays(Check&& check, std::vector<std::unique_ptr<World>>& worlds, dou
         qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
     }
     qvfr::displayredraw::Shutdown();
+}
+
+// The way by Multi-View Rendering gives way to four instances, without a stop and without a view missing something.
+template <class Check>
+void RunPairs(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
+    if (g_smokeInstancing || g_smokeFourInstances) return (void)printf("Four instances for want of another way: SKIPPED\n");
+    World& w = *worlds[1];
+    Use(w);
+    MakeFrame(w, 0);
+    g_ownForward = true;
+    mp::SetFourPairs(false);
+    mp::SetFourViews(3);
+    check(WarmUpForward() > 0, "the forward pass with four views");
+    const Shot four = RunFrame();
+    g_extra.clipVs = true;
+    const Shot fourClip = RunFrame();
+    g_extra.clipVs = false;
+    mp::SetFourPairs(true);
+    RunFrame();
+    const auto draws = [&](Shot* s) {  // of a frame: by MVR, by four instances in a pass by MVR
+        const mp::TestFourState a = mp::TestFourGet();
+        const Shot got = RunFrame();
+        const mp::TestFourState b = mp::TestFourGet();
+        if (s) *s = got;
+        return std::make_pair(b.pairDraws - a.pairDraws, b.pairNot - a.pairNot);
+    };
+    const mp::TestFourState before = mp::TestFourGet();
+    printf("A vertex shader without one for Multi-View Rendering\n");
+    {
+        Shot s;
+        const auto by = draws(&s);
+        check(by.first > 10 && AllFromL(s) && Same(four, s, kLimit, false), "every view by MVR");
+        g_extra.clipVs = true;
+        const auto hit = draws(&s);
+        printf("  draws by MVR %llu, by four instances %llu\n", hit.first, hit.second);
+        check(hit.second == by.second + 1 && AllFromL(s), "its draw goes by four instances in the same pass");
+        const auto next = draws(&s);
+        check(!next.first && !next.second && AllFromL(s) && Same(fourClip, s, 0, false, true), "the next frame does as a whole, bit for bit");
+        printf("  reason: %s\n", mp::TestFourGet().pairWhy.c_str());
+        g_extra.clipVs = false;
+        g_noImages = true;
+        int n = 0;
+        while (n < 700 && !draws(nullptr).first) ++n;
+        g_noImages = false;
+        printf("  by MVR again after %d frames\n", n);
+        check(n > 500 && n < 700, "and by MVR again after a pause");
+        check(Same(four, RunFrame(), kLimit, false), "every view");
+    }
+    printf("A driver that refuses to switch the views\n");
+    {
+        Shot s;
+        mp::TestPairFault(true);
+        const auto hit = draws(&s);
+        check(hit.first <= 1 && !hit.second, "the frame goes on by four instances");
+        check(AllFromL(s) && Same(four, s, kLimit, false), "no view misses anything");
+        const auto next = draws(&s);
+        check(!next.first && !next.second && AllFromL(s) && Same(four, s, 0, false, true), "from then on, bit for bit");
+        printf("  reason: %s\n", mp::TestFourGet().pairWhy.c_str());
+        mp::TestPairFault(false);
+        check(!draws(nullptr).first, "until the setting goes on again");
+        mp::SetFourPairs(false);
+        mp::SetFourPairs(true);
+        RunFrame();
+        check(draws(&s).first > 10 && Same(four, s, kLimit, false), "then by MVR");
+    }
+    const mp::TestFourState after = mp::TestFourGet();
+    check(after.stops == before.stops && after.fwdStops == before.fwdStops && mp::On(), "none of it stopped a pass");
+    g_ownForward = false;
+    mp::SetFourViews(false);
 }
 
 // What ends the forward pass with four views, and what goes on in it.
@@ -1999,7 +2072,7 @@ int RunFourViewsSmoke() {
     mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
     mp::TestFourVerify(true);
-    mp::SetFourPairs(g_smokeFourMvr);
+    mp::SetFourPairs(!g_smokeFourInstances);
     mp::SetNearPlane(0.10002f);  // of MakeFrame's projection
     fv::TestSync(true);
 
@@ -2025,7 +2098,7 @@ int RunFourViewsSmoke() {
                           {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
                           {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0},
                           {"DLSS SR, focus's live track maps and scene clones in arrays", Kind::Sr, 480, 400, 384, 320, 288, 240, 0, false, true}};
-    const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays") || !strcmp(g_smokePart, "velocity");
+    const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays") || !strcmp(g_smokePart, "velocity") || !strcmp(g_smokePart, "pairs");
     std::vector<std::unique_ptr<World>> worlds;
     for (const Case& k : cases) {
         printf("%s\n", k.name);
@@ -2067,9 +2140,8 @@ int RunFourViewsSmoke() {
         const Shot four = RunFrame();
         check(Drawn(four, 0), "outer R's recording and rendering are skipped");
         const auto byMvr = [&](const mp::TestFourState& a, const mp::TestFourState& b) {  // its draws from a to b
-            if (!g_smokeFourMvr) return;
             printf("    draws by MVR %llu, by four instances %llu\n", b.pairDraws - a.pairDraws, b.pairNot - a.pairNot);
-            const bool can = k.kind != Kind::Sr && !g_smokeInstancing;  // the overlay goes out by four instances
+            const bool can = k.kind != Kind::Sr && !g_smokeInstancing && !g_smokeFourInstances;  // the overlay goes out by four instances
             check(can ? b.pairDraws > a.pairDraws && (b.pairNot - a.pairNot) * 10 < b.pairDraws - a.pairDraws : b.pairDraws == a.pairDraws, can ? "focus by MVR" : "no MVR here");
         };
         byMvr(st, mp::TestFourGet());
@@ -2175,6 +2247,7 @@ int RunFourViewsSmoke() {
     }
     if (!*g_smokePart || !strcmp(g_smokePart, "velocity")) RunVelocity(check, worlds);
     if (!*g_smokePart || !strcmp(g_smokePart, "displays")) RunDisplays(check, worlds, kLimit);
+    if (!*g_smokePart || !strcmp(g_smokePart, "pairs")) RunPairs(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "forward-stops")) RunForwardStops(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "stops")) RunStops(check, worlds, kLimit);
 

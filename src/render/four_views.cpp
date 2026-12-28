@@ -129,6 +129,7 @@ std::deque<Job> g_work;
 bool g_working = false;
 std::atomic<uint64_t> g_made[2] = {}, g_refused[2] = {}, g_plain{0}, g_makeUs{0};
 bool g_sync = false;
+bool g_pairsToo = false;  // render thread: MakePairsToo
 thread_local bool t_making = false;
 
 void Note(void* shader, const void* code, size_t len, bool pixel) {
@@ -285,6 +286,24 @@ void Work() {
     }
 }
 
+void Queue(Code* code, Way way, ID3D11Device* dev) {
+    Patch& t = code->way[way];
+    t.queued = true;
+    t.seen.state = State::Pending;
+    t.seen.sum = code->sum;
+    if (g_sync) {
+        Make(*code, way, dev);
+        t.seen = t.made;
+        return;
+    }
+    std::lock_guard lock(g_workM);
+    g_work.push_back({code, way, dev});
+    if (!g_working) {
+        g_working = true;
+        std::thread(Work).detach();
+    }
+}
+
 const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour) {
     Code* code = shader ? Find(shader, pixel) : nullptr;
     if (!code) return g_missing;
@@ -294,20 +313,8 @@ const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour
         if (c->done.load(std::memory_order_acquire)) c->seen = c->made;
         return c->seen;
     }
-    c->queued = true;
-    c->seen.state = State::Pending;
-    c->seen.sum = code->sum;
-    if (g_sync) {
-        Make(*code, way, dev);
-        c->seen = c->made;
-        return c->seen;
-    }
-    std::lock_guard lock(g_workM);
-    g_work.push_back({code, way, dev});
-    if (!g_working) {
-        g_working = true;
-        std::thread(Work).detach();
-    }
+    if (way == WayFour && g_pairsToo && !code->way[WayPairs].queued) Queue(code, WayPairs, dev);  // the worker goes in order
+    Queue(code, way, dev);
     return c->seen;
 }
 
@@ -531,6 +538,7 @@ const Shader& Vs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, fal
 const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev); }
 const Shader& PairVs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, false, dev, WayPairs); }
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev, WayPairs); }
+void MakePairsToo(bool on) { g_pairsToo = on; }
 bool Making() { return t_making; }
 
 bool ReadsCamera(ID3D11VertexShader* vs) {

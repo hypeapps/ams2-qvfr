@@ -157,7 +157,7 @@
 int RunSunFx();  // sun_fx_smoke.cpp
 bool g_smokeInstancing = false;  // smoke_device.h
 const char* g_smokePart = "";    // smoke_device.h
-bool g_smokeFourMvr = false;     // smoke_device.h
+bool g_smokeFourInstances = false;  // smoke_device.h
 bool g_smokeProtect = false;     // smoke_device.h
 UINT g_smokeVendor = 0;
 int RunMvrVs();  // mvr_vs_smoke.cpp
@@ -3613,7 +3613,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--four-views")) fourViewsTest = true;
         else if (!strcmp(argv[i], "--part") && hasValue(i))
             g_smokePart = argv[++i];
-        else if (!strcmp(argv[i], "--four-mvr")) g_smokeFourMvr = true;
+        else if (!strcmp(argv[i], "--four-instances")) g_smokeFourInstances = true;
         else if (!strcmp(argv[i], "--instancing") && hasValue(i)) {
             g_smokeInstancing = true;
             g_smokeVendor = !strcmp(argv[++i], "amd") ? 0x1002 : 0x10DE;

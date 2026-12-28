@@ -378,7 +378,7 @@ bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 int g_mvrFourCfg = 0;       // Cfg().mvrFourViews last seen
-bool g_mvrFourMvrCfg = false;  // Cfg().mvrFourMvr last seen
+bool g_mvrFourMvrCfg = true;  // Cfg().mvrFourMvr last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
 bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 

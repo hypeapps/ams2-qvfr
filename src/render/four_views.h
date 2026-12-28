@@ -64,6 +64,9 @@ const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev);
 // The same for draws with an instance per eye whose focus NVIDIA Multi-View Rendering makes (MvrVsPatchOptions::pairs).
 const Shader& PairVs(ID3D11VertexShader* vs, ID3D11Device* dev);
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev);
+// Render thread: whether a shader asked for by Vs or Ps for the first time gets the one for an instance per eye in the same
+// go, before its own is Ready.
+void MakePairsToo(bool on);
 // Render thread: the layout to bind for a draw with `views` times its instances; null: `il` needs none. `failed`: it needs
 // one that could not be made.
 bool HasLayouts();  // some layout has per-instance data (cheap)

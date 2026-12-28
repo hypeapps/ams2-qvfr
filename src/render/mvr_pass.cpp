@@ -6303,13 +6303,24 @@ struct FourState {
     FourStats st, tot;
 };
 FourState g_four;
+constexpr uint64_t kPairPause = 600;
 struct FourPairs {  // mvr_four_mvr
-    bool on = false;
-    bool ready = false;  // every shader the latest frame asked for was made
-    unsigned asked = 0, pending = 0;
+    bool on = true;
+    bool ready = false;    // this frame's passes go by MVR
+    bool failed = false;   // the driver refused to switch the views: off until the setting goes on again
+    unsigned pending = 0;  // draws of this frame whose shaders are being made
+    uint64_t hold = 0;     // four instances until this frame
     std::vector<Reason> reasons;  // of draws by four instances
 };
 FourPairs g_pairs;
+bool g_testPairFault = false;
+// Why the four views cannot go by MVR at all (null: they can).
+const char* PairsWhy() {
+    return !g_pairs.on                       ? "mvr_four_mvr off"
+           : g_g.api != mvrvs::Api::Nvapi    ? "no NVIDIA Multi-View Rendering"
+           : g_pairs.failed                  ? "the driver refused to switch the views"
+                                             : nullptr;
+}
 bool g_fourSoft = false;  // the reason just returned goes away by itself
 bool g_fourPlain = false;  // the draw going out is the game's own (its other view is drawn already)
 
@@ -6789,7 +6800,7 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     ResetLastTex();
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
-    const bool byMvr = g_pairs.on && views == 4 && !p.corner && g_g.api == mvrvs::Api::Nvapi;
+    const bool byMvr = views == 4 && !p.corner && !PairsWhy();
     p.fourPairs = byMvr && g_pairs.ready;
     p.fourAsk = byMvr && !g_pairs.ready;
     ID3D11Buffer* b[2] = {};
@@ -7316,13 +7327,18 @@ bool FourByMvr(ID3D11PixelShader* ps, bool patchedPs, bool overlay) {
     using fourviews::State;
     d.psPair = patchedPs ? &fourviews::PairPs(ps, g_g.dev.Get()) : nullptr;
     const auto pending = [](const fourviews::Shader* s) { return s && s->state == State::Pending; };
-    ++g_pairs.asked;
     g_pairs.pending += pending(d.vsPair) || pending(d.psPair);
     if (!p.fourPairs) return false;
     const bool ok = !overlay && d.vsPair && d.vsPair->state == State::Ready && (!d.psPair || d.psPair->state == State::Ready);
     for (FourStats* st : {&g_four.st, &g_four.tot}) ++(ok ? st->pairDraws : st->pairNot);
     if (ok) return true;
     const fourviews::Shader* s = d.vsPair && d.vsPair->state != State::Ready ? d.vsPair : d.psPair;
+    if (!overlay && !pending(s) && g_pairs.hold <= g_frame) {
+        g_pairs.hold = g_frame + 1 + kPairPause;
+        if (std::none_of(g_pairs.reasons.begin(), g_pairs.reasons.end(), [&](const Reason& r) { return s && r.text.rfind(s->sum, 0) == 0; }))
+            Log("MVR four views: four instances for %llu frames from frame %llu: shader %s has none for Multi-View Rendering (%s)",
+                (unsigned long long)kPairPause, (unsigned long long)(g_frame + 1), s ? s->sum : "?", s ? s->why : "unknown");
+    }
     AddReason(g_pairs.reasons, overlay ? "a texture laid over the targets" : pending(s) ? "a shader is being made" : s ? std::string(s->sum) + ": " + s->why : "no shader");
     return false;
 }
@@ -7701,12 +7717,36 @@ void FourVerify(ID3D11DeviceContext* c) {
         Log("MVR four views: WARNING: draw %u of outer L's %s pass goes out with another state than the module bound (frame %llu): %s",
             g_four.draw, FourPassName(), (unsigned long long)g_frame, bad.c_str());
 }
+// The shaders and the layout of the draw going out: with one view alone those of four instances.
+void FourOneShaders(ID3D11DeviceContext* c, bool pair) {
+    FourDraws& d = g_fd;
+    if (!d.pair) return;
+    o_vsSet(c, d.vsBound = static_cast<ID3D11VertexShader*>((pair ? d.vsPair : d.vs)->patched), nullptr, 0);
+    if (d.psPair) sunfx::SetPsRaw(c, d.psBound = static_cast<ID3D11PixelShader*>((pair ? d.psPair : d.ps)->patched));
+    bool failed = false;
+    if (d.layout) d.twin = fourviews::Layout(d.layout, pair ? 2 : 4, g_g.dev.Get(), failed);
+}
 template <class F>
 void WithFour(ID3D11DeviceContext* c, F&& draw) {
     if (g_trackMode == 2 || g_testVerify) FourVerify(c);
+    bool pair = g_fd.pair && !g_p.fourOne;
+    if (pair && g_p.views != 2) {
+        const unsigned failures = g_p.viewsFailures;
+        if (!g_testPairFault && SetViews(c, 2)) {
+            g_p.views = 2;
+        } else {  // four instances draw the same
+            g_p.viewsFailures = failures;
+            Internal in;
+            FourOneShaders(c, false);
+            pair = g_fd.pair = false;
+            g_p.fourPairs = g_pairs.ready = false;
+            g_pairs.failed = true;
+            Log("MVR four views: WARNING: the driver refused to switch the views for a draw (frame %llu); four instances from now on",
+                (unsigned long long)g_frame);
+        }
+    }
+    if (!pair) OneViewNow(c);
     ID3D11InputLayout *const twin = g_fd.twin, *const own = g_fd.layout;
-    const bool pair = g_fd.pair && !g_p.fourOne;
-    if (pair != (g_p.views == 2) && SetViews(c, pair ? 2 : 1)) g_p.views = pair ? 2 : 1;
     Internal in;
     if (twin) c->IASetInputLayout(twin);
     draw(pair ? 2 : g_p.four);
@@ -8581,8 +8621,10 @@ void FourWatchEnd(int gate) {
 }
 void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
-    g_pairs.ready = g_pairs.on && g_pairs.asked && !g_pairs.pending;
-    g_pairs.asked = g_pairs.pending = 0;
+    const bool pairs = f.on && !PairsWhy();
+    fourviews::MakePairsToo(pairs);
+    g_pairs.ready = pairs && !g_pairs.pending && g_pairs.hold <= g_frame;
+    g_pairs.pending = 0;
     fourviews::CheckFrame(Imm(), f.on && g_enabled);
     if (!f.on) {  // the images kept for outer R go
         if (f.targets.empty() && f.maps.empty() && f.masks.empty() && f.tail.empty()) return;
@@ -9912,7 +9954,9 @@ void SetFourViews(int mode) {
 }
 void SetFourPairs(bool on) {
     if (on == g_pairs.on) return;
+    const uint64_t hold = g_pairs.hold;
     g_pairs = FourPairs{};
+    g_pairs.hold = hold;
     g_pairs.on = on;
     Log("MVR four views: focus %s (frame %llu)", on ? "by NVIDIA Multi-View Rendering, an instance per eye" : "by instances of its own", (unsigned long long)g_frame);
 }
@@ -9966,6 +10010,7 @@ void TestFour(WantFourFn want, NativeFn scratch) {
     g_scratchFn = scratch;
 }
 void TestFourFault(int draw) { g_testFourFault = draw; }
+void TestPairFault(bool on) { g_testPairFault = on; }
 void TestFourVerify(bool on) { g_testVerify = on; }
 TestFourState TestFourGet() {
     const FourStats& s = g_four.tot;
@@ -9986,6 +10031,7 @@ TestFourState TestFourGet() {
     t.fwdStops = g_four.g[GateF].stops;
     t.pairDraws = s.pairDraws;
     t.pairNot = s.pairNot;
+    t.pairWhy = PairsWhy() ? PairsWhy() : g_pairs.ready ? "" : g_pairs.hold > g_frame ? "a pause after a shader without one" : "its shaders are being made";
     t.fwdWhy = g_four.g[GateF].whyFrame == g_frame ? g_four.g[GateF].why : g_four.g[GateF].watchBad;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
     return t;
@@ -11108,15 +11154,6 @@ bool SecondViewNow(ID3D11DeviceContext* c, int k, SecondView& out, const char** 
 void OneViewNow(ID3D11DeviceContext* c) {
     if (t_pass && g_p.four && g_p.views == 2 && c == Imm() && SetViews(c, 1)) g_p.views = 1;
 }
-// The shaders and the layout of the draw going out: with one view alone those of four instances.
-void FourOneShaders(ID3D11DeviceContext* c, bool pair) {
-    FourDraws& d = g_fd;
-    if (!d.pair) return;
-    o_vsSet(c, d.vsBound = static_cast<ID3D11VertexShader*>((pair ? d.vsPair : d.vs)->patched), nullptr, 0);
-    if (d.psPair) sunfx::SetPsRaw(c, d.psBound = static_cast<ID3D11PixelShader*>((pair ? d.psPair : d.ps)->patched));
-    bool failed = false;
-    if (d.layout) d.twin = fourviews::Layout(d.layout, pair ? 2 : 4, g_g.dev.Get(), failed);
-}
 void OneViewIntoSlice1(ID3D11DeviceContext*, int view) {
     if (!g_p.four || !g_fd.vsCb || !g_g.keyRow) return;
     Internal in;
@@ -11595,12 +11632,13 @@ void LogStats(bool totals) {
             per((double)v.sunDraws, v.ran), per(v.passMs, v.ran), per(v.oldMs, v.oldPasses), per(v.ltMs, v.ran), per(v.giveMs, v.ran),
             fourviews::Describe().c_str());
         }
-        if (g_pairs.on || v.pairDraws) {
+        if (!g_four.observe) {
             std::string not_;
             for (const Reason& r : g_pairs.reasons) not_ += (not_.empty() ? " (" : "; ") + r.text + " " + std::to_string(r.n);
-            Log("MVR four views%s, focus by NVIDIA Multi-View Rendering (mvr_four_mvr %s): draws per frame %.0f, by four instances in such "
+            Log("MVR four views%s, focus by NVIDIA Multi-View Rendering (mvr_four_mvr %s%s%s): draws per frame %.0f, by four instances in such "
                 "passes %.1f%s%s",
-                totals ? " (session)" : "", g_pairs.on ? "on" : "off", per((double)v.pairDraws, v.ran), per((double)v.pairNot, v.ran),
+                totals ? " (session)" : "", g_pairs.on ? "on" : "off", g_pairs.on && PairsWhy() ? ", not used: " : "",
+                g_pairs.on && PairsWhy() ? PairsWhy() : "", per((double)v.pairDraws, v.ran), per((double)v.pairNot, v.ran),
                 not_.c_str(), not_.empty() ? "" : ")");
         }
         if (g_four.forward || v.lit) {

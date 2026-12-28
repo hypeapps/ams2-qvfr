@@ -326,11 +326,15 @@ bool GetOuterRSkip();
 constexpr int kFourModes = 5;
 void SetFourViews(int mode);  // 0 off, 1 the G-buffer, 2 it only watched, 3 the forward pass too, 4 both only watched
 int GetFourViews();
-// Diagnosis for benchmarks, [debug] mvr_four_mvr (live, default off; sequence switch of the same name): the draws with four
-// views go out with an instance per eye, and NVIDIA Multi-View Rendering makes the focus of each eye, as without the four
-// views. Only the way of drawing differs: same slices, same images but for the rounding at edges. Not in the corner layout
-// (outer smaller than the game's size) and not without Multi-View Rendering: four instances there. The frames after the
-// setting goes on keep four instances until the second set of shaders is made.
+// [debug] mvr_four_mvr (live, default on; sequence switch of the same name): where the card has NVIDIA Multi-View Rendering,
+// the draws with four views go out with an instance per eye, and it makes the focus of each eye, as without the four views:
+// the vertex shaders run once per eye instead of once per view. Only the way of drawing differs: same slices, same images but
+// for the rounding at edges. Four instances draw them, without a stop:
+// - off, without Multi-View Rendering ([mvr] mode, the card), in the corner layout (outer smaller than the game's size);
+// - for whole frames, as the two ways round a position differently: while a shader of the way by MVR is being made, and for
+//   kPairPause frames after a draw whose shader cannot have one (this draw alone in its own frame);
+// - after the driver refused to switch the views, until the setting goes on again;
+// - a texture laid over the targets, one draw without a depth test.
 void SetFourPairs(bool on);
 bool GetFourPairs();
 // Quad, before outer L's CPhase3Render, after focus L's early SSAO and lights: focus R's and outer R's run there now.
@@ -588,6 +592,7 @@ struct RightFns {  // stand-ins for clones::WantRight, RightOf and SetRight
 void TestRight(const RightFns& fns);
 void TestFour(WantFourFn want, NativeFn scratch);
 void TestFourFault(int draw);
+void TestPairFault(bool on);  // the driver refuses to switch the views for a draw by MVR
 void TestFourVerify(bool on);  // every draw with several views is checked as in mvr_state_track 2
 struct TestFourState {
     unsigned long long frames = 0, ran = 0, falls = 0, draws = 0, ltDraws = 0, tailDraws = 0, sunDraws = 0, would = 0;
@@ -610,6 +615,7 @@ struct TestFourState {
     unsigned fwdStops = 0;
     std::string fwdWhy;
     unsigned long long pairDraws = 0, pairNot = 0;  // mvr_four_mvr: draws by it, draws of such a pass by four instances
+    std::string pairWhy;                            // why the frame has none
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.
