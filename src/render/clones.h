@@ -119,10 +119,11 @@ void SetFocusEye(int eye);
 int FocusEye();
 // B20 K4: with DLSS SR running in this frame (SetSrActive) the twin is of the focus scene clone when the texture has one
 // (CloneOf(…, FocusScene) and the focus scene set's swap give it to eye 1 too), else of the focus clone.
+// view: of the clone at focus's view size, CloneOf(original, Focus), also then.
 // Render thread: `original`'s focus clone gets a twin at the next frame start (no-op without a focus clone).
-void WantTwin(ID3D11Resource* original);
+void WantTwin(ID3D11Resource* original, bool view = false);
 // Render thread: `original`'s focus clone (as WantTwin picks it) has its twin now.
-bool HasTwin(ID3D11Resource* original);
+bool HasTwin(ID3D11Resource* original, bool view = false);
 // B20 K4: focus at the game's size with outer smaller (the MVR corner layout) gets an identity focus set: each texture
 // focus writes is its own focus clone (views of ours on the engine's texture, no memory), so focus R's twins of the
 // textures outer's groups write for it work as with clones of their own. A change drops the clones (learned again).

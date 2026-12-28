@@ -158,6 +158,7 @@ ID3D11Texture2D* FocusTarget(ID3D11Resource* r) {
 // B12 step 5: the slice of the engine target's array that is focus's clone for `eye` (0: a clone of its own).
 SliceFn g_sliceFn = nullptr;  // the smoke's stand-in for clones::FocusSlice
 SliceFn g_viewSliceFn = nullptr;  // and for the slice of the view-size clone (null: g_sliceFn)
+NativeFn g_viewTwinFn = nullptr;  // the smoke's: focus R has a view-size clone of its own, else it is asked for (null: always)
 int FocusSliceOf(ID3D11Resource* orig, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr) {
     if (!orig) return 0;
     if (g_cloneFn) return g_sliceFn ? g_sliceFn(orig, eye, w, h) : 0;
@@ -168,6 +169,14 @@ int FocusViewSliceOf(ID3D11Resource* orig, int eye) {
     if (!orig) return 0;
     if (g_cloneFn) return g_viewSliceFn ? g_viewSliceFn(orig, eye, nullptr, nullptr) : FocusSliceOf(orig, eye);
     return clones::FocusSlice((ID3D11Resource*)clones::Original(orig), eye, nullptr, nullptr, true);
+}
+// Focus R's FocusViewTarget is another image than focus L's; if not, its own is asked for (made at the next frame start).
+bool ViewTwinReady(ID3D11Resource* orig) {
+    ID3D11Resource* e = EngineOf(orig);
+    if (g_cloneFn) return !g_viewTwinFn || g_viewTwinFn(e);
+    if (clones::HasTwin(e, true)) return true;
+    clones::WantTwin(e, true);
+    return false;
 }
 bool FrameJitter(float j[2]) { return g_jitterFn && g_jitterFn(j); }
 // B20 K5: an array of the game's size whose outer clone is its own slice 0 (outer's corner w x h): the multisampled
@@ -6214,6 +6223,7 @@ struct FourLook {  // a watched frame of outer L's two passes
     UINT w = 0, h = 0;
     unsigned blocks = 0, pending = 0, draws = 0;
     std::vector<ID3D11Resource*> map, g, mask, half, bound;  // the targets so far, those bound now; only compared
+    std::vector<ID3D11Resource*> mapRead;  // of `map`, read by the G-buffer pass
     struct Cam {
         ID3D11Buffer* b;
         UINT first, num;
@@ -7878,6 +7888,7 @@ void FourLtEnd(ID3D11DeviceContext* c) {
     std::vector<ID3D11Resource*> last;
     for (const FourTarget& t : f.maps) last.push_back(t.orig);
     f.maps.clear();
+    bool shared = false;  // both focus eyes' early runs would draw into one map
     for (Copy& cp : g_copies) {
         if (!cp.used || !cp.family || cp.depth) continue;
         const bool final = std::find(last.begin(), last.end(), cp.orig) != last.end();
@@ -7885,7 +7896,10 @@ void FourLtEnd(ID3D11DeviceContext* c) {
         if (f.forward && cp.native && f.maps.back().last &&
             std::none_of(f.shared.begin(), f.shared.end(), [&](const FourShared& s) { return s.res == cp.orig; }))
             f.shared.push_back({cp.orig, SharedMap});
-        if (p.fourOuters) continue;
+        if (p.fourOuters) {
+            if (f.maps.back().last && !ViewTwinReady(cp.orig)) shared = true;
+            continue;
+        }
         NoteOrig(cp.orig);  // focus R's clone of it
         if (cp.native) {
             if (FocusSliceOf(cp.orig, 0) != (int)kFourSlice[2] || FocusSliceOf(cp.orig, 1) != (int)kFourSlice[3]) {
@@ -7897,10 +7911,10 @@ void FourLtEnd(ID3D11DeviceContext* c) {
         for (int e = 0; e < 2; ++e) {
             clones::SetFocusEye(e);
             ID3D11Texture2D* t = FocusViewTarget(cp.orig);
-            const int fs = FocusSliceOf(cp.orig, e);
+            const int fs = FocusViewSliceOf(cp.orig, e);
             clones::SetFocusEye(0);
             const D3D11_TEXTURE2D_DESC d = DescOf(t);
-            if (!t || d.Width != p.w || d.Height != p.h || d.Format != cp.desc.Format || (e && !g_cloneFn && !clones::HasTwin(EngineOf(cp.orig)))) {
+            if (!t || d.Width != p.w || d.Height != p.h || d.Format != cp.desc.Format || (e && !ViewTwinReady(cp.orig))) {
                 g_fourSoft = true;
                 return FourStop("no live track map of its own for a focus view yet");
             }
@@ -7908,6 +7922,10 @@ void FourLtEnd(ID3D11DeviceContext* c) {
             clones::RawScope raw;
             c->CopySubresourceRegion(t, fs ? (UINT)fs : 0, 0, 0, 0, cp.arr.Get(), kFourSlice[2 + e], nullptr);
         }
+    }
+    if (shared) {
+        g_fourSoft = true;
+        return FourStop("focus R has no live track map of its own yet");
     }
     for (int e = 0; e < 2 && !p.fourOuters; ++e) {
         g_ltMvrFrame[e] = g_ltEarlyFrame[e] = g_frame;
@@ -8398,6 +8416,7 @@ void FourLookDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             return std::any_of(g_four.maps.begin(), g_four.maps.end(), [&](const FourTarget& t) { return t.orig == r.Get(); });
         };
         const bool map = Has(l.map, r.Get()) || (l.fwd && kept());
+        if (k == mvrps::kLiveTrack && !l.fwd && map && !Has(l.mapRead, r.Get())) l.mapRead.push_back(r.Get());
         const char* why = k == fourviews::kBonnet ? BonnetWhy()
                           : l.fwd ? (k == mvrps::kLiveTrack ? (map ? nullptr : kFourNoMap) : shared() ? nullptr : kFourNoRight)
                           : l.tail ? (map || Has(l.g, r.Get()) || (Has(l.mask, r.Get()) && !Has(l.bound, r.Get())) ? nullptr : kFourNoRight)
@@ -8482,6 +8501,13 @@ void FourLogShared() {
     Log("MVR four views: %zu targets both outers draw into (G-buffer, SSAO and lights, forward), outer R's own copy each: %s", f.shared.size(),
         s.c_str());
 }
+// Where focus's live track maps come from early runs, both eyes' in outer L's group: they would draw into one map.
+bool MapsShared() {
+    bool shared = false;
+    if (!g_four.observe && (SrScene() || OuterCloned()))
+        for (ID3D11Resource* r : g_four.look.mapRead) shared = !ViewTwinReady(r) || shared;
+    return shared;
+}
 void FourWatchEnd(int gate) {
     FourState& f = g_four;
     FourGate& g = f.g[gate];
@@ -8500,6 +8526,8 @@ void FourWatchEnd(int gate) {
     } else if (g.watchArrays && ++g.arrayTries < 8) {
         g.watchBad = "the game's targets become four-slice arrays";
         g.watchNext = g_frame + 2;
+    } else if (gate == GateG && MapsShared() && ++g.arrayTries < 8) {
+        g.watchBad = "focus R's own live track map is being made";
     } else {
         g.ready = !f.observe;
         g.arrayTries = 0;
@@ -11697,6 +11725,11 @@ void TestNative(NativeFn isArray, WantArrayFn want, SliceFn slice, OuterSliceFn 
 }
 
 void TestSceneSlices(WantSceneFn want) { g_wantSceneFn = want; }
+void TestViewClones(SliceFn slice, NativeFn twin) {
+    g_viewSliceFn = slice;
+    g_viewTwinFn = twin;
+    g_cloneGen = ~clones::Generation();
+}
 
 TestState TestGet() { return g_test; }
 

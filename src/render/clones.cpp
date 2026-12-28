@@ -4333,7 +4333,7 @@ void SetFocusEye(int eye) {
     g_eye = eye == 1 ? 1 : 0;
 }
 
-void WantTwin(ID3D11Resource* original) {
+void WantTwin(ID3D11Resource* original, bool view) {
     if (!original) return;
     Protect("WantTwin", [&] {
         std::lock_guard lock(g_cm);
@@ -4341,14 +4341,14 @@ void WantTwin(ID3D11Resource* original) {
         auto it = g_byRes.find(original);
         if (it == g_byRes.end()) return;
         Tex& t = g_tex[it->second];
-        const int k = FocusTwinSlotLocked(t);
+        const int k = view ? (t.clone[Focus] ? 0 : -1) : FocusTwinSlotLocked(t);
         if (k < 0 || t.twin[k] || t.twinWanted[k]) return;
         t.twinWanted[k] = true;
         g_twinPending = true;
     });
 }
 
-bool HasTwin(ID3D11Resource* original) {
+bool HasTwin(ID3D11Resource* original, bool view) {
     bool out = false;
     if (!original) return out;
     Protect("HasTwin", [&] {
@@ -4356,7 +4356,7 @@ bool HasTwin(ID3D11Resource* original) {
         if (g_failed || g_phase != Ready || g_dirty) return;
         if (auto it = g_byRes.find(original); it != g_byRes.end()) {
             const Tex& t = g_tex[it->second];
-            const int k = FocusTwinSlotLocked(t);
+            const int k = view ? 0 : FocusTwinSlotLocked(t);
             out = k >= 0 && t.twin[k] != nullptr;
         }
     });

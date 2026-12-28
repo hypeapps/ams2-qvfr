@@ -473,6 +473,9 @@ void TestNative(NativeFn isArray, WantArrayFn want, SliceFn slice = nullptr, Out
 // B20 K5b with DLSS SR: stand-in for clones::WantSceneSlices (null: the clones module).
 using WantSceneFn = void (*)(ID3D11Resource* original);
 void TestSceneSlices(WantSceneFn want);
+// The stand-ins for focus's clones at its view size: clones::FocusSlice of them, and whether focus R has its own (asked for if
+// not). Null: as the others, always. The next frame finds all clones made again.
+void TestViewClones(SliceFn slice, NativeFn twin);
 // B20 K2 in the smoke: stand-in for clones::Original (outer's fake clones to the game's targets; null: none).
 using OriginalFn = ID3D11Resource* (*)(ID3D11Resource* res);
 void TestOriginal(OriginalFn fn);

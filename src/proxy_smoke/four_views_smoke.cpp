@@ -334,6 +334,11 @@ struct World {
     Set right;           // outer R's own copies: slice 2 of the arrays, else textures of their own
     bool want[kTex] = {}, have[kTex] = {};  // asked for, made at the next frame start
     UINT ow = 0, oh = 0, fw = 0, fh = 0;
+    // Sr: focus R's own live track targets. Until they are asked for (made at the next frame start) both focus eyes share focus
+    // L's. mapSlices: focus's are slices of the game's arrays, as the live track pass of a game that began with DLAA leaves them,
+    // and focus's scene clones of the G-buffer's colors are slices 1 and 2 of arrays of three.
+    bool mapSlices = false, twinWant[kTex] = {}, twin[kTex] = {};
+    Tex ownR[kTex];
     const Set& Shared() const { return kind == Kind::Sr ? outer : game; }
     const Set& Out() const;
 };
@@ -376,7 +381,19 @@ void SetRight(bool on) {
         if (g_w->have[k]) g_mixed.x[k] = g_w->right.x[k];
     g_rightIn = true;
 }
+int MapIndex(ID3D11Resource* r) {  // of the game's live track colors, -1: none of them
+    for (int k = LtA; k <= LtMap; ++k)
+        if (r && g_w->game.x[k].t.Get() == r) return k;
+    return -1;
+}
+int SceneIndex(ID3D11Resource* r) {  // of the G-buffer's colors whose focus scene clone is an array, -1: none of them
+    r = Original(r);
+    for (int k = Color; k <= Lin && g_w->mapSlices; ++k)
+        if (r && g_w->game.x[k].t.Get() == r) return k;
+    return -1;
+}
 bool IsArray(ID3D11Resource* r) {
+    if (g_w->mapSlices && MapIndex(r) >= 0) return true;
     if (g_w->kind != Kind::Arrays) return false;
     for (int k = 0; k < kTex; ++k)
         if ((k <= LtDepth || k >= FwdMs) && g_w->game.x[k].t.Get() == r) return r != nullptr;
@@ -390,14 +407,39 @@ bool IsLt(ID3D11Resource* r) {
 }
 bool IsScratch(ID3D11Resource* r) { return IsArray(r) && !IsLt(r) && !IsMs(r); }
 int Slice(ID3D11Resource* r, int eye, uint32_t* w, uint32_t* h) {
+    if (g_w->kind == Kind::Sr) {  // of focus's scene clones
+        const int k = SceneIndex(r);
+        if (k < 0) return 0;
+        if (w) *w = g_w->fw;
+        if (h) *h = g_w->fh;
+        return 1 + eye;
+    }
     if (!IsArray(r) || IsScratch(r)) return 0;
     if (w) *w = IsMs(r) ? g_w->fw : g_w->game.lw;
     if (h) *h = IsMs(r) ? g_w->fh : g_w->game.lh;
     return eye == 1 ? 3 : 1;
 }
+int ViewSlice(ID3D11Resource* r, int eye, uint32_t* w, uint32_t* h) {
+    if (g_w->kind != Kind::Sr) return Slice(r, eye, w, h);
+    const int k = MapIndex(Original(r));
+    return !g_w->mapSlices || k < 0 ? 0 : eye == 1 && g_w->twin[k] ? 3 : 1;
+}
+bool ViewTwin(ID3D11Resource* r) {
+    const int k = g_w->kind == Kind::Sr ? MapIndex(r) : -1;
+    if (k < 0 || g_w->twin[k]) return true;
+    g_w->twinWant[k] = true;
+    return false;
+}
+void MapsOfR(World& w, bool drop) {
+    for (int k = LtA; k <= LtMap && w.kind == Kind::Sr; ++k) {
+        w.twin[k] = !drop && (w.twin[k] || w.twinWant[k]);
+        w.twinWant[k] = false;
+        w.focus[1].x[k] = w.twin[k] ? w.ownR[k] : w.focus[0].x[k];
+    }
+}
 ID3D11Texture2D* CloneOf(ID3D11Resource* r) {
     r = Original(r);
-    if (Slice(r, 0, nullptr, nullptr)) return static_cast<ID3D11Texture2D*>(r);
+    if (g_w->kind != Kind::Sr && Slice(r, 0, nullptr, nullptr)) return static_cast<ID3D11Texture2D*>(r);
     return g_w->focus[qvfr::clones::FocusEye()].Of(g_w->game, r);
 }
 void Want(ID3D11Resource* r, bool) { g_wanted.push_back(r); }
@@ -1062,6 +1104,7 @@ Shot RunFrame() {
     Shot s;
     World& w = *g_w;
     memcpy(w.have, w.want, sizeof(w.have));
+    MapsOfR(w, false);
     memset(g_ran, 0, sizeof(g_ran));
     g_focusRan = g_focusForward = g_forwardRan[0] = g_forwardRan[1] = 0;
     for (int k = 0; k < kTex; ++k) {  // what an earlier frame left must not show
@@ -1156,7 +1199,7 @@ Shot RunFrame() {
         s.focusGlass += mp::TransparentFromOuterWhy(e) != nullptr;
         if (w.ms) Resolve(e ? 3 : 1, w.focus[e]);
         for (int k = 0; k < kTex; ++k)
-            if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get());
+            if (*kTexName[k] && k != LtMap && !g_noImages) s.view[2 + e][k] = Read(w.focus[e].x[k].t.Get(), w.mapSlices && k <= Lin ? 1 + e : 0);
     }
     for (int e = 0; e < 2 && (g_extra.display || g_extra.displays); ++e) {
         ID3D11ShaderResourceView* v[2] = {};
@@ -1260,14 +1303,34 @@ bool Drawn(const Shot& s, int k, int lit = 1) {
     return s.ran[0][RanSsao] == 1 && s.ran[0][RanP2] == 1 && s.ran[1][RanSsao] == lit && s.ran[1][RanP2] == lit && s.ran[1][RanP3Build] == 1 && s.focusRan == 0 && s.forward[0] == 1 && s.forward[1] == 1 && s.focusForward == 0;
 }
 
-bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow, UINT oh, bool ms = false) {
+// `x`: a color of its own as slice `slice` of `arr`.
+bool SliceOf(Tex& x, const Tex& arr, DXGI_FORMAT f, UINT slice) {
+    const CD3D11_RENDER_TARGET_VIEW_DESC r(D3D11_RTV_DIMENSION_TEXTURE2DARRAY, f, 0, slice, 1);
+    const CD3D11_SHADER_RESOURCE_VIEW_DESC v(D3D11_SRV_DIMENSION_TEXTURE2DARRAY, f, 0, 1, slice, 1);
+    x = Tex{};
+    x.t = arr.t;
+    return SUCCEEDED(g_dev->CreateRenderTargetView(x.t.Get(), &r, &x.rtv)) && SUCCEEDED(g_dev->CreateShaderResourceView(x.t.Get(), &v, &x.srv));
+}
+bool MakeWorld(World& w, Kind kind, UINT gw, UINT gh, UINT fw, UINT fh, UINT ow, UINT oh, bool ms = false, bool mapSlices = false) {
     w = World{};
     w.kind = kind;
+    w.mapSlices = mapSlices;
     w.ms = ms;
     w.ow = ow, w.oh = oh, w.fw = fw, w.fh = fh;
     bool ok = w.game.Make(gw, gh, gw, gh, kind == Kind::Arrays ? 4 : 1);
     for (Set& f : w.focus) ok = ok && f.Make(fw, fh, gw, gh);
     if (kind == Kind::Sr) ok = ok && w.outer.Make(ow, oh, ow, oh);
+    for (int k = LtA; k <= LtMap && kind == Kind::Sr && ok; ++k) {
+        w.ownR[k] = w.focus[1].x[k];
+        if (!mapSlices) continue;
+        ok = Make(w.game.x[k], gw, gh, kFormat[k], 4) && SliceOf(w.focus[0].x[k], w.game.x[k], kFormat[k], 1) &&
+             SliceOf(w.ownR[k], w.game.x[k], kFormat[k], 3);
+    }
+    for (int k = Color; k <= Lin && mapSlices && ok; ++k) {
+        Tex arr;
+        ok = Make(arr, fw, fh, kFormat[k], 3) && SliceOf(w.focus[0].x[k], arr, kFormat[k], 1) && SliceOf(w.focus[1].x[k], arr, kFormat[k], 2);
+    }
+    MapsOfR(w, true);
     const Set& s = w.Shared();
     ok = ok && w.right.Make(s.w, s.h, s.lw, s.lh);
     for (int k = FwdMs; k < kTex && ms && ok; ++k) {
@@ -1298,6 +1361,8 @@ void Use(World& w) {
     mp::SetSrActive(sr);
     mp::TestOriginal(&Original);
     mp::TestNative(&IsArray, &WantArray, &Slice);
+    mp::TestViewClones(&ViewSlice, &ViewTwin);
+    MapsOfR(w, true);
 }
 
 // Frames until outer R's passes come from outer L's (at most `max`); 0: they never did.
@@ -1950,21 +2015,22 @@ int RunFourViewsSmoke() {
         Kind kind;
         UINT gw, gh, fw, fh, ow, oh;
         double cant;
-        bool ms = false;
+        bool ms = false, mapSlices = false;
     };
     const Case cases[] = {{"the game's single textures", Kind::Plain, 480, 400, 320, 272, 480, 400, 0},
                           {"arrays of four slices", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0},
                           {"arrays, displays turned outwards", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0.08},
                           {"arrays, the forward pass multisampled", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0, true},
                           {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
-                          {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0}};
+                          {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0},
+                          {"DLSS SR, focus's live track maps and scene clones in arrays", Kind::Sr, 480, 400, 384, 320, 288, 240, 0, false, true}};
     const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays") || !strcmp(g_smokePart, "velocity");
     std::vector<std::unique_ptr<World>> worlds;
     for (const Case& k : cases) {
         printf("%s\n", k.name);
         worlds.push_back(std::make_unique<World>());
         World& w = *worlds.back();
-        if (!check(MakeWorld(w, k.kind, k.gw, k.gh, k.fw, k.fh, k.ow, k.oh, k.ms), "targets")) return 1;
+        if (!check(MakeWorld(w, k.kind, k.gw, k.gh, k.fw, k.fh, k.ow, k.oh, k.ms, k.mapSlices), "targets")) return 1;
         if (stops || (*g_smokePart && strcmp(g_smokePart, "images") && !strstr(k.name, g_smokePart))) continue;
         Use(w);
         MakeFrame(w, k.cant);
@@ -2061,6 +2127,43 @@ int RunFourViewsSmoke() {
         check(Same(old, RunFrame(), 0, false, true), "off again: the old way bit for bit");
     }
 
+    if (!*g_smokePart || !strcmp(g_smokePart, "images")) {
+        // The setting stays on; every change makes the clones again, focus R's too.
+        printf("DLAA and DLSS SR in turns while the four views run\n");
+        World* const turn[2] = {worlds[1].get(), worlds[6].get()};
+        Shot old[2];
+        mp::TestDepthBias(0, 0, false);
+        for (int i = 0; i < 2; ++i) {
+            Use(*turn[i]);
+            MakeFrame(*turn[i], 0);
+            mp::SetFourViews(false);
+            RunFrame();
+            old[i] = RunFrame();
+        }
+        mp::SetFourViews(3);
+        g_ownForward = true;
+        for (int i = 0; i < 5; ++i) {
+            World& w = *turn[i % 2];
+            Use(w);
+            MakeFrame(w, 0);
+            const int warm = WarmUpForward();
+            printf("  %s: outer R from outer L's passes from frame %d on%s%s\n", i % 2 ? "DLSS SR" : "DLAA", warm, warm ? "" : "; ",
+                   warm ? "" : mp::TestFourGet().why.c_str());
+            if (check(warm > 0, "both passes go on")) check(Same(old[i % 2], RunFrame(), kLimit, false), "all four views as the old way draws them");
+        }
+        g_ownForward = false;
+        mp::SetFourViews(false);
+        // Without the four views: the maps in the arrays give focus the picture the single ones do.
+        Shot sr[2];
+        for (int i = 0; i < 2; ++i) {
+            World& w = *worlds[i ? 6 : 4];
+            Use(w);
+            MakeFrame(w, 0);
+            RunFrame();
+            sr[i] = RunFrame();
+        }
+        check(Same(sr[0], sr[1], 0, false, true), "DLSS SR the old way: maps in arrays and single ones give the same pictures");
+    }
     if (!*g_smokePart || !strcmp(g_smokePart, "velocity")) RunVelocity(check, worlds);
     if (!*g_smokePart || !strcmp(g_smokePart, "displays")) RunDisplays(check, worlds, kLimit);
     if (!*g_smokePart || !strcmp(g_smokePart, "forward-stops")) RunForwardStops(check, worlds, kLimit);

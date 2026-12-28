@@ -3265,6 +3265,23 @@ int RunClones() {
         ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), red);
         cl::EndGroup(ctx);
         expect(slicePixel(map, 1) == 0xFF0000FFu && slicePixel(map, 0) != 0xFF0000FFu, "map, DLSS SR on: the early run draws into that slice");
+        // Focus R's own map of that size (the four views draw both eyes' in one group); its scene clone has none of its own yet.
+        cl::WantTwin(map, true);
+        cl::OnFrameStart(ctx, true);
+        const UINT l2 = seen(0), r2 = seen(1);
+        expect(cl::HasTwin(map, true) && !cl::HasTwin(map) && l2 == 1 && r2 == 2, "map, DLSS SR on: focus R's own is slice 2");
+        cl::SetFocusEye(1);
+        cl::BeginGroup(ctx, cl::Focus, true);
+        ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), green);
+        cl::EndGroup(ctx);
+        cl::SetFocusEye(0);
+        expect(slicePixel(map, 2) == 0xFF00FF00u && slicePixel(map, 1) == 0xFF0000FFu,
+               "map, DLSS SR on: focus R's early run draws into it, focus L's map stays");
+        cl::SetSceneSizes(64, 48, 32, 24);  // DLAA in both views again
+        mp::SetSceneSizes(64, 48, 32, 24);
+        frames(2);
+        expect(cl::TestGet().phase == 2 && !cl::HasTwin(map, true) && seen(0) == 1 && seen(1) == 1,
+               "map, back at DLAA: the clones made again, view 1 reads it");
         printf("Live track map in an array, DLSS SR turned on: view 1 reads slice %u / %u (0: not the map)\n", l, r);
         mp::SetSrActive(false);
         mp::SetSceneSizes(0, 0, 0, 0);
