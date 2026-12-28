@@ -10505,8 +10505,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
         Protect("MapTargets (O3 focus)", [&] { FocusForwardBind(n, rtv, dsv); });
     // B9d mode 3: focus's velocity pass draws on the conservative copy of the forward depth (O3: outer's
     // CForwardRender outside its MVR part as without it).
-    if (g_fwdDepth == 3 && g_forwardOn && !t_internal && c == Imm() && dsv && n && rtv && rtv[0] &&
-        (g_p.part == PartNone || (g_p.fwdT && g_p.part != PartMvr))) {
+    const auto velocity = [&] {
+        if (!(g_fwdDepth == 3 && g_forwardOn && !t_internal && c == Imm() && dsv && n && rtv && rtv[0] &&
+              (g_p.part == PartNone || (g_p.fwdT && g_p.part != PartMvr))))
+            return false;
         ID3D11DepthStencilView* vel = nullptr;
         Protect("MapTargets (velocity)", [&] { vel = VelocityDsv(rtv[0], dsv); });
         if (vel) {
@@ -10529,7 +10531,10 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
                 return true;
             }
         }
-    }
+        return false;
+    };
+    if (velocity()) return true;
+    const bool inMvr = g_p.part == PartMvr;
     if (g_four.watching && !t_internal && c == Imm()) FourGuard("a watched bind", [&] { FourLookBind(n, rtv, dsv); });
     if (t_internal || g_p.part == PartNone || c != Imm()) return false;
     bool ok = false;
@@ -10691,6 +10696,7 @@ bool MapTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* r
         ProtectLive("MapTargets of outer's CForwardRender", map);
     else
         Protect("MapTargets", map);
+    if (!ok && inMvr && g_p.part != PartMvr) ok = velocity();  // the bind that ended the MVR part may be the velocity pass's
     return ok;
 }
 
