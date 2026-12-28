@@ -582,6 +582,7 @@ bool Pass(ID3D11DeviceContext* c, int e) {
     c->OMSetBlendState(g_p.blend, one, 0xFFFFFFFF);
     c->OMSetDepthStencilState(g_p.dss, 0);
     c->RSSetState(g_p.rs);
+    mvrpass::OneViewNow(c);
     o_draw(c, 3, 0);
 
     c->IASetInputLayout(s.il);
@@ -949,6 +950,7 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT st
     hookprof::Scope prof(hookprof::KDraw);
     if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
+        mvrpass::OneViewNow(c);
         o_drawIndexed(c, count, start, base);
         return;
     }
@@ -1033,6 +1035,7 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     hookprof::Scope prof(hookprof::KDraw);
     if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
+        mvrpass::OneViewNow(c);
         o_draw(c, count, start);
         return;
     }

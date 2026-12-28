@@ -326,6 +326,13 @@ bool GetOuterRSkip();
 constexpr int kFourModes = 5;
 void SetFourViews(int mode);  // 0 off, 1 the G-buffer, 2 it only watched, 3 the forward pass too, 4 both only watched
 int GetFourViews();
+// Diagnosis for benchmarks, [debug] mvr_four_mvr (live, default off; sequence switch of the same name): the draws with four
+// views go out with an instance per eye, and NVIDIA Multi-View Rendering makes the focus of each eye, as without the four
+// views. Only the way of drawing differs: same slices, same images but for the rounding at edges. Not in the corner layout
+// (outer smaller than the game's size) and not without Multi-View Rendering: four instances there. The frames after the
+// setting goes on keep four instances until the second set of shaders is made.
+void SetFourPairs(bool on);
+bool GetFourPairs();
 // Quad, before outer L's CPhase3Render, after focus L's early SSAO and lights: focus R's and outer R's run there now.
 bool FourLightsWanted();
 // Quad, around the engine's CBeginEye, CSSAORender and CPhase2Render of outer R in outer L's group. False: not now.
@@ -442,6 +449,7 @@ void SetTwoViews(ID3D11DeviceContext* c, bool on);
 // OwnCalls or this module's own D3D11 calls run now on this thread: the state hooks leave what they know of the game's state
 // as it is (own work puts back what was bound), and own draws go straight out.
 bool OwnWork();
+void OneViewNow(ID3D11DeviceContext* c);  // before an own draw: Multi-View Rendering that a draw with four views left on goes off
 // While the draws have four views the bound shader may be the patched one: the game's shader behind it, else `ps` itself. For a
 // shader read back from the context or set again after such a read.
 ID3D11PixelShader* GamePs(ID3D11PixelShader* ps);
@@ -601,6 +609,7 @@ struct TestFourState {
     unsigned long long effectsIn = 0, effectsOut = 0;  // rays, flare and screen dirt of both outers, inside CPhase3Render or not
     unsigned fwdStops = 0;
     std::string fwdWhy;
+    unsigned long long pairDraws = 0, pairNot = 0;  // mvr_four_mvr: draws by it, draws of such a pass by four instances
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.

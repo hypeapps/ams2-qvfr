@@ -2,6 +2,8 @@
 
 #include <wrl/client.h>
 
+#include <nvapi.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -33,23 +35,29 @@ using Microsoft::WRL::ComPtr;
 static_assert(kTextures == mvrps::kTextures + 1 && kBonnet == mvrps::kTextures);
 static_assert(kPsRows == dxbc::kMvrPsEyesRows);
 static_assert(kViews == dxbc::kEyeViews);
+static_assert(dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(0) == kVsPairRow && dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(2) == kVsRows);
 
-dxbc::MvrVsPatchOptions VsOptions() {
+// The two ways to draw four views: an instance per view, an instance per eye with Multi-View Rendering.
+enum Way { WayFour, WayPairs, kWays };
+
+dxbc::MvrVsPatchOptions VsOptions(Way way = WayFour) {
     dxbc::MvrVsPatchOptions o;
     o.api = dxbc::MvrApi::Instanced;
     o.cbSlot = mvrvs::kCbSlot;
     o.extraViews = kViews - 1;
     o.eyes = true;
+    o.pairs = way == WayPairs;
     return o;
 }
-dxbc::MvrPsPatchOptions PsOptions() {
+dxbc::MvrPsPatchOptions PsOptions(Way way) {
     dxbc::MvrPsPatchOptions o;
     o.cbSlot = mvrps::kCbSlot;
     o.texBase = mvrps::kTexBase;
     o.screenTextures.push_back(mvrps::kLiveTrackName);
     o.screenTextures.push_back("motionBlurMap_tex");
     o.unscaled = 1u << kBonnet;
-    o.viewInput = true;
+    o.viewInput = way == WayFour;
+    o.pairs = way == WayPairs;
     o.eyes = true;
     return o;
 }
@@ -71,17 +79,20 @@ bool Guard(const char* where, F&& f) {
 
 // ---------------------------------------------------------------- shaders
 
-struct Code {
-    std::vector<uint8_t> bytes;
-    bool pixel = false;
-    char sum[40] = "";
+struct Patch {
     std::string whyText;
     std::atomic<bool> done{false};  // `made` is complete
     Shader made;                    // the worker's result
     Shader seen;                    // the render thread's: Pending until done
     bool queued = false;            // render thread
-    int camera = -1;                // render thread: ReadsCamera, -1 not looked yet
     ComPtr<ID3D11DeviceChild> shader;
+};
+struct Code {
+    std::vector<uint8_t> bytes;
+    bool pixel = false;
+    char sum[40] = "";
+    int camera = -1;  // render thread: ReadsCamera, -1 not looked yet
+    Patch way[kWays];
 };
 struct LayoutCode {
     std::vector<D3D11_INPUT_ELEMENT_DESC> e;
@@ -109,7 +120,12 @@ Memo g_memo[2][size_t(1) << kMemoBits];
 const Shader g_missing;
 
 std::mutex g_workM;
-std::deque<std::pair<Code*, ComPtr<ID3D11Device>>> g_work;
+struct Job {
+    Code* code = nullptr;
+    Way way = WayFour;
+    ComPtr<ID3D11Device> dev;
+};
+std::deque<Job> g_work;
 bool g_working = false;
 std::atomic<uint64_t> g_made[2] = {}, g_refused[2] = {}, g_plain{0}, g_makeUs{0};
 bool g_sync = false;
@@ -174,7 +190,23 @@ void Classify(const Code& c, Shader& s) {
     s.sun = suns && sunOk && !eye;
 }
 
-void Make(Code& c, ID3D11Device* dev) {
+// A vertex shader with the custom semantics of Multi-View Rendering.
+HRESULT CreatePairVs(ID3D11Device* dev, const std::vector<uint8_t>& code, ID3D11VertexShader** out) {
+    NV_CUSTOM_SEMANTIC sem[2] = {};
+    for (NV_CUSTOM_SEMANTIC& s : sem) s.version = NV_CUSTOM_SEMANTIC_VERSION;
+    sem[0].NVCustomSemanticType = NV_POSITION_SEMANTIC;
+    strcpy_s(sem[0].NVCustomSemanticNameString, "NV_POSITION");
+    sem[1].NVCustomSemanticType = NV_CLIP_DISTANCE_0_SEMANTIC;
+    strcpy_s(sem[1].NVCustomSemanticNameString, "NV_CLIP_DISTANCE_0");
+    NvAPI_D3D11_CREATE_VERTEX_SHADER_EX args = {};
+    args.version = NVAPI_D3D11_CREATEVERTEXSHADEREX_VERSION;
+    args.NumCustomSemantics = 2;
+    args.pCustomSemantics = sem;
+    return NvAPI_D3D11_CreateVertexShaderEx(dev, code.data(), code.size(), nullptr, &args, out) == NVAPI_OK ? S_OK : E_FAIL;
+}
+
+void Make(Code& c, Way way, ID3D11Device* dev) {
+    Patch& t = c.way[way];
     LARGE_INTEGER t0, t1, freq;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
@@ -185,13 +217,13 @@ void Make(Code& c, ID3D11Device* dev) {
     bool patched = false;
     if (c.pixel) {
         dxbc::MvrPsPatchInfo info;
-        const dxbc::MvrPsPatchResult r = dxbc::PatchPsForMvr(c.bytes.data(), c.bytes.size(), PsOptions(), out, &info, &err);
+        const dxbc::MvrPsPatchResult r = dxbc::PatchPsForMvr(c.bytes.data(), c.bytes.size(), PsOptions(way), out, &info, &err);
         patched = r == dxbc::MvrPsPatchResult::Patched;
         if (r == dxbc::MvrPsPatchResult::NotNeeded) s.state = State::NotNeeded;
         for (size_t k = 0; k < kTextures && k < info.textureRegs.size(); ++k)
             if (info.textureRegs[k] < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) s.slot[k] = (uint8_t)info.textureRegs[k];
     } else {
-        patched = dxbc::PatchVsForMvr(c.bytes.data(), c.bytes.size(), VsOptions(), out, nullptr, &err);
+        patched = dxbc::PatchVsForMvr(c.bytes.data(), c.bytes.size(), VsOptions(way), out, nullptr, &err);
     }
     Classify(c, s);
     if (patched) {
@@ -200,16 +232,16 @@ void Make(Code& c, ID3D11Device* dev) {
         if (c.pixel) {
             ID3D11PixelShader* ps = nullptr;
             hr = dev->CreatePixelShader(out.data(), out.size(), nullptr, &ps);
-            c.shader.Attach(ps);
+            t.shader.Attach(ps);
         } else {
             ID3D11VertexShader* vs = nullptr;
-            hr = dev->CreateVertexShader(out.data(), out.size(), nullptr, &vs);
-            c.shader.Attach(vs);
+            hr = way == WayPairs ? CreatePairVs(dev, out, &vs) : dev->CreateVertexShader(out.data(), out.size(), nullptr, &vs);
+            t.shader.Attach(vs);
         }
         t_making = false;
-        if (SUCCEEDED(hr) && c.shader) {
+        if (SUCCEEDED(hr) && t.shader) {
             s.state = State::Ready;
-            s.patched = c.shader.Get();
+            s.patched = t.shader.Get();
         } else {
             char b[64];
             snprintf(b, sizeof(b), "the patched shader could not be made (0x%08lX)", (unsigned long)hr);
@@ -218,23 +250,23 @@ void Make(Code& c, ID3D11Device* dev) {
     }
     if (s.state == State::Missing) {
         if (const size_t at = err.find(" at token"); at != std::string::npos) err.resize(at);
-        c.whyText = err;
+        t.whyText = err;
         s.state = State::Refused;
-        s.why = c.whyText.c_str();
-        g_refused[c.pixel].fetch_add(1, std::memory_order_relaxed);
-    } else {
+        s.why = t.whyText.c_str();
+        if (way == WayFour) g_refused[c.pixel].fetch_add(1, std::memory_order_relaxed);
+    } else if (way == WayFour) {
         (s.state == State::NotNeeded ? g_plain : g_made[c.pixel]).fetch_add(1, std::memory_order_relaxed);
     }
-    c.made = s;
+    t.made = s;
     QueryPerformanceCounter(&t1);
     g_makeUs.fetch_add((uint64_t)((t1.QuadPart - t0.QuadPart) * 1000000 / freq.QuadPart), std::memory_order_relaxed);
-    c.done.store(true, std::memory_order_release);
+    t.done.store(true, std::memory_order_release);
 }
 
 void Work() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
-        std::pair<Code*, ComPtr<ID3D11Device>> job;
+        Job job;
         {
             std::lock_guard lock(g_workM);
             if (g_work.empty()) {
@@ -244,7 +276,7 @@ void Work() {
             job = std::move(g_work.front());
             g_work.pop_front();
         }
-        if (!Guard("a patched shader", [&] { Make(*job.first, job.second.Get()); })) {
+        if (!Guard("a patched shader", [&] { Make(*job.code, job.way, job.dev.Get()); })) {
             std::lock_guard lock(g_workM);
             g_work.clear();
             g_working = false;
@@ -253,9 +285,10 @@ void Work() {
     }
 }
 
-const Shader& Get(void* shader, bool pixel, ID3D11Device* dev) {
-    Code* c = shader ? Find(shader, pixel) : nullptr;
-    if (!c) return g_missing;
+const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour) {
+    Code* code = shader ? Find(shader, pixel) : nullptr;
+    if (!code) return g_missing;
+    Patch* const c = &code->way[way];
     if (c->seen.state != State::Missing && c->seen.state != State::Pending) return c->seen;
     if (c->queued) {
         if (c->done.load(std::memory_order_acquire)) c->seen = c->made;
@@ -263,14 +296,14 @@ const Shader& Get(void* shader, bool pixel, ID3D11Device* dev) {
     }
     c->queued = true;
     c->seen.state = State::Pending;
-    c->seen.sum = c->sum;
+    c->seen.sum = code->sum;
     if (g_sync) {
-        Make(*c, dev);
+        Make(*code, way, dev);
         c->seen = c->made;
         return c->seen;
     }
     std::lock_guard lock(g_workM);
-    g_work.emplace_back(c, dev);
+    g_work.push_back({code, way, dev});
     if (!g_working) {
         g_working = true;
         std::thread(Work).detach();
@@ -496,6 +529,8 @@ void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n
 
 const Shader& Vs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, false, dev); }
 const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev); }
+const Shader& PairVs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, false, dev, WayPairs); }
+const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev, WayPairs); }
 bool Making() { return t_making; }
 
 bool ReadsCamera(ID3D11VertexShader* vs) {
@@ -798,12 +833,13 @@ void Release() {
     }
     {
         std::unique_lock lock(g_m);
-        for (auto& [key, c] : g_codes) {
-            c->shader.Reset();
-            c->made = c->seen = Shader{};
-            c->queued = false;
-            c->done = false;
-        }
+        for (auto& [key, c] : g_codes)
+            for (Patch& t : c->way) {
+                t.shader.Reset();
+                t.made = t.seen = Shader{};
+                t.queued = false;
+                t.done = false;
+            }
         for (auto& [il, l] : g_layouts)
             for (unsigned v = 0; v <= kViews; ++v) {
                 l->twin[v].Reset();

@@ -21,6 +21,8 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include <nvapi.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -1147,6 +1149,64 @@ int RunEyesPsDir(const std::string& dir, int part, int parts, unsigned vendor, b
     std::vector<PsCase> cases;
     for (const auto& f : ShaderFiles(dir, "ps", part, parts)) cases.push_back({Name(f), ReadFile(f), {}});
     return RunPsCases(cases, vendor, verbose);
+}
+
+// The shaders of an instance per eye with Multi-View Rendering (MvrVsPatchOptions::pairs), patched and made on the NVIDIA card:
+// every shader that the four instances take must have one.
+int RunPairsMake(const std::string& dir, bool verbose) {
+    Card card;
+    if (!card.Open(kVendorNvidia) || NvAPI_Initialize() != NVAPI_OK) return Out("No NVIDIA card\n"), 1;
+    ID3D11Device* dev = card.d.dev.Get();
+    bool ok = true;
+    for (const bool pixel : {false, true}) {
+        int tried = 0, both = 0, fourOnly = 0, made = 0;
+        std::map<std::string, int> why;
+        for (const auto& f : ShaderFiles(dir, pixel ? "ps" : "vs", 0, 1)) {
+            const Bytes code = ReadFile(f);
+            Bytes four, pair;
+            std::string err;
+            MvrVsPatchOptions v = EyesVsOptions();
+            MvrPsPatchOptions p = EyesPsOptions();
+            const auto patch = [&](Bytes& out) {
+                return pixel ? PatchPsForMvr(code.data(), code.size(), p, out, nullptr, &err) == MvrPsPatchResult::Patched
+                             : PatchVsForMvr(code.data(), code.size(), v, out, nullptr, &err);
+            };
+            ++tried;
+            if (!patch(four)) continue;
+            v.pairs = p.pairs = true;
+            p.viewInput = false;
+            if (!patch(pair)) {
+                ++fourOnly;
+                ++why[err];
+                if (verbose) Out("  %s: %s\n", Name(f).c_str(), err.c_str());
+                continue;
+            }
+            ++both;
+            if (pixel) {
+                ComPtr<ID3D11PixelShader> ps;
+                made += SUCCEEDED(dev->CreatePixelShader(pair.data(), pair.size(), nullptr, &ps));
+                continue;
+            }
+            NV_CUSTOM_SEMANTIC sem[2] = {};
+            for (auto& s : sem) s.version = NV_CUSTOM_SEMANTIC_VERSION;
+            sem[0].NVCustomSemanticType = NV_POSITION_SEMANTIC;
+            strcpy_s(sem[0].NVCustomSemanticNameString, "NV_POSITION");
+            sem[1].NVCustomSemanticType = NV_CLIP_DISTANCE_0_SEMANTIC;
+            strcpy_s(sem[1].NVCustomSemanticNameString, "NV_CLIP_DISTANCE_0");
+            NvAPI_D3D11_CREATE_VERTEX_SHADER_EX args = {};
+            args.version = NVAPI_D3D11_CREATEVERTEXSHADEREX_VERSION;
+            args.NumCustomSemantics = 2;
+            args.pCustomSemantics = sem;
+            ComPtr<ID3D11VertexShader> vs;
+            const NvAPI_Status st = NvAPI_D3D11_CreateVertexShaderEx(dev, pair.data(), pair.size(), nullptr, &args, &vs);
+            made += st == NVAPI_OK && vs;
+            if (st != NVAPI_OK) ++why["NvAPI_D3D11_CreateVertexShaderEx " + std::to_string(st)];
+        }
+        Out("  %s shaders %d: patched both ways %d (made %d), for four instances only %d\n", pixel ? "pixel" : "vertex", tried, both, made, fourOnly);
+        for (const auto& [text, n] : why) Out("    %d: %s\n", n, text.c_str());
+        ok = ok && both && made == both;
+    }
+    return ok ? 0 : 1;
 }
 
 int RunEyesCase() {

@@ -47,7 +47,8 @@ int RunInstancingTests(bool debug);                            // instancing_tes
 int RunInstancingPerf();                                       // instancing_test.cpp
 int RunInstancingPatchDir(const std::string& dir, bool verbose);  // instancing_test.cpp
 int RunFourViewsTests(bool debug);                             // four_views_test.cpp
-int RunFourViewsPerf();                                        // four_views_test.cpp
+int RunFourViewsPerf(int percent);                              // four_views_test.cpp
+int RunPairsMake(const std::string& dir, bool verbose);        // eyes_test.cpp
 int RunEyesVsDir(const std::string& dir, int part, int parts, unsigned vendor, bool verbose);  // eyes_test.cpp
 int RunEyesPsDir(const std::string& dir, int part, int parts, unsigned vendor, bool verbose);  // eyes_test.cpp
 int RunEyesPairs(const std::string& dir, const std::string& list, int part, int parts, unsigned vendor,
@@ -1615,6 +1616,8 @@ int main(int argc, char** argv) {
             "qvfr_mvr_test --instancing [--debug] [--skip-perf]   (the patches for cards without MVR, NVIDIA and AMD)\n"
             "qvfr_mvr_test --instancing --patch-dir DIR | --ps-dir DIR\n"
             "qvfr_mvr_test --four-views [--debug] [--skip-perf]   (both eyes' outer and focus in one pass)\n"
+            "qvfr_mvr_test --four-views --game-size P   (the times alone, at P percent of 3024 x 2536, 1x to 8x)\n"
+            "qvfr_mvr_test --four-views --pairs-make DIR   (the shaders of mvr_four_mvr made on the card)\n"
             "qvfr_mvr_test --four-views --patch-dir DIR | --ps-dir DIR | --pairs-dir DIR --pairs FILE\n"
             "              [--part N --parts N] [--vendor nvidia|amd] [--verbose]   (the patches for that pass over a capture's\n"
             "              shaders; FILE: lines \"pass vs ps draws\")\n"
@@ -1640,12 +1643,14 @@ int main(int argc, char** argv) {
                           pairsDir = ArgStr(argc, argv, "--pairs-dir"), card = ArgStr(argc, argv, "--vendor");
         const int part = ArgInt(argc, argv, "--part", 0), parts = std::max(1, ArgInt(argc, argv, "--parts", 1));
         const unsigned vendor = card == "nvidia" ? 0x10DE : card == "amd" ? 0x1002 : 0;
+        if (const std::string make = ArgStr(argc, argv, "--pairs-make"); !make.empty()) return RunPairsMake(make, g_verbose);
+        if (const int percent = ArgInt(argc, argv, "--game-size", 0); percent > 0) return RunFourViewsPerf(percent);
         if (!vsDir.empty()) return RunEyesVsDir(vsDir, part, parts, vendor, g_verbose);
         if (!eyesPsDir.empty()) return RunEyesPsDir(eyesPsDir, part, parts, vendor, g_verbose);
         if (!pairsDir.empty()) return RunEyesPairs(pairsDir, ArgStr(argc, argv, "--pairs"), part, parts, vendor, g_verbose);
     }
     if (HasArg(argc, argv, "--four-views"))
-        return RunFourViewsTests(debug) | RunEyesCase() | (HasArg(argc, argv, "--skip-perf") ? 0 : RunFourViewsPerf());
+        return RunFourViewsTests(debug) | RunEyesCase() | (HasArg(argc, argv, "--skip-perf") ? 0 : RunFourViewsPerf(0));
 
     NvAPI_Status st = NvAPI_Initialize();
     if (st != NVAPI_OK) {

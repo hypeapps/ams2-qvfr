@@ -1999,6 +1999,7 @@ int RunFourViewsSmoke() {
     mp::TestRight({&WantRight, &RightOf, &SetRight});
     mp::TestDepthBias(0, 0, false);  // the depths as drawn
     mp::TestFourVerify(true);
+    mp::SetFourPairs(g_smokeFourMvr);
     mp::SetNearPlane(0.10002f);  // of MakeFrame's projection
     fv::TestSync(true);
 
@@ -2065,6 +2066,13 @@ int RunFourViewsSmoke() {
         if (!check(warm > 0, "the four views start")) continue;
         const Shot four = RunFrame();
         check(Drawn(four, 0), "outer R's recording and rendering are skipped");
+        const auto byMvr = [&](const mp::TestFourState& a, const mp::TestFourState& b) {  // its draws from a to b
+            if (!g_smokeFourMvr) return;
+            printf("    draws by MVR %llu, by four instances %llu\n", b.pairDraws - a.pairDraws, b.pairNot - a.pairNot);
+            const bool can = k.kind != Kind::Sr && !g_smokeInstancing;  // the overlay goes out by four instances
+            check(can ? b.pairDraws > a.pairDraws && (b.pairNot - a.pairNot) * 10 < b.pairDraws - a.pairDraws : b.pairDraws == a.pairDraws, can ? "focus by MVR" : "no MVR here");
+        };
+        byMvr(st, mp::TestFourGet());
         check(Same(old, four, kLimit, true), "all four views as the old way draws them");
         const mp::TestFourState now = mp::TestFourGet();
         check(now.lit == st.lit && now.fwdDraws == st.fwdDraws && std::none_of(std::begin(w.want), std::end(w.want), [](bool x) { return x; }),
@@ -2115,6 +2123,7 @@ int RunFourViewsSmoke() {
             const Shot all = RunFrame();
             const mp::TestFourState st1 = mp::TestFourGet();
             check(AllFromL(all), "outer R's SSAO, lights and forward pass are skipped");
+            byMvr(st0, st1);
             check(Same(old, all, kLimit, true), "all four views as the old way draws them");
             const mp::TestLiveState live = mp::TestLiveGet();
             printf("  outer R's transparent objects: copies kept %u, depth back skipped %u, out skipped %u\n", live.transparentKept,

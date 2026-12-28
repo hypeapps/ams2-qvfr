@@ -50,7 +50,7 @@ enum class Way {
 bool UsesMvr(Way w) { return w == Way::MvrPair || w == Way::Hybrid; }
 
 constexpr UINT kEyeSlot = 12, kObjSlot = 13;  // the game's slots of the camera and the object constants
-constexpr UINT kOuterW = 1192, kOuterH = 1000, kFocusW = 1111, kFocusH = 931;
+UINT kOuterW = 1192, kOuterH = 1000, kFocusW = 1111, kFocusH = 931;  // RunFourViewsPerf changes them
 
 const char* kVs = R"(
 cbuffer Eye : register(b12) {
@@ -553,8 +553,10 @@ int RunFourViewsTests(bool debug) {
     return failed ? 1 : 0;
 }
 
-int RunFourViewsPerf() {
-    constexpr UINT kDraws = 2000, kRounds = 100, kWarm = 20;
+// `percent`: of the game's size at a high resolution (0: small slices, more triangle counts).
+int RunFourViewsPerf(int percent) {
+    const UINT kDraws = 2000, kRounds = percent ? 60 : 100, kWarm = 20, part = static_cast<UINT>(percent);
+    if (part) kOuterW = 3024 * part / 100, kOuterH = 2536 * part / 100, kFocusW = 2117 * part / 100, kFocusH = 1775 * part / 100;
     Scene s;
     if (!s.Open(false, false)) return 1;
     struct Mode {
@@ -566,6 +568,7 @@ int RunFourViewsPerf() {
         std::vector<double> gpu, submit;
         ULONG64 cycles = 0;
         UINT frames = 0;
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS work = {};  // of the latest frame
     };
     Mode modes[] = {
         {"a pass per view", Way::Single, 4, 100},
@@ -579,7 +582,9 @@ int RunFourViewsPerf() {
         if (!s.MakeShaders(m.way, UsesMvr(m.way), m.passes == 1, true, m.shaders)) return 1;
     ID3D11DeviceContext* c = s.Ctx();
     const D3D11_QUERY_DESC qd = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, qt = {D3D11_QUERY_TIMESTAMP, 0};
-    ComPtr<ID3D11Query> dis, a, b;
+    const D3D11_QUERY_DESC qs = {D3D11_QUERY_PIPELINE_STATISTICS, 0};
+    ComPtr<ID3D11Query> dis, a, b, stats;
+    s.Dev()->CreateQuery(&qs, &stats);
     s.Dev()->CreateQuery(&qd, &dis);
     s.Dev()->CreateQuery(&qt, &a);
     s.Dev()->CreateQuery(&qt, &b);
@@ -587,8 +592,9 @@ int RunFourViewsPerf() {
     QueryPerformanceFrequency(&freq);
     Out("\nPerformance: %u draws per view, medians of %u frames; slices %u x %u, focus %u x %u\n", kDraws, kRounds - kWarm, kOuterW,
         kOuterH, kFocusW, kFocusH);
-    for (const UINT samples : {1u, 8u})
+    for (const UINT samples : {1u, 2u, 4u, 8u})
         for (const UINT triangles : {18u, 288u, 1800u}) {  // the game's median draw has 284
+            if (part ? triangles != 288 : samples == 2 || samples == 4) continue;
             Target t;
             if (!s.MakeTarget(samples, t) || !s.MakeObjects(kDraws, triangles)) return 1;
             for (Mode& m : modes) {
@@ -607,6 +613,8 @@ int RunFourViewsPerf() {
                     c->Begin(dis.Get());
                     c->End(a.Get());
                     QueryPerformanceCounter(&q0);
+                    const bool count = f + 1 == kRounds;  // the last frame counts, its times stay out
+                    if (count) c->Begin(stats.Get());
                     const bool four = m.passes == 1;
                     for (int p = 0; p < m.passes; ++p) {
                         const int eye = p & 1, view = p >> 1;
@@ -615,6 +623,7 @@ int RunFourViewsPerf() {
                         s.Pass(m.way, m.shaders, t, slice, eye, view, UsesMvr(m.way), four, m.focusPercent, four ? both : pair);
                     }
                     QueryPerformanceCounter(&q1);
+                    if (count) c->End(stats.Get());
                     c->End(b.Get());
                     c->End(dis.Get());
                     c->Flush();
@@ -624,7 +633,8 @@ int RunFourViewsPerf() {
                     while (c->GetData(a.Get(), &ta, 8, 0) == S_FALSE) Sleep(1);
                     while (c->GetData(b.Get(), &tb, 8, 0) == S_FALSE) Sleep(1);
                     QueryProcessCycleTime(GetCurrentProcess(), &c1);
-                    if (f < kWarm) continue;
+                    while (count && c->GetData(stats.Get(), &m.work, sizeof(m.work), 0) == S_FALSE) Sleep(1);
+                    if (f < kWarm || count) continue;
                     m.cycles += c1 - c0;
                     ++m.frames;
                     m.submit.push_back(1000.0 * static_cast<double>(q1.QuadPart - q0.QuadPart) / static_cast<double>(freq.QuadPart));
@@ -637,8 +647,9 @@ int RunFourViewsPerf() {
                     std::sort(v.begin(), v.end());
                     return v.empty() ? 0.0 : v[v.size() / 2];
                 };
-                Out("    %-44s GPU %6.3f ms  submit %6.3f ms  %5.2f M cycles\n", m.name, median(m.gpu), median(m.submit),
-                    static_cast<double>(m.cycles) / m.frames / 1e6);
+                Out("    %-44s GPU %6.3f ms  submit %6.3f ms  %5.2f M cycles; VS %.2f M, clipper in %.2f M, out %.2f M, PS %.2f M\n", m.name,
+                    median(m.gpu), median(m.submit), static_cast<double>(m.cycles) / m.frames / 1e6, m.work.VSInvocations / 1e6,
+                    m.work.CInvocations / 1e6, m.work.CPrimitives / 1e6, m.work.PSInvocations / 1e6);
             }
         }
     return 0;

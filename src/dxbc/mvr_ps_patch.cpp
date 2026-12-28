@@ -128,7 +128,8 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         return R::Refused;
     };
     if (opt.cbSlot > 13) return refuse("cbSlot must be 0..13");
-    if (opt.eyes && !opt.viewInput) return refuse("eyes takes the view number from the vertex shader");
+    if (opt.eyes && opt.viewInput == opt.pairs) return refuse("eyes takes the view number from the vertex shader, with pairs from the slice");
+    if (opt.pairs && !opt.eyes) return refuse("pairs takes eyes");
     const uint32_t extraViews = opt.eyes ? kEyeViews - 1 : 1;
     const uint32_t texCount = static_cast<uint32_t>(opt.screenTextures.size());
     if (texCount > 32 || opt.texBase + texCount * extraViews > 128) return refuse("bad screen texture slots");
@@ -327,7 +328,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         anyInput = true;
     }
     MvrPsPatchInfo inf;
-    inf.viewReg = opt.viewInput ? kViewReg : opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
+    inf.viewReg = opt.viewInput ? kViewReg : opt.pairs ? kSliceReg : opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
     if (inf.viewReg >= 32) return refuse("no free input register");
     for (const auto& e : sig)
         if (e.reg == inf.viewReg) return refuse("input register for the view number already used");
@@ -428,6 +429,15 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
                     kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, kEyeViews - 1,
                     kOpIeq | (10u << 24), Dst(kOperandTemp, 0x6), tView, Src(kOperandTemp, Swz(0, 0, 0, 0)), tView, kSrcImm4, 0, 1, 2, 0,
                     kOpIshl | (7u << 24), Dst(kOperandTemp, 0x8), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 2};
+        if (opt.pairs) {
+            // The slice's two bits change places: ushr g.z, g.x, l(1); and g.x, g.x, l(1); ishl g.x, g.x, l(1);
+            // iadd g.x, g.x, g.z, after the third instruction above.
+            const std::vector<uint32_t> swap = {kOpUshr | (7u << 24), Dst(kOperandTemp, 0x4), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpIshl | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpIadd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, Select1(kOperandTemp, 2), tView};
+            prologue.insert(prologue.begin() + 8 + 7 + 7, swap.begin(), swap.end());
+        }
         std::vector<uint32_t> so = {kOpMovc, Dst(kOperandTemp, 0xF), tSo, Src(kOperandTemp, Swz(0, 0, 0, 0)), tView};
         addViewRow(so, 0);
         so.insert(so.end(), {kSrcImm4, kFloatOne, kFloatOne, 0, 0});

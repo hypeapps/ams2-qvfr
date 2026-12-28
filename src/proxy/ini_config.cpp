@@ -368,6 +368,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
     c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
     c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", 0), 0, 4);
+    c.mvrFourMvr = IniInt(ini, L"debug", L"mvr_four_mvr", 0) != 0;
     c.mvrForwardTransparent = std::clamp(IniInt(ini, L"debug", L"mvr_forward_transparent", 2), 0, 2);
     c.mvrForwardTransparentLate = IniInt(ini, L"debug", L"mvr_forward_transparent_late", 1) != 0;
     c.mvrEmptyQueue = IniInt(ini, L"debug", L"mvr_empty_queue", 0) != 0;
@@ -386,7 +387,7 @@ Config ReadConfig(const fs::path& ini) {
             "mvr_velocity_key=0x%X mvr_velocity_skip=%d mvr_velocity_skip_key=0x%X mvr_gbuffer_ps=%d "
             "mvr_gbuffer_ps_key=0x%X mvr_direct_extract=%d mvr_direct_extract_key=0x%X mvr_native_targets=%d "
             "mvr_native_key=0x%X mvr_ms_color_skip=%d mvr_ms_color_skip_key=0x%X mvr_ms_slices=%d mvr_forward_other=%d mvr_gbuffer_with_forward=%d "
-            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_livetrack_mvr=%d mvr_four_views=%d mvr_forward_transparent=%d mvr_forward_transparent_late=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
+            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_livetrack_mvr=%d mvr_four_views=%d mvr_four_mvr=%d mvr_forward_transparent=%d mvr_forward_transparent_late=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
             c.overlay, c.overlayKeyMod, c.overlayKey, c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey,
             c.gazeKeyMod, c.gazeKey, c.clones, c.clonesKeyMod, c.clonesKey, c.clonesViewportFix, c.clonesBindFix,
             c.shotClones, c.focusCull, c.cullKeyMod, c.cullKey, c.sunEffects, c.sunKeyMod, c.sunKey, c.taaViews,
@@ -396,7 +397,7 @@ Config ReadConfig(const fs::path& ini) {
             c.mvrForwardKey, c.mvrForwardDepth, c.mvrForwardDepthKey, c.mvrVelocity, c.mvrVelocityKey,
             c.mvrVelocitySkip, c.mvrVelocitySkipKey, c.mvrGbufferPs, c.mvrGbufferPsKey, c.mvrDirectExtract,
             c.mvrDirectExtractKey, c.mvrNativeTargets, c.mvrNativeKey, c.mvrMsColorSkip, c.mvrMsColorSkipKey, c.mvrMsSlices,
-            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrLiveTrackMvr, c.mvrFourViews, c.mvrForwardTransparent, c.mvrForwardTransparentLate, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
+            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrLiveTrackMvr, c.mvrFourViews, c.mvrFourMvr, c.mvrForwardTransparent, c.mvrForwardTransparentLate, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
     const std::string dlaa = IniString(ini, L"dlaa", L"mode", L"off");
     c.dlaa = dlaa == "dlaa" || dlaa == "dlss";
     c.dlaaSr = dlaa == "dlss";
@@ -843,6 +844,7 @@ bool ReloadConfig(bool force) {
     c.mvrLiveTrackEarly = n.mvrLiveTrackEarly;
     c.mvrLiveTrackMvr = n.mvrLiveTrackMvr;
     c.mvrFourViews = n.mvrFourViews;
+    c.mvrFourMvr = n.mvrFourMvr;
     c.mvrForwardTransparent = n.mvrForwardTransparent;
     c.mvrForwardTransparentLate = n.mvrForwardTransparentLate;
     c.mvrEmptyQueue = n.mvrEmptyQueue;

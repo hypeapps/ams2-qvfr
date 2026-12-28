@@ -378,6 +378,7 @@ bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
 int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
 int g_mvrFourCfg = 0;       // Cfg().mvrFourViews last seen
+bool g_mvrFourMvrCfg = false;  // Cfg().mvrFourMvr last seen
 int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
 bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 
@@ -2182,6 +2183,10 @@ void HandleToolsLocked() {
         Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
             mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
     }
+    if (mvrpass::On() && c.mvrFourMvr != g_mvrFourMvrCfg) {
+        g_mvrFourMvrCfg = c.mvrFourMvr;
+        mvrpass::SetFourPairs(c.mvrFourMvr);
+    }
     if (mvrpass::On() && c.mvrFourViews != g_mvrFourCfg) {
         g_mvrFourCfg = c.mvrFourViews;
         mvrpass::SetFourViews(c.mvrFourViews);
@@ -3950,6 +3955,8 @@ InstallResult Install(const Composer& composer) {
             g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
             g_mvrFourCfg = Cfg().mvrFourViews;
             mvrpass::SetFourViews(g_mvrFourCfg);
+            g_mvrFourMvrCfg = Cfg().mvrFourMvr;
+            mvrpass::SetFourPairs(g_mvrFourMvrCfg);
             g_mvrFwdTCfg = Cfg().mvrForwardTransparent;
             g_mvrFwdTLateCfg = Cfg().mvrForwardTransparentLate;
             mvrpass::SetVelocityFill(&FillFocusMotion);
@@ -4593,6 +4600,7 @@ const Switch kSwitches[] = {
          Log("Quad: MVR task map with PS resources in the next frame (switch)");
      }},
     {"mvr_four_views", true, 0, mvrpass::kFourModes - 1, [] { return mvrpass::GetFourViews(); }, [](int v) { mvrpass::SetFourViews(v); }},
+    {"mvr_four_mvr", true, 0, 1, [] { return (int)mvrpass::GetFourPairs(); }, [](int v) { mvrpass::SetFourPairs(v != 0); }},
     // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
     {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
      [](int v) { mvrpass::SetOuterRSkip(v != 0); }},

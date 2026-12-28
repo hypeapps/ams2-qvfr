@@ -62,6 +62,9 @@ struct MvrPsPatchOptions {
     // (viewReg does not count) instead of SV_RenderTargetArrayIndex. Row 2.x turns it on as well.
     bool viewInput = false;
     bool eyes = false;  // four views, outer and focus of both eyes, see above
+    // With eyes, behind vertex shaders patched with pairs: the view from SV_RenderTargetArrayIndex in kSliceReg, whose
+    // slices 0..3 are outer L, focus L, outer R, focus R (viewInput off).
+    bool pairs = false;
     // B20 K4: screen size constants (cbuffer variables by name from the reflection chunk, each a float4 at a register
     // start): in the extra view constant i comes from row 3 + i (the extra view's own screen size, so a clamp of a
     // texel to the size - 1 does not cut the focus image in the corner layout). viewportPixelDimensions is the size

@@ -501,6 +501,7 @@ void FullScreen(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11DepthStenci
     c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     c->OMSetDepthStencilState(dss, 0);
     c->RSSetState(g_g.rs.Get());
+    OneViewNow(c);
     c->Draw(3, 0);
     if (key) c->VSSetConstantBuffers(mvrvs::kCbSlot, 1, &key);
 }
@@ -758,6 +759,7 @@ struct Pass {
     bool fourMain = false;    // the MVR part went through with them
     bool fourTail = false;    // the tail (the sun's masks) goes on with both outers
     bool fourTried = false;   // the pass began with them
+    bool fourPairs = false, fourAsk = false;  // its draws go by MVR (mvr_four_mvr), or only ask for the shaders of that way
     UINT base = 0;            // Copy::base of its copies
 };
 Pass g_p;
@@ -6242,6 +6244,7 @@ struct FourStats {
     std::vector<Reason> fwdReasons;
     // Draws of outer L's SSAO and lights, those with a G-buffer depth bound they may write, those that do.
     uint64_t litSeen = 0, litDraws = 0, litDepth = 0, litWrites = 0;
+    uint64_t pairDraws = 0, pairNot = 0;  // draws by MVR (mvr_four_mvr), draws of such a pass by four instances
     uint64_t effects[2][2][3] = {};  // draws of rays, flare and screen dirt: by outer eye, inside CPhase3Render or not
 };
 // When outer L's passes may draw every view: the live track and the G-buffer pass (GateG), the forward pass (GateF), which
@@ -6300,6 +6303,13 @@ struct FourState {
     FourStats st, tot;
 };
 FourState g_four;
+struct FourPairs {  // mvr_four_mvr
+    bool on = false;
+    bool ready = false;  // every shader the latest frame asked for was made
+    unsigned asked = 0, pending = 0;
+    std::vector<Reason> reasons;  // of draws by four instances
+};
+FourPairs g_pairs;
 bool g_fourSoft = false;  // the reason just returned goes away by itself
 bool g_fourPlain = false;  // the draw going out is the game's own (its other view is drawn already)
 
@@ -6307,6 +6317,8 @@ bool g_fourPlain = false;  // the draw going out is the game's own (its other vi
 struct FourDraws {
     ID3D11VertexShader *gameVs = nullptr, *vsBound = nullptr;
     const fourviews::Shader *vs = nullptr, *ps = nullptr;
+    const fourviews::Shader *vsPair = nullptr, *psPair = nullptr;  // for MVR (Pass::fourPairs, fourAsk)
+    bool pair = false;  // this draw goes by MVR
     ID3D11PixelShader *gamePs = nullptr, *psBound = nullptr;
     uint32_t psSets = 0;
     bool psKnown = false;
@@ -6716,7 +6728,9 @@ ID3D11VertexShader* FourVs(ID3D11VertexShader* vs) {
     FourDraws& d = g_fd;
     d.gameVs = vs;
     d.vs = vs ? &fourviews::Vs(vs, g_g.dev.Get()) : nullptr;
-    d.vsBound = d.vs && d.vs->state == fourviews::State::Ready ? static_cast<ID3D11VertexShader*>(d.vs->patched) : vs;
+    d.vsPair = vs && (g_p.fourPairs || g_p.fourAsk) ? &fourviews::PairVs(vs, g_g.dev.Get()) : nullptr;
+    const fourviews::Shader* use = g_p.fourPairs && d.vsPair && d.vsPair->state == fourviews::State::Ready ? d.vsPair : d.vs;
+    d.vsBound = use && use->state == fourviews::State::Ready ? static_cast<ID3D11VertexShader*>(use->patched) : vs;
     return d.vsBound;
 }
 
@@ -6753,6 +6767,7 @@ bool FourRows(unsigned views, UINT w, UINT h, fourviews::StaticRows& rows) {
         const float* k = p.window;
         const float m[4][4] = {{k[0], 0, 0, k[1]}, {0, k[2], 0, k[3]}, {0, 0, 1, 0}, {0, 0, 0, 1}};
         memcpy(rows.vs[4 + 4 * e], m, sizeof(m));
+        memcpy(rows.vs[fourviews::kVsPairRow + 8 * e], p.rows, sizeof(m) * 2);
         float r[dxbc::kMvrPsRows][4];
         PsRows(p, r);
         float(*to)[4] = rows.ps + dxbc::MvrPsEyesViewRow(2 + e);
@@ -6774,6 +6789,9 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     ResetLastTex();
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
+    const bool byMvr = g_pairs.on && views == 4 && !p.corner && g_g.api == mvrvs::Api::Nvapi;
+    p.fourPairs = byMvr && g_pairs.ready;
+    p.fourAsk = byMvr && !g_pairs.ready;
     ID3D11Buffer* b[2] = {};
     c1->VSGetConstantBuffers1(fourviews::kCameraSlot, 1, &b[0], &d.win[0].first, &d.win[0].num);
     c1->PSGetConstantBuffers1(fourviews::kCameraSlot, 1, &b[1], &d.win[1].first, &d.win[1].num);
@@ -6830,6 +6848,7 @@ void FourLeave(ID3D11DeviceContext* c) {
     FourDraws& d = g_fd;
     if (!p.four) return;
     ID3D11PixelShader* const gamePs = sunfx::CurrentPs(c);
+    OneViewNow(c);
     p.four = 0;
     Internal in;
     clones::RawScope raw;
@@ -7289,6 +7308,25 @@ const char* FourForwardFill(ID3D11DeviceContext* c) {
     return nullptr;
 }
 
+// Whether this draw goes by MVR; its shaders are asked for, and what keeps it on four instances is counted.
+bool FourByMvr(ID3D11PixelShader* ps, bool patchedPs, bool overlay) {
+    Pass& p = g_p;
+    FourDraws& d = g_fd;
+    if (!p.fourPairs && !p.fourAsk) return false;
+    using fourviews::State;
+    d.psPair = patchedPs ? &fourviews::PairPs(ps, g_g.dev.Get()) : nullptr;
+    const auto pending = [](const fourviews::Shader* s) { return s && s->state == State::Pending; };
+    ++g_pairs.asked;
+    g_pairs.pending += pending(d.vsPair) || pending(d.psPair);
+    if (!p.fourPairs) return false;
+    const bool ok = !overlay && d.vsPair && d.vsPair->state == State::Ready && (!d.psPair || d.psPair->state == State::Ready);
+    for (FourStats* st : {&g_four.st, &g_four.tot}) ++(ok ? st->pairDraws : st->pairNot);
+    if (ok) return true;
+    const fourviews::Shader* s = d.vsPair && d.vsPair->state != State::Ready ? d.vsPair : d.psPair;
+    AddReason(g_pairs.reasons, overlay ? "a texture laid over the targets" : pending(s) ? "a shader is being made" : s ? std::string(s->sum) + ": " + s->why : "no shader");
+    return false;
+}
+
 // Before a draw: null when it goes out with every view (or g_fourPlain: as the game's own), else why not.
 const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     Pass& p = g_p;
@@ -7336,9 +7374,10 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             if (p.corner && p.vpScale != 1) return kFourShare;
         }
     }
-    ID3D11VertexShader* wantVs = static_cast<ID3D11VertexShader*>(d.vs->patched);
+    d.pair = FourByMvr(ps, psState == State::Ready && !overlay, overlay);
+    ID3D11VertexShader* wantVs = static_cast<ID3D11VertexShader*>((d.pair ? d.vsPair : d.vs)->patched);
     if (d.vsBound != wantVs) o_vsSet(c, d.vsBound = wantVs, nullptr, 0);
-    ID3D11PixelShader* wantPs = psState == State::Ready ? static_cast<ID3D11PixelShader*>(d.ps->patched) : ps;
+    ID3D11PixelShader* wantPs = psState == State::Ready ? static_cast<ID3D11PixelShader*>((d.pair ? d.psPair : d.ps)->patched) : ps;
     if (!overlay && d.psBound != wantPs) sunfx::SetPsRaw(c, d.psBound = wantPs);
     if (d.vs->camera) {
         if (const char* why = FourCamera(0)) return why;
@@ -7364,7 +7403,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         c->IAGetInputLayout(&d.layout);
         if (d.layout) d.layout->Release();
         bool failed = false;
-        d.twin = fourviews::Layout(d.layout, 4, g_g.dev.Get(), failed);
+        d.twin = fourviews::Layout(d.layout, d.pair ? 2 : 4, g_g.dev.Get(), failed);
         if (failed) return kFourLayout;
     }
     for (FourStats* st : {&g_four.st, &g_four.tot}) ++(p.part == PartTail ? st->tailDraws : p.lt ? st->ltDraws : p.live ? st->fwdDraws : st->draws);
@@ -7666,9 +7705,11 @@ template <class F>
 void WithFour(ID3D11DeviceContext* c, F&& draw) {
     if (g_trackMode == 2 || g_testVerify) FourVerify(c);
     ID3D11InputLayout *const twin = g_fd.twin, *const own = g_fd.layout;
+    const bool pair = g_fd.pair && !g_p.fourOne;
+    if (pair != (g_p.views == 2) && SetViews(c, pair ? 2 : 1)) g_p.views = pair ? 2 : 1;
     Internal in;
     if (twin) c->IASetInputLayout(twin);
-    draw(g_p.four);
+    draw(pair ? 2 : g_p.four);
     if (twin) c->IASetInputLayout(own);
 }
 
@@ -8540,6 +8581,8 @@ void FourWatchEnd(int gate) {
 }
 void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
+    g_pairs.ready = g_pairs.on && g_pairs.asked && !g_pairs.pending;
+    g_pairs.asked = g_pairs.pending = 0;
     fourviews::CheckFrame(Imm(), f.on && g_enabled);
     if (!f.on) {  // the images kept for outer R go
         if (f.targets.empty() && f.maps.empty() && f.masks.empty() && f.tail.empty()) return;
@@ -9867,6 +9910,13 @@ void SetFourViews(int mode) {
                   : "OFF (outer R draws its own G-buffer)",
         f.forward ? ", the forward pass too" : "", (unsigned long long)g_frame);
 }
+void SetFourPairs(bool on) {
+    if (on == g_pairs.on) return;
+    g_pairs = FourPairs{};
+    g_pairs.on = on;
+    Log("MVR four views: focus %s (frame %llu)", on ? "by NVIDIA Multi-View Rendering, an instance per eye" : "by instances of its own", (unsigned long long)g_frame);
+}
+bool GetFourPairs() { return g_pairs.on; }
 int GetFourViews() { return !g_four.on ? 0 : (g_four.observe ? 2 : 1) + (g_four.forward ? 2 : 0); }
 bool FourLightsWanted() {
     const char* why = FourFwdWhy();
@@ -9934,6 +9984,8 @@ TestFourState TestFourGet() {
     for (int e = 0; e < 2; ++e)
         for (int k = 0; k < 3; ++k) t.effectsIn += s.effects[e][1][k], t.effectsOut += s.effects[e][0][k];
     t.fwdStops = g_four.g[GateF].stops;
+    t.pairDraws = s.pairDraws;
+    t.pairNot = s.pairNot;
     t.fwdWhy = g_four.g[GateF].whyFrame == g_frame ? g_four.g[GateF].why : g_four.g[GateF].watchBad;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
     return t;
@@ -11053,10 +11105,23 @@ bool SecondViewNow(ID3D11DeviceContext* c, int k, SecondView& out, const char** 
     out.instanced = p.inst;
     return true;
 }
+void OneViewNow(ID3D11DeviceContext* c) {
+    if (t_pass && g_p.four && g_p.views == 2 && c == Imm() && SetViews(c, 1)) g_p.views = 1;
+}
+// The shaders and the layout of the draw going out: with one view alone those of four instances.
+void FourOneShaders(ID3D11DeviceContext* c, bool pair) {
+    FourDraws& d = g_fd;
+    if (!d.pair) return;
+    o_vsSet(c, d.vsBound = static_cast<ID3D11VertexShader*>((pair ? d.vsPair : d.vs)->patched), nullptr, 0);
+    if (d.psPair) sunfx::SetPsRaw(c, d.psBound = static_cast<ID3D11PixelShader*>((pair ? d.psPair : d.ps)->patched));
+    bool failed = false;
+    if (d.layout) d.twin = fourviews::Layout(d.layout, pair ? 2 : 4, g_g.dev.Get(), failed);
+}
 void OneViewIntoSlice1(ID3D11DeviceContext*, int view) {
     if (!g_p.four || !g_fd.vsCb || !g_g.keyRow) return;
     Internal in;
     g_p.fourOne = view >= 0;
+    FourOneShaders(Imm(), view < 0);
     if (view < 0) return o_vsCb(Imm(), mvrvs::kCbSlot, 1, &g_fd.vsCb);
     // A copy of the bound rows with another row 12: the magic value and the slices of views 1 to 3 (FourRows).
     uint32_t key[4] = {dxbc::kMvrVsMagic};
@@ -11529,6 +11594,14 @@ void LogStats(bool totals) {
             (unsigned long long)v.falls, per((double)v.draws, v.ran), per((double)v.ltDraws, v.ran), per((double)v.tailDraws, v.ran),
             per((double)v.sunDraws, v.ran), per(v.passMs, v.ran), per(v.oldMs, v.oldPasses), per(v.ltMs, v.ran), per(v.giveMs, v.ran),
             fourviews::Describe().c_str());
+        }
+        if (g_pairs.on || v.pairDraws) {
+            std::string not_;
+            for (const Reason& r : g_pairs.reasons) not_ += (not_.empty() ? " (" : "; ") + r.text + " " + std::to_string(r.n);
+            Log("MVR four views%s, focus by NVIDIA Multi-View Rendering (mvr_four_mvr %s): draws per frame %.0f, by four instances in such "
+                "passes %.1f%s%s",
+                totals ? " (session)" : "", g_pairs.on ? "on" : "off", per((double)v.pairDraws, v.ran), per((double)v.pairNot, v.ran),
+                not_.c_str(), not_.empty() ? "" : ")");
         }
         if (g_four.forward || v.lit) {
             std::string fwhy;
