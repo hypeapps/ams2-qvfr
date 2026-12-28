@@ -1917,12 +1917,8 @@ void RestoreLocked() {
 
 // ---------------------------------------------------------------- frame bookkeeping
 
-std::atomic<bool> g_inRace{false};  // latest finished frame ran all expected eye groups (not menu/loading)
 void FinishFrameLocked() {
-    if (!g_began && !g_ended) {
-        g_inRace.store(false, std::memory_order_relaxed);
-        return;  // no eye group of the VR graph ran (menu, loading)
-    }
+    if (!g_began && !g_ended) return;  // no eye group of the VR graph ran (menu, loading)
     ++g_st.frames;
     // Outer-only mode: only the outer groups run.
     const unsigned want = g_frameSkip ? 0x3u : 0xFu;
@@ -1938,7 +1934,6 @@ void FinishFrameLocked() {
         }
     }
     bool full = (g_began & want) == want && (g_ended & want) == want;
-    g_inRace.store(full && (g_frameSkip || (g_run[FocusL].projected && g_run[FocusR].projected)), std::memory_order_relaxed);
     if (!full) {
         ++g_st.partial;
         // In the race every frame runs all eye groups; a partial frame means the graph is gone and other tasks
@@ -4235,7 +4230,6 @@ bool SetupSizes(const ReadViews& read, const Sizes& sizes) {
 }
 
 bool Engaged() { return g_focus.engaged; }
-bool InRace() { return g_inRace.load(std::memory_order_relaxed); }
 
 void* PrepareSubmit(int eye, void* tex, bool fullBounds) {
     void* out = nullptr;

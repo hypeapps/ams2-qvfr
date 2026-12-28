@@ -80,7 +80,6 @@ void ReleaseDeviceObjects();
 void WatchEyeOutputs(void* device);
 bool EyeOutputSeen();
 bool Engaged();       // the game got the focus size this session: the wrappers must stay in place
-bool InRace();        // the latest closed frame ran all expected eye groups (false in menus/loading)
 // WaitGetPoses entry (render thread): frame bookkeeping, hotkeys (shot, overlay, gaze freeze, quad <-> outer only), shot
 // read-back. M4.5: in outer-only mode (hotkey or watchdog) the focus groups' tasks are not executed and SteamVR gets outer.
 // `in`: what the entry knows of the frame.
