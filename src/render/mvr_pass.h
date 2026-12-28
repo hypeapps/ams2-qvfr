@@ -522,6 +522,9 @@ struct TestLtState {
     std::string why;
 };
 TestLtState TestLtGet();
+// qvfr_proxy_smoke --clones: the view of its live track map focus eye `eye` reads in outer's passes, as right after its
+// early run (map: outer's or the game's), on the clones module's clones. Null: none.
+ID3D11ShaderResourceView* TestEarlyMap(ID3D11DeviceContext* c, int eye, ID3D11Resource* map, DXGI_FORMAT fmt);
 // O1 step 3: the session's draws checked in mvr_state_track 2 and their mismatches (PS, slot 3 and views together).
 void TestStateCheck(unsigned long long& checks, unsigned long long& mismatches);
 

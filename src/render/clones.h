@@ -159,8 +159,9 @@ bool OuterSlice(ID3D11Resource* res, uint32_t* w = nullptr, uint32_t* h = nullpt
 // Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, 2 focus R
 // with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
 // w, h: focus's size of the slice clone (when not null and the result is not 0). B20 K5b: with DLSS SR running (the
-// focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices).
-int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr);
+// focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices); view: of the clone
+// at focus's view size, CloneOf(original, Focus), also then.
+int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr, bool view = false);
 // Any thread: changes whenever the clones are dropped (views kept on old clones would keep them alive).
 uint32_t Generation();
 // The engine device's size constants (device from the factory hook): the render target size of command contexts
