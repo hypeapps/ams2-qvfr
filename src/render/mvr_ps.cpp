@@ -300,6 +300,8 @@ HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D1
         std::unique_lock lock(g_sm);
         g_shaders[*out] = made;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (InfoOfRt) looks again
+    } else if (SUCCEEDED(hr) && out) {
+        fourviews::Forget(*out);
     }
     return hr;
 }

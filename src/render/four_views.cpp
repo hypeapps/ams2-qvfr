@@ -130,6 +130,7 @@ std::deque<Job> g_work;
 bool g_working = false;
 std::atomic<uint64_t> g_made[2] = {}, g_refused[2] = {}, g_plain{0}, g_makeUs{0};
 bool g_sync = false;
+std::atomic<bool> g_testMakeFault{false};
 bool g_pairsToo = false, g_pairsCorner = false;  // render thread: MakePairsToo
 thread_local bool t_making = false;
 
@@ -212,6 +213,7 @@ void Make(Code& c, Way way, ID3D11Device* dev) {
     LARGE_INTEGER t0, t1, freq;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
+    if (g_testMakeFault.exchange(false, std::memory_order_relaxed)) *(volatile int*)nullptr = 0;
     Shader s;
     s.sum = c.sum;
     std::vector<uint8_t> out;
@@ -278,12 +280,15 @@ void Work() {
             job = std::move(g_work.front());
             g_work.pop_front();
         }
-        if (!Guard("a patched shader", [&] { Make(*job.code, job.way, job.dev.Get()); })) {
-            std::lock_guard lock(g_workM);
-            g_work.clear();
-            g_working = false;
-            return;
-        }
+        if (Guard("a patched shader", [&] { Make(*job.code, job.way, job.dev.Get()); })) continue;
+        // This shader is refused and the others are still made: one left Pending would keep the four views off for good.
+        t_making = false;
+        Patch& t = job.code->way[job.way];
+        t.made = Shader{};
+        t.made.state = State::Refused;
+        t.made.sum = job.code->sum;
+        t.made.why = "an exception while its patch was made";
+        t.done.store(true, std::memory_order_release);
     }
 }
 
@@ -513,6 +518,14 @@ void NoteVs(ID3D11VertexShader* shader, const void* code, size_t len) {
 }
 void NotePs(ID3D11PixelShader* shader, const void* code, size_t len) {
     if (!t_making) Guard("NotePs", [&] { Note(shader, code, len, true); });
+}
+
+void Forget(ID3D11DeviceChild* shader) {
+    if (!shader || t_making) return;
+    Guard("Forget", [&] {
+        std::unique_lock lock(g_m);
+        if (g_shaders.erase(shader)) g_gen.fetch_add(1, std::memory_order_acq_rel);
+    });
 }
 
 void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, const void* code, size_t len) {
@@ -865,5 +878,6 @@ void Release() {
 }
 
 void TestSync(bool on) { g_sync = on; }
+void TestMakeFault() { g_testMakeFault = true; }
 
 }  // namespace qvfr::fourviews

@@ -35,6 +35,8 @@ constexpr unsigned kBonnet = 6;
 // Any thread, from the creation hooks: `shader` is what the game got for this bytecode.
 void NoteVs(ID3D11VertexShader* shader, const void* code, size_t len);
 void NotePs(ID3D11PixelShader* shader, const void* code, size_t len);
+// A shader these patches do not take. D3D11 may give it the address of a released one, whose bytecode must not stay under it.
+void Forget(ID3D11DeviceChild* shader);
 // A layout with per-instance data: draws with four views need its step rates times the number of views.
 void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, const void* code, size_t len);
 
@@ -140,5 +142,6 @@ void Release();          // the device's objects go (a new device, VR_Shutdown)
 
 // The smoke test: whether shaders are made at once instead of by the worker.
 void TestSync(bool on);
+void TestMakeFault();  // an exception in the next shader that is made
 
 }  // namespace qvfr::fourviews

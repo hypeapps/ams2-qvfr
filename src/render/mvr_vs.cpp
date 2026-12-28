@@ -336,7 +336,10 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
         g_shaders[*out] = info;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (IsPatchedRt) looks again
         eyeconsts::NoteShader(*out, code, len);
-        if (patched) fourviews::NoteVs(*out, code, len);
+        if (patched)
+            fourviews::NoteVs(*out, code, len);
+        else
+            fourviews::Forget(*out);
     }
     return hr;
 }
