@@ -5,6 +5,8 @@
 // - screen inputs: an input the shader divides by its own w (div r.xy, vN.xy, vN.w) is the screen UV times w of
 //   view 0's position. The patch replaces each such input by a temp computed at the start:
 //   v.xy = v.xy * S + v.w * O, where (S, O) is the identity in view 0 and row 0 of a new constant buffer otherwise;
+//   Soft sprites (the game's light glows, smoke, sparks) get the screen UV divided in the vertex shader and only scale it:
+//   mul r.xy, vN, screenSpaceDimensions.xy. The product becomes r.xy * S + O;
 // - screen textures (by resource name, e.g. globalTexture0..4: G-buffer color, normals, linear depth, deferred
 //   lights): in an extra view every instruction that reads one reads the extra view's texture in slot texBase + i
 //   instead, and coordinates in UV (sample, gather, lod) are multiplied by row 1 first. Texel coordinates (ld) stay.
@@ -64,6 +66,10 @@ struct MvrPsPatchOptions {
 struct MvrPsPatchInfo {
     uint32_t screenInputs = 0;     // inputs transformed
     uint32_t screenInputMask = 0;  // bit per input register
+    struct DividedInput {
+        uint32_t reg, x, y;  // the input's components that hold the UV
+    };
+    std::vector<DividedInput> dividedInputs;  // the screen UVs divided in the vertex shader (each product got S and O)
     uint32_t textureMask = 0;      // bit i: screen texture i is read
     uint32_t wrapped = 0;          // instructions that read a screen texture (each got a branch for the extra view)
     uint32_t scaled = 0;           // of them with UV coordinates (scaled by row 1)

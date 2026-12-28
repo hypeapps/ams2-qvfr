@@ -384,6 +384,23 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
     }
     if (!firstInstr) return refuse("no instructions");
 
+    // A screen UV that comes divided from the vertex shader and is scaled here: mul dst, input, screenSpaceDimensions with x
+    // and y of the constant alone. `axes`: for each written component of dst (2 bits each) which of the two it holds.
+    const auto dividedUv = [&](uint32_t token, uint32_t op, const std::vector<Operand>& o, uint32_t& mask, uint32_t& axes) {
+        if (op != kOpMul || o.size() != 3 || (token >> 13 & 1) /* saturate */ || o[0].type != kOperandTemp || !o[0].immIndex) return false;
+        const int k = o[1].type == kOperandInput ? 2 : 1;
+        const Operand &in1 = o[3 - k], &scale = o[k];
+        const int e = constIndex(scale);
+        if (((in1.token >> 2) & 3) != 1 || in1.type != kOperandInput || !in1.immIndex || e < 0 || opt.screenConstants[consts[e].k].name != "screenSpaceDimensions" ||
+            (in1.token >> 31) || (scale.token >> 31) || ((scale.token >> 2) & 3) != 1)
+            return false;
+        mask = (o[0].token >> 4) & 0xF;
+        axes = (scale.token >> 4) & 0xFF;
+        for (uint32_t c = 0; c < 4; ++c)
+            if ((mask >> c & 1) && ((axes >> (2 * c)) & 3) > 1) return false;
+        return mask != 0;
+    };
+
     // Pass 2: screen inputs (divided by their own w) and screen texture reads.
     uint32_t screenMask = 0, texMask = 0, wraps = 0, constMask = 0;
     bool relativeInput = false;
@@ -589,6 +606,16 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         }
         OperandParser p;
         if (!ParseInstruction(ins, ops, p)) return refuse("cannot parse an instruction");
+        uint32_t uvMask = 0, uvAxes = 0, uvTemp = 0;
+        const bool divided = texMask && dividedUv(ins[0], op, ops, uvMask, uvAxes);
+        if (divided) {
+            uvTemp = ops[0].index;
+            const Operand& v = ops[ops[1].type == kOperandInput ? 1 : 2];
+            MvrPsPatchInfo::DividedInput d{v.index, 4, 4};
+            for (uint32_t c = 0; c < 4; ++c)
+                if (uvMask >> c & 1) ((uvAxes >> (2 * c) & 3) ? d.y : d.x) = (v.token >> (4 + 2 * c)) & 3;
+            inf.dividedInputs.push_back(d);
+        }
         for (const auto& [tokAt, idxAt] : p.inputs) {
             const uint32_t r = ins[idxAt];
             if (r >= 32 || !(screenMask & (1u << r))) continue;
@@ -631,6 +658,10 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         const TexUse use = tex >= 0 ? UseOf(op) : TexUse::None;
         if (use != TexUse::Texel && use != TexUse::Uv) {
             res.insert(res.end(), ins.begin(), ins.end());
+            if (divided) {  // mad dst, dst, so.<axis>, so.<axis + 2>
+                res.insert(res.end(), {kOpMad | (9u << 24), Dst(kOperandTemp, uvMask), uvTemp, Src(kOperandTemp, kXyzw), uvTemp,
+                                       Src(kOperandTemp, uvAxes), tSo, Src(kOperandTemp, uvAxes | 0xAA), tSo});
+            }
             continue;
         }
         // if_nz view; [mul uv, coord, cb[1]]; the instruction on the extra view's texture; else; as it was; endif

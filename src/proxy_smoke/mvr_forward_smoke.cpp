@@ -128,6 +128,23 @@ float4 Gbuf(VsOut i) : SV_Target {
     float4 m = GLOBAL_liveTrackTextureMap_tex.SampleLevel(pointSampler, uv, 0);
     return float4(m.xy, 0, 1);
 }
+// A soft sprite as the game's light glows (PS df949316...): the vertex shader has the screen UV divided already (every corner
+// has one w), and the pixel shader fades the sprite by the scene's depth at it.
+struct SpriteOut { float4 pos : SV_Position; float4 uvz : TEXCOORD0; };
+SpriteOut VSSprite(uint id : SV_VertexID) {
+    const float2 c[6] = {float2(0, 0), float2(1, 0), float2(0, 1), float2(0, 1), float2(1, 0), float2(1, 1)};
+    uint q = id / 6;
+    float z = 2.0 + (float)((q % 6 + 2 * (q / 6)) % 3) * 0.75;
+    SpriteOut o;
+    o.pos = mul(float4((float2(-1.2, -1.0) + (float2(q % 6, q / 6) + c[id % 6] * 0.9) * 0.4) * z, z, 1), proj);
+    o.uvz = float4(o.pos.xy / o.pos.w * float2(0.5, -0.5) + 0.5, 0.1 * z, 1);
+    return o;
+}
+float4 Sprite(SpriteOut i) : SV_Target {
+    int2 p = int2(min(max(floor(i.uvz.xy * screenSpaceDimensions.xy * viewportPixelDimensions.zw), 0), viewportPixelDimensions.zw - 1));
+    float d = globalTexture2.Load(int3(p, 0));
+    return float4(sqrt(saturate(d - i.uvz.z)), d, 0, 0);
+}
 // B12: a multisampled texture's samples side by side (pixel (x, y), sample s at (x * 8 + s, y)) for the read-back.
 float4 VSFull(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
@@ -201,7 +218,8 @@ struct Set {  // one size: the forward target, its depth, the two screen texture
 struct Scene {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
-    ComPtr<ID3D11VertexShader> vs, vsOcc;
+    ComPtr<ID3D11VertexShader> vs, vsOcc, vsSprite;
+    ComPtr<ID3D11PixelShader> sprite;
     ComPtr<ID3D11PixelShader> fwd, zero, gbuf, half, over, over2;
     ComPtr<ID3D11VertexShader> vsOver;
     ComPtr<ID3D11SamplerState> linear;
@@ -769,6 +787,8 @@ ComPtr<ID3D11DepthStencilState> g_fwdTTail;     // set: the pair's second draw w
 // After the MVR part the module must not ask the clones module for a texture: it may bind with its lock held.
 bool g_fwdTTailOn = false;
 int g_fwdTTailAsks = 0;
+bool g_fwdTSprites = false;  // the transparent objects are soft sprites, added to the picture
+bool g_fwdTStop = false;     // the task ends after them
 const Set* g_fwdTLate = nullptr;  // set: a low-resolution object after the resolve, into this set's 1/2 size target
 void __fastcall FwdRenderExecute(void* task) {
     ID3D11DeviceContext* c = g_s.ctx;
@@ -792,8 +812,19 @@ void __fastcall FwdRenderExecute(void* task) {
     D3D11_VIEWPORT vp{0, 0, (float)s.w, (float)s.h, 0, 1};
     c->RSSetViewports(1, &vp);
     if (g_fwdTNoWrite) c->OMSetDepthStencilState(g_fwdTNoWrite.Get(), 0);
+    if (g_fwdTSprites) {
+        ID3D11Buffer* g = s.g.Get();
+        c->PSSetConstantBuffers(1, 1, &g);
+        c->PSSetShaderResources(kSlot2, 1, s.srv2.GetAddressOf());
+        c->VSSetShader(g_s.vsSprite.Get(), nullptr, 0);
+        c->PSSetShader(g_s.sprite.Get(), nullptr, 0);
+        c->OMSetBlendState(g_s.add.Get(), nullptr, 0xFFFFFFFF);
+    }
     g_mip.Draw(c);
     c->Draw(kQuads * 6, 0);
+    c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    c->VSSetShader(g_s.vs.Get(), nullptr, 0);
+    if (g_fwdTStop) return c->OMSetRenderTargets(0, nullptr, nullptr);
     c->OMSetDepthStencilState(g_s.ds.Get(), 0);
     ID3D11RenderTargetView* vel = g_fwdTVel.Get();
     c->OMSetRenderTargets(1, &vel, s.dsv.Get());
@@ -1497,8 +1528,10 @@ int RunMvrForward() {
                      fwdCode = Compile("Fwd", "ps_5_0"), zeroCode = Compile("Zero", "ps_5_0"),
                      gbufCode = Compile("Gbuf", "ps_5_0"), halfCode = Compile("Half", "ps_5_0"),
                      vsOverCode = Compile("VSOver", "vs_5_0"), overCode = Compile("Over", "ps_5_0"),
-                     over2Code = Compile("Over2", "ps_5_0");
-    if (!vsCode || !occCode || !fwdCode || !zeroCode || !gbufCode || !halfCode || !vsOverCode || !overCode || !over2Code)
+                     over2Code = Compile("Over2", "ps_5_0"), vsSpriteCode = Compile("VSSprite", "vs_5_0"),
+                     spriteCode = Compile("Sprite", "ps_5_0");
+    if (!vsCode || !occCode || !fwdCode || !zeroCode || !gbufCode || !halfCode || !vsOverCode || !overCode || !over2Code || !vsSpriteCode ||
+        !spriteCode)
         return 1;
     qvfr::mvrps::TestComposite(overCode->GetBufferPointer(), overCode->GetBufferSize());
     D3D11_BLEND_DESC addDesc{};
@@ -1506,6 +1539,8 @@ int RunMvrForward() {
                                D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
     bool made =
         SUCCEEDED(dev->CreateBlendState(&addDesc, &g_s.add)) &&
+        SUCCEEDED(dev->CreateVertexShader(vsSpriteCode->GetBufferPointer(), vsSpriteCode->GetBufferSize(), nullptr, &g_s.vsSprite)) &&
+        SUCCEEDED(dev->CreatePixelShader(spriteCode->GetBufferPointer(), spriteCode->GetBufferSize(), nullptr, &g_s.sprite)) &&
         SUCCEEDED(dev->CreateVertexShader(vsOverCode->GetBufferPointer(), vsOverCode->GetBufferSize(), nullptr, &g_s.vsOver)) &&
         SUCCEEDED(dev->CreatePixelShader(overCode->GetBufferPointer(), overCode->GetBufferSize(), nullptr, &g_s.over)) &&
         SUCCEEDED(dev->CreatePixelShader(over2Code->GetBufferPointer(), over2Code->GetBufferSize(), nullptr, &g_s.over2)) &&
@@ -1736,7 +1771,7 @@ int RunMvrForward() {
         qvfr::mvrpass::TestLiveState lv;
         std::vector<uint64_t> fc, fd, gc, gd;
     };
-    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w, o3l, o3f[5];
+    O3Run o3m1, o3m2, o3m2c, o3m2w, o3m1w, o3l, o3f[5], o3s, o3sOwn;
     bool o3FaultOn = false, o3FaultOff = false;
     const auto o3Same = [](const O3Run& a, const O3Run& b) {
         return !a.fc.empty() && a.fc == b.fc && a.fd == b.fd && a.gc == b.gc && a.gd == b.gd;
@@ -1823,6 +1858,17 @@ int RunMvrForward() {
         o3m1 = again(1, false);
         o3m2 = again(2, false);
         o3m2c = again(2, true);
+        // Soft sprites: focus's as its own CForwardRender draws them on the same forward pass.
+        g_fwdTSprites = true;
+        o3s = again(2, false);
+        o3sOwn = again(0, false);
+        g_fwdTStop = true;
+        g_outerSet = &g_s.focus;
+        FakeTask own{g_vtFwdRender};
+        RunTask(own);
+        g_outerSet = nullptr;
+        g_fwdTSprites = g_fwdTStop = false;
+        o3sOwn.fc = Read(g_s.focus.color.Get());
         g_fwdTNoWrite.Reset();
         o3m2w = again(2, false);
         o3m1w = again(1, false);
@@ -1850,6 +1896,12 @@ int RunMvrForward() {
         o3FaultOk = o3FaultOk && o3f[i].lv.on && !o3f[i].lv.faults && !o3f[i].lv.faultOff && o3f[i].lv.ok == 1 &&
                     o3f[i].lv.transparentOk == (fault ? 0u : 1u);
     }
+    int spritePx = 0, spriteOff = 0;  // pixels a sprite changed, of them other than focus's own
+    for (size_t i = 0; i < o3s.fc.size() && i < o3sOwn.fc.size() && i < lC.size(); ++i) {
+        spritePx += o3sOwn.fc[i] != lC[i];
+        spriteOff += MaxHalfDiff(o3s.fc[i], o3sOwn.fc[i]) > 0.02f;
+    }
+    const bool o3SpriteOk = o3s.lv.transparentOk == 1 && spritePx > 300 && spriteOff * 50 < spritePx;
     const bool o3LateOk = o3l.lv.transparentOk == 1 && o3l.lv.focusFirst == 1 && o3l.lv.focusLate == 1 &&
                           o3l.lv.focusHalf == 2 && LateQueueOk();
     // Mode 3 (default): focus's velocity pass (an R16G16 target with the depth clone) gets the conservative copy.
@@ -3339,7 +3391,7 @@ int RunMvrForward() {
                           o3m2w.lv.transparentKept == o3m2.lv.transparentKept &&
                           o3m2w.lv.transparentDepthWritten && o3m2w.lv.transparentBackSkips == 0 &&
                           o3m2w.lv.transparentOutSkips == 0 && o3Same(o3m1w, o3m2w);
-    const bool o3Ok = o3KeepOk && o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
+    const bool o3Ok = o3SpriteOk && o3KeepOk && o3a.transparentPasses == 1 && o3a.transparentOk == 0 && o3LowResSame && o3b.transparentPasses == 2 &&
                       o3b.transparentOk == 1 && o3Zeros > 0 && o3Zeros == o3Changed && o3OuterZeros == 0 &&
                       o3DepthOff == 0;
     auto o3cSame = [](const O3Corner& a, const O3Corner& b) {
@@ -3617,6 +3669,8 @@ int RunMvrForward() {
            o3Same(o3m1, o3m2) ? "yes" : "NO", o3m2c.lv.transparentKept, o3ClearPx, o3m2w.lv.transparentKept,
            o3m2w.lv.transparentBackSkips, o3m2w.lv.transparentOutSkips, o3Same(o3m1w, o3m2w) ? "yes" : "NO",
            o3KeepOk ? "OK" : "WRONG");
+    printf("  O3 soft sprites (the screen UV divided in the vertex shader): %u pass, %d px of focus's own, %d differ (%s)\n",
+           o3s.lv.transparentOk, spritePx, spriteOff, o3SpriteOk ? "OK" : "WRONG");
     printf("  O3 late objects: a frame with low-resolution objects into focus's clones %u of %u; focus's own "
            "CForwardRender draws: first segment %u, forward color after it %u, low-resolution target %u; the queue cut to "
            "type 3 and put back %s (%s)\n",
