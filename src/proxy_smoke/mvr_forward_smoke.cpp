@@ -37,10 +37,12 @@
 #include <nvapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "display_redraw.h"
@@ -50,6 +52,7 @@
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
+#include "quad.h"
 #include "smoke_device.h"
 #include "sun_fx.h"
 
@@ -772,6 +775,201 @@ bool LateQueueOk() {
     const uint64_t bad = q[5].obj;
     ok &= !lq::CutToLate(begin, 6, cut) && q[5].obj == bad && q[0].param == 100 && q[1].param == 101;
     ok &= lq::CutToLate(begin, 0, cut) && cut.kept == 0;
+    return ok;
+}
+
+// A focus group's tasks around O3's cut queue on a fake engine, through quad's executor filter. Two recordings walk the same
+// queue on a worker thread, as the engine's: the forward pass's (five times over) and CPostForwardBlurRender's, which takes
+// the objects with flag bits 12 and 41. The worker keeps the engine's order: its idle bit goes off before it takes the job
+// from the queue, the buffer is busy only from then on.
+struct FakeQueueEngine {
+    static constexpr size_t kDevSize = 0xf200, kCtxSize = 0x900;
+    static constexpr uint64_t kBlurBits = 0x20000001000;
+    std::vector<uint8_t> dev = std::vector<uint8_t>(kDevSize), ctx = std::vector<uint8_t>(kCtxSize);
+    std::vector<uint8_t> buf[2] = {std::vector<uint8_t>(0x100), std::vector<uint8_t>(0x100)};
+    bool buffers = true;
+    double passMs = 0.05;  // one walk of the forward recording
+    std::vector<uint64_t> seen[2];  // the objects each recording took (their params)
+    std::atomic<int> submitted{0}, done{0};
+    std::atomic<bool> stop{false};
+    std::atomic<int> job[2] = {};
+
+    template <class T>
+    volatile T& At(std::vector<uint8_t>& m, size_t off) { return *(volatile T*)(m.data() + off); }
+    static void Spin(double ms) {
+        LARGE_INTEGER f, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        do {
+            YieldProcessor();
+            QueryPerformanceCounter(&b);
+        } while ((b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart < ms);
+    }
+    void Walk(int kind) {
+        for (int pass = 0; pass < (kind ? 1 : 5); ++pass) {
+            if (!kind) Spin(passMs);
+            const auto* e = (const qvfr::latequeue::Entry*)At<uint64_t>(ctx, 0x6a0);
+            const auto* end = (const qvfr::latequeue::Entry*)At<uint64_t>(ctx, 0x6a8);
+            for (; e != end; ++e)
+                if (!kind || (((const uint64_t*)e->obj)[2] & kBlurBits) == kBlurBits) seen[kind].push_back(e->param);
+        }
+    }
+    void Submit(int kind) {
+        job[submitted % 2] = kind;
+        ++submitted;
+        At<uint16_t>(dev, 0xe1d0 + 2) = (uint16_t)submitted;
+    }
+    void Wait(int n) {
+        while (done < n) YieldProcessor();
+    }
+    void Worker() {
+        while (!stop) {
+            if (done == submitted) {
+                YieldProcessor();
+                continue;
+            }
+            const int kind = job[done % 2];
+            At<uint32_t>(dev, 0xe1c0) = 0;
+            Spin(0.02);
+            At<uint16_t>(dev, 0xe1d0 + 0xa) = (uint16_t)(done + 1);
+            Spin(0.02);
+            At<uint8_t>(buf[kind], 0x98) = 1;
+            Walk(kind);
+            At<uint8_t>(buf[kind], 0x98) = 0;
+            At<uint32_t>(dev, 0xe1c0) = 2;
+            ++done;
+        }
+    }
+};
+FakeQueueEngine* g_fq = nullptr;
+template <int Kind>
+void __fastcall FqBuild(void*) {
+    if (g_fq->buffers) g_fq->Submit(Kind);
+}
+template <int Kind>
+void __fastcall FqRender(void*) {
+    if (g_fq->buffers)
+        g_fq->Wait(Kind + 1);
+    else
+        g_fq->Walk(Kind);
+}
+const char* __fastcall FqName0(void*) { return "CForwardBuildCommandThread"; }
+const char* __fastcall FqName1(void*) { return "CPostForwardBlurBuildCommandThread"; }
+const char* __fastcall FqName2(void*) { return "CForwardRender"; }
+const char* __fastcall FqName3(void*) { return "CPostForwardBlurRender"; }
+
+// Right after outer's CForwardRender with O3 of eye 0 in the same frame.
+bool FocusQueueOk() {
+    namespace lq = qvfr::latequeue;
+    static const uint8_t code[2][6] = {{0xB8, 1, 0, 0, 0, 0xC3}, {0xB8, 3, 0, 0, 0, 0xC3}};
+    const void* vt[2][32] = {};
+    for (int i = 0; i < 2; ++i) vt[i][lq::kVtType / 8] = code[i];
+    struct Obj {
+        const void* vt;
+        uint64_t a, flags;
+    };
+    const uint64_t blur = FakeQueueEngine::kBlurBits;
+    Obj o[7] = {{vt[0], 0, 0}, {vt[0], 0, blur}, {vt[1], 0, 0}, {vt[0], 0, 1ull << 12}, {vt[1], 0, blur}, {vt[0], 0, blur}, {vt[0], 0, 0}};
+    std::vector<lq::Entry> q;
+    for (int i = 0; i < 7; ++i) q.push_back({(uint16_t)i, 0, 0, (uint64_t)&o[i], (uint64_t)(100 + i)});
+    const std::vector<lq::Entry> was = q;
+    const std::vector<uint64_t> late = {102, 104}, all = {101, 104, 105};
+    std::vector<uint64_t> late5;
+    for (int i = 0; i < 5; ++i) late5.insert(late5.end(), late.begin(), late.end());
+
+    using Name = const char*(__fastcall*)(void*);
+    const Name names[4] = {FqName0, FqName1, FqName2, FqName3};
+    TaskFn* const run[4] = {(TaskFn*)&FqBuild<0>, (TaskFn*)&FqBuild<1>, (TaskFn*)&FqRender<0>, (TaskFn*)&FqRender<1>};
+    static void* tv[4][32];
+    FakeTask t[4];
+    void* tasks[4];
+    for (int i = 0; i < 4; ++i) {
+        for (void*& s : tv[i]) s = (void*)&FakeFinish;
+        tv[i][0x30 / 8] = (void*)names[i];
+        tv[i][0x48 / 8] = (void*)run[i];
+        t[i].vt = tv[i];
+        tasks[i] = &t[i];
+    }
+    int bufVt = 0;
+    bool ok = true;
+    // `slow`: the forward recording takes longer than quad waits for it; the queue must then stay cut under it.
+    const auto group = [&](const char* what, bool buffers, bool slow, const std::vector<uint64_t>& wantBlur) {
+        bool good = false, forward = true, back = true;
+        size_t took = 0;
+        for (int tries = 0; tries < 5 && !good; ++tries) {  // the wait has a limit: a busy PC may pass it
+            FakeQueueEngine fe;
+            g_fq = &fe;
+            fe.buffers = buffers;
+            fe.passMs = slow ? 1.5 : 0.05;
+            fe.At<uint32_t>(fe.dev, 0xf190) = 2;
+            fe.At<uint32_t>(fe.dev, 0xe1c0) = 2;
+            for (int k = 0; k < 2; ++k) fe.At<uint32_t>(fe.dev, 0xe1d0 + k * 0x30 + 0x24) = 0xffff;
+            for (int k = 0; k < 2; ++k) {
+                fe.At<uint64_t>(fe.buf[k], 0) = (uint64_t)&bufVt;
+                fe.At<uint64_t>(fe.ctx, 0x820 + 8 * k) = buffers ? (uint64_t)fe.buf[k].data() : 0;
+            }
+            fe.At<uint32_t>(fe.ctx, 0x69c) = (uint32_t)q.size();
+            fe.At<uint64_t>(fe.ctx, 0x6a0) = (uint64_t)q.data();
+            fe.At<uint64_t>(fe.ctx, 0x6a8) = (uint64_t)(q.data() + q.size());
+            std::thread worker([&] { fe.Worker(); });
+            qvfr::quad::TestFocusTasks(0, fe.ctx.data(), fe.dev.data(), (uintptr_t)&bufVt, tasks, 4);
+            fe.stop = true;
+            worker.join();
+            g_fq = nullptr;
+            forward &= fe.seen[0] == late5;
+            back &= memcmp(q.data(), was.data(), q.size() * sizeof(lq::Entry)) == 0 &&
+                    fe.At<uint32_t>(fe.ctx, 0x69c) == q.size() && fe.At<uint64_t>(fe.ctx, 0x6a8) == (uint64_t)(q.data() + q.size());
+            took = fe.seen[1].size();
+            good = fe.seen[1] == wantBlur;
+        }
+        printf("  O3 focus queue, %s: the forward recording took %s, CPostForwardBlurRender's %zu of %zu objects, the queue %s after "
+               "the group (%s)\n",
+               what, forward ? "the late objects only" : "OTHER OBJECTS", took, wantBlur.size(), back ? "whole" : "NOT WHOLE",
+               good && forward && back ? "OK" : "WRONG");
+        ok &= good && forward && back;
+    };
+    qvfr::mvrpass::SetForwardTransparentLate(true);
+    group("command buffers", true, false, all);
+    group("no command buffers", false, false, all);
+    group("a recording longer than the wait", true, true, {104});
+    qvfr::mvrpass::SetForwardTransparentLate(false);
+    return ok;
+}
+
+// The draws of outer's and focus's CPostForwardBlurRender are compared; clearly fewer in focus warn after ten frames.
+int g_blurDraws = 0;
+void __fastcall BlurExecute(void*) {
+    g_s.ctx->PSSetShader(nullptr, nullptr, 0);
+    for (int i = 0; i < g_blurDraws; ++i) g_s.ctx->Draw(0, 0);
+}
+bool BlurCountOk() {
+    static void* tv[32];
+    for (void*& s : tv) s = (void*)&FakeFinish;
+    tv[0x48 / 8] = (void*)&BlurExecute;
+    qvfr::mvrpass::SetPostForwardVtable((uintptr_t)tv);
+    const auto pass = [&](int group, int draws) {
+        g_blurDraws = draws;
+        FakeTask t{tv};
+        if (!qvfr::mvrpass::BeforeTask((uint8_t*)&t, group)) RunTask(t);
+        qvfr::mvrpass::AfterTask((uint8_t*)&t);
+    };
+    const qvfr::mvrpass::TestLiveState a = qvfr::mvrpass::TestLiveGet();
+    for (int i = 0; i < 12; ++i) {
+        pass(0, 8);
+        pass(2, 7);
+    }
+    const qvfr::mvrpass::TestLiveState b = qvfr::mvrpass::TestLiveGet();
+    for (int i = 0; i < 10; ++i) {
+        pass(0, 8);
+        pass(2, 3);
+    }
+    const qvfr::mvrpass::TestLiveState c = qvfr::mvrpass::TestLiveGet();
+    qvfr::mvrpass::SetPostForwardVtable(0);
+    const bool ok = b.blurOuter - a.blurOuter == 96 && b.blurFocus - a.blurFocus == 84 && !b.blurWarned &&
+                    c.blurOuter - b.blurOuter == 80 && c.blurFocus - b.blurFocus == 30 && c.blurWarned;
+    printf("  O3 CPostForwardBlurRender draws outer / focus: %llu / %llu, then %llu / %llu with a warning %s (%s)\n",
+           b.blurOuter - a.blurOuter, b.blurFocus - a.blurFocus, c.blurOuter - b.blurOuter, c.blurFocus - b.blurFocus,
+           c.blurWarned ? "yes" : "no", ok ? "OK" : "WRONG");
     return ok;
 }
 
@@ -1815,7 +2013,7 @@ int RunMvrForward() {
     const auto o3Same = [](const O3Run& a, const O3Run& b) {
         return !a.fc.empty() && a.fc == b.fc && a.fd == b.fd && a.gc == b.gc && a.gd == b.gd;
     };
-    bool o3LowResSame = false;
+    bool o3LowResSame = false, o3QueueOk = false;
     qvfr::mvrpass::TestLiveState o3a{}, o3b{};
     const char* o3Why = "not run";
     {
@@ -1837,6 +2035,8 @@ int RunMvrForward() {
         o3LowResSame = Read(g_s.focus.color.Get()) == lC;
         o3b = run(1);
         o3Why = qvfr::mvrpass::TransparentFromOuterWhy(0);
+        o3QueueOk = !o3Why && FocusQueueOk();
+        o3QueueOk &= BlurCountOk();
         const std::vector<uint64_t> c3 = Read(g_s.focus.color.Get()), d3 = Read(g_s.focus.depth.Get()),
                                     g3 = Read(g_s.game.color.Get());
         for (size_t i = 0; i < c3.size() && i < lC.size(); ++i) {
@@ -1940,7 +2140,7 @@ int RunMvrForward() {
         spritePx += o3sOwn.fc[i] != lC[i];
         spriteOff += MaxHalfDiff(o3s.fc[i], o3sOwn.fc[i]) > 0.02f;
     }
-    const bool o3SpriteOk = o3s.lv.transparentOk == 1 && spritePx > 300 && spriteOff * 50 < spritePx;
+    const bool o3SpriteOk = o3QueueOk && o3s.lv.transparentOk == 1 && spritePx > 300 && spriteOff * 50 < spritePx;
     const bool o3LateOk = o3l.lv.transparentOk == 1 && o3l.lv.focusFirst == 1 && o3l.lv.focusLate == 1 &&
                           o3l.lv.focusHalf == 2 && LateQueueOk();
     // Mode 3 (default): focus's velocity pass (an R16G16 target with the depth clone) gets the conservative copy.

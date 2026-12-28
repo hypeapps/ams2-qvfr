@@ -355,6 +355,7 @@ bool SunMasksFromOuter(int eye);
 // the copies as CPhase3Render's pass left them when nothing wrote them since, the depth not back or out when its objects
 // wrote none.
 void SetForwardRenderVtable(uintptr_t vt);  // quad: CForwardRender's, by class name
+void SetPostForwardVtable(uintptr_t vt);   // quad: CPostForwardBlurRender's, for the count of its draws
 void SetForwardTransparent(int mode);
 int GetForwardTransparent();
 // [debug] mvr_forward_transparent_late (live): the focus group's queue keeps the objects the game draws after the
@@ -554,6 +555,9 @@ struct TestLiveState {
     unsigned transparentKept = 0, transparentBackSkips = 0, transparentOutSkips = 0;
     bool transparentDepthWritten = false;
     unsigned focusFirst = 0, focusLate = 0, focusHalf = 0;  // focus's CForwardRender after O3: draws by target
+    // CPostForwardBlurRender of eye 0 in O3 frames: outer's draws, focus's (the session's), the warning went out.
+    unsigned long long blurOuter = 0, blurFocus = 0;
+    bool blurWarned = false;
 };
 TestLiveState TestLiveGet();
 // The next `raise` live passes fault in their end before the game's state is back; reset: the session's count of faults

@@ -91,6 +91,9 @@ struct FrameInputs {
     const char* testSwitches = "";   // its quad switches ("name=value,...", names of the [benchmark] sequence switches)
 };
 void OnFrameStart(const FrameInputs& in);
+// The smoke's: tasks of eye `eye`'s focus group (their classes by GetName) through the executor's filter, on a fake
+// engine: the render context, the device with its workers, the command buffers' vtable. Then the group's end.
+void TestFocusTasks(int eye, void* ctx, void* device, uintptr_t bufVtable, void* const* tasks, int n);
 // M5 (DFR): where the frame's focus window comes from and the left eye's window position in the 1:1 grid.
 enum WindowSource { SrcNone = -1, SrcLive, SrcHeld, SrcFixed, SrcFrozen };
 struct FrameWindow {
