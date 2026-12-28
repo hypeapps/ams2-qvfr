@@ -185,6 +185,8 @@ bool OuterSlice(ID3D11Resource* res, uint32_t* w = nullptr, uint32_t* h = nullpt
 int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr, bool view = false);
 // Any thread: changes whenever the clones are dropped (views kept on old clones would keep them alive).
 uint32_t Generation();
+// Any thread: changes whenever outer R's own copies are dropped (Generation() does not when they go alone, DropRight).
+uint32_t RightGeneration();
 // The engine device's size constants (device from the factory hook): the render target size of command contexts
 // 0..3 (+0x9b18, stride 0xe60) and the postprocess object's scene size (+0x100). False: no device yet or not
 // readable. S1 probe (mvr_pass task map).

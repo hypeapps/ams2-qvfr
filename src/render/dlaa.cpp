@@ -5,6 +5,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -990,7 +991,9 @@ void ReleasePending() {
 // A texture the passes after the TAA resolve need (clones::CarryList) is stretched from its clone at the render size
 // into the original at the eye size (shaders/sr.hlsl): colors linear, 16-bit one-channel color targets through a cubic
 // B-spline, other one-channel data and depth from the nearest texel, depth through SV_Depth (no stencil: the scene's
-// depth has none). Views per pair, made once per clone generation.
+// depth has none). Views per pair, made once per generation of the clones and of outer R's own copies: they keep both
+// textures alive, so a dropped clone's pairs must go with it.
+constexpr size_t kMaxCarry = 64;
 struct CarryViews {
     ID3D11Resource* src = nullptr;  // clone (only compared)
     ID3D11Resource* dst = nullptr;  // original (only compared)
@@ -1004,7 +1007,7 @@ struct CarryViews {
     UINT w = 0, h = 0;
 };
 std::vector<CarryViews> g_carry;
-uint32_t g_carryGen = 0;
+std::array<uint32_t, 3> g_carryGen{};  // clones::Generation, clones::RightGeneration, gpu::Generation
 ID3D11VertexShader* g_carryVs = nullptr;
 ID3D11PixelShader* g_carryColorPs = nullptr;
 ID3D11PixelShader* g_carryDepthPs = nullptr;
@@ -1017,6 +1020,7 @@ ID3D11DepthStencilState* g_carryNoDepth = nullptr;
 bool g_carryFailed = false;
 uint64_t g_carried = 0, g_carryFrames = 0, g_lastCarried = 0, g_lastCarryFrames = 0;
 bool g_carryListLogged = false;
+bool g_carryFullLogged = false;
 
 void DropCarryViews() {
     for (CarryViews& v : g_carry) {
@@ -1040,6 +1044,7 @@ void DropCarry() {
     SafeRelease(g_carryNoDepth);
     g_carryFailed = false;
     g_carryListLogged = false;
+    g_carryFullLogged = false;
 }
 
 bool EnsureCarry() {
@@ -1172,7 +1177,14 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
                           DXGI_FORMAT exactFmt) {
     for (CarryViews& v : g_carry)
         if (v.src == src && v.dst == dstRes && v.srcSlice == srcSlice && v.dstSlice == dstSlice) return &v;
-    if (g_carry.size() >= 64) return nullptr;
+    if (g_carry.size() >= kMaxCarry) {
+        if (!g_carryFullLogged)
+            Log("DLAA: WARNING: DLSS SR: the list of carried textures is full (%zu); the passes after TAA see stale "
+                "contents in the rest",
+                g_carry.size());
+        g_carryFullLogged = true;
+        return nullptr;
+    }
     g_carry.push_back(CarryViews{});
     CarryViews& v = g_carry.back();
     v.src = src;
@@ -1266,6 +1278,11 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
 
 // In DLSS's context state (the engine's state stays untouched).
 void Carry(ID3D11DeviceContext* c) {
+    const std::array<uint32_t, 3> gen{clones::Generation(), clones::RightGeneration(), gpu::Generation()};
+    if (gen != g_carryGen) {
+        DropCarryViews();
+        g_carryGen = gen;
+    }
     ID3D11Texture2D* clone[24] = {};
     ID3D11Resource* orig[24] = {};
     UINT srcSlice[24] = {}, dstSlice[24] = {};
@@ -1285,11 +1302,6 @@ void Carry(ID3D11DeviceContext* c) {
             if (ns) ns->Release();
             v->Release();
         }
-    }
-    const uint32_t gen = clones::Generation() * 977u + gpu::Generation();
-    if (gen != g_carryGen) {
-        DropCarryViews();
-        g_carryGen = gen;
     }
     ++g_carryFrames;
     ID3DDeviceContextState* prev = nullptr;
@@ -2628,6 +2640,22 @@ void EndGroup() {
 std::string Describe() {
     std::lock_guard lock(g_sm);
     return "DLAA: " + g_state;
+}
+
+int TestCarry(ID3D11DeviceContext* c) {
+#ifdef QVFR_HAVE_DLSS
+    if (!c) {
+        DropNgxLocked();
+        return 0;
+    }
+    if (!g_ctx1 && !InitDevice(c)) return 0;
+    clones::RawScope raw;
+    Carry(c);
+    return (int)g_carry.size();
+#else
+    (void)c;
+    return -1;
+#endif
 }
 
 void Shutdown() {

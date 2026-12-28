@@ -151,6 +151,7 @@
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "common.h"
+#include "dlaa.h"
 #include "ini_config.h"
 #include "compose.h"
 
@@ -3169,6 +3170,177 @@ int RunClones() {
     cl::EndGroup(ctx);
     expect(T.at<void*>(0x58) == texT && U.at<void*>(0x58) == texU, "SR live: the originals back after the groups");
     cl::Shutdown();
+
+    // Scenario 5b (MVR four views with DLSS SR): outer R's own copies of the scene's depth, made and dropped over and over.
+    // DLSS's carry (dlaa.cpp) keeps views per pair of textures: outer R's depth must reach the view-size textures every time
+    // as it does without the copies, and a dropped copy's pairs must go. kDepths: outer L's, outer R's and focus's pairs
+    // together do not fit into the carry's list.
+    {
+        namespace dl = qvfr::dlaa;
+        constexpr int kDepths = 22, kOwn = 4, kCycles = 20;
+        static int fullWarnings;
+        fullWarnings = 0;
+        qvfr::SetLogEcho([](const char*, const char* line) { fullWarnings += strstr(line, "carried textures is full") != nullptr; });
+        cl::SetSrActive(true);
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        cl::SetSceneSizes(40, 30, 20, 15);
+        const CD3D11_TEXTURE2D_DESC zd(DXGI_FORMAT_R32_TYPELESS, 64, 48, 1, 1, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC zv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT);
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC zs(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_FLOAT, 0, 1);
+        std::vector<FakeObj> Z(kDepths);
+        ID3D11Texture2D* texZ[kDepths] = {};
+        ID3D11DepthStencilView* dsvZ[kDepths] = {};
+        ID3D11ShaderResourceView* srvZ[kDepths] = {};
+        bool made = true;
+        for (int i = 0; i < kDepths; ++i) {
+            made = made && SUCCEEDED(dev->CreateTexture2D(&zd, nullptr, &texZ[i])) &&
+                   SUCCEEDED(dev->CreateDepthStencilView(texZ[i], &zv, &dsvZ[i])) &&
+                   SUCCEEDED(dev->CreateShaderResourceView(texZ[i], &zs, &srvZ[i]));
+            Z[i].at<void*>(0x58) = texZ[i];
+            Z[i].at<void*>(0x70) = srvZ[i];
+            Z[i].at<const char*>(0xf0) = "Fake Z";
+            Z[i].at<uint16_t>(0x68) = 64;
+            Z[i].at<uint16_t>(0x6a) = 48;
+            cl::TestRegister(false, &Z[i]);
+        }
+        expect(made, "carry: the depths");
+        cl::TestRegister(false, &Ho);
+        const auto draw = [&](float value) {
+            for (int i = 0; i < kDepths; ++i) ctx->ClearDepthStencilView(dsvZ[i], D3D11_CLEAR_DEPTH, value + (float)i / 256.0f, 0);
+        };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                draw(0.5f);
+                ctx->OMSetRenderTargets(1, &rtvHo, nullptr);
+                cl::OnOMSetRenderTargets(ctx, 1, &rtvHo, nullptr, nullptr);
+                cl::MarkTaa(ctx);
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                for (int i = 0; i < kDepths; ++i) ctx->PSSetShaderResources(0, 1, &srvZ[i]);  // read after TAA
+                ctx->PSSetShaderResources(0, 1, &noSrv);
+                cl::EndGroup(ctx);
+            }
+        }
+        expect(cl::TestGet().phase == 2, "carry: the clones are ready");
+        // The view-size depths, all texels.
+        const auto viewDepths = [&] {
+            std::vector<float> out;
+            cl::RawScope raw;
+            D3D11_TEXTURE2D_DESC d{};
+            texZ[0]->GetDesc(&d);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* s = nullptr;
+            if (FAILED(dev->CreateTexture2D(&d, nullptr, &s))) return out;
+            for (int i = 0; i < kDepths; ++i) {
+                ctx->CopyResource(s, texZ[i]);
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if (FAILED(ctx->Map(s, 0, D3D11_MAP_READ, 0, &m))) break;
+                for (UINT y = 0; y < d.Height; ++y) {
+                    const float* row = (const float*)((const uint8_t*)m.pData + y * m.RowPitch);
+                    out.insert(out.end(), row, row + d.Width);
+                }
+                ctx->Unmap(s, 0);
+            }
+            s->Release();
+            return out;
+        };
+        int pairs = 0;
+        // DLSS's place in a group: the carry, then the view-size textures come in.
+        const auto resolve = [&] {
+            pairs = dl::TestCarry(ctx);
+            cl::SceneEnd(ctx);
+        };
+        const auto outerGroup = [&](float value) {  // an eye drawn in its own group
+            cl::BeginGroup(ctx, cl::Outer);
+            draw(value);
+            resolve();
+            cl::EndGroup(ctx);
+            return viewDepths();
+        };
+        // Both eyes drawn in outer L's group, outer R's into its copies, and each eye's carry in its own group.
+        std::vector<float> gotL, gotR;
+        const auto fourViews = [&](float left, float right) {
+            cl::BeginGroup(ctx, cl::Outer);
+            draw(right);  // the textures without a copy: both eyes' (this image)
+            cl::SetRight(ctx, true);
+            draw(right);
+            cl::SetRight(ctx, false);
+            for (int i = 0; i < kDepths; ++i)
+                if (cl::RightOf(cl::CloneOf(texZ[i], cl::OuterScene)))
+                    ctx->ClearDepthStencilView(dsvZ[i], D3D11_CLEAR_DEPTH, left + (float)i / 256.0f, 0);
+            resolve();
+            cl::EndGroup(ctx);
+            gotL = viewDepths();
+            cl::BeginGroup(ctx, cl::Outer);
+            cl::SetRight(ctx, true);
+            resolve();
+            cl::SetRight(ctx, false);
+            cl::EndGroup(ctx);
+            gotR = viewDepths();
+        };
+        const auto want = [&](int count) {
+            bool ok = true;
+            for (int i = 0; i < count; ++i) ok = cl::WantRight(cl::CloneOf(texZ[i], cl::OuterScene)) && ok;
+            cl::OnFrameStart(ctx, true);
+            for (int i = 0; i < count; ++i) ok = cl::RightOf(cl::CloneOf(texZ[i], cl::OuterScene)) != nullptr && ok;
+            return ok;
+        };
+        outerGroup(0.5f);
+        if (pairs < 0) {
+            printf("  carry of outer R's copies: not checked, a build without DLSS\n");
+        } else {
+            expect(pairs == kDepths, "carry: a pair for each depth");
+            const size_t own = (size_t)kOwn * 64 * 48;
+            int wrong = 0, wrongL = 0, first = -1, most = 0, noCopies = 0;
+            for (int cyc = 0; cyc < kCycles; ++cyc) {
+                const float left = 0.25f + 0.0078125f * cyc / 4, right = left + 0.25f;
+                const std::vector<float> oldL = outerGroup(left), oldR = outerGroup(right);
+                noCopies += !want(kOwn);
+                fourViews(left, right);
+                most = std::max(most, pairs);
+                const bool okR = !oldR.empty() && gotR == oldR;
+                wrongL += oldL.size() < own || gotL.size() < own || !std::equal(oldL.begin(), oldL.begin() + own, gotL.begin());
+                wrong += !okR;
+                if (!okR && first < 0) first = cyc + 1;
+                cl::DropRight();
+                cl::OnFrameStart(ctx, true);
+            }
+            expect(noCopies == 0, "carry: outer R's copies are made in every cycle");
+            expect(wrongL == 0, "carry: outer L's view-size depth as without the copies, in every cycle");
+            expect(wrong == 0, "carry: outer R's view-size depth as without the copies, in every cycle");
+            expect(most == kDepths + kOwn, "carry: the pairs of dropped copies are gone");
+            outerGroup(0.5f);
+            expect(pairs == kDepths, "carry: only outer L's pairs after the last drop");
+            expect(fullWarnings == 0, "carry: the list is not full in any cycle");
+            printf("  carry of outer R's copies: %d cycles, outer R wrong in %d (first: %d), outer L in %d, at most %d pairs, %d warnings\n",
+                   kCycles, wrong, first, wrongL, most, fullWarnings);
+            // More pairs than the list takes: one warning, however often it is full.
+            expect(want(kDepths), "carry: outer R's copies of all depths");
+            for (int f = 0; f < 3; ++f) {
+                fourViews(0.25f, 0.5f);
+                cl::BeginGroup(ctx, cl::Focus);
+                draw(0.75f);
+                resolve();
+                cl::EndGroup(ctx);
+            }
+            expect(pairs == 64 && fullWarnings == 1, "carry: a full list gives one warning");
+            printf("  carry with a full list: %d pairs, %d warnings\n", pairs, fullWarnings);
+            cl::DropRight();
+        }
+        dl::TestCarry(nullptr);
+        qvfr::SetLogEcho(nullptr);
+        for (FakeObj& z : Z) cl::TestDestroy(false, &z);
+        cl::TestDestroy(false, &Ho);
+        cl::OnFrameStart(ctx, true);
+        cl::Shutdown();
+        for (int i = 0; i < kDepths; ++i)
+            for (IUnknown* u : {(IUnknown*)dsvZ[i], (IUnknown*)srvZ[i], (IUnknown*)texZ[i]})
+                if (u) u->Release();
+    }
     cl::SetSrActive(true);
     cl::SetSceneSizes(0, 0, 0, 0);
     cl::SetSr(false);

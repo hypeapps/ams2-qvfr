@@ -741,11 +741,13 @@ void DropSetLocked(SetState& s) {
 }
 
 std::atomic<uint32_t> g_cloneGen{0};  // Generation(): the clones dropped this many times
+std::atomic<uint32_t> g_rightGen{0};  // RightGeneration(): outer R's copies dropped this many times
 
 void DropRightsLocked() {
     if (g_right.exchange(false)) StateChanged();
     g_rightWant.clear();
     if (g_rights.empty()) return;
+    g_rightGen.fetch_add(1, std::memory_order_relaxed);
     // The copies' views are released: a view made later at the same address is not one of them (viewport check).
     for (SetState& s : g_set)
         for (const auto& [view, shared] : g_rightBack) s.targets.erase(view);
@@ -4468,6 +4470,7 @@ int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w, uint32_t* h, bool
 bool IsArray(ID3D11Resource* res) { return res && g_arrOn.load(std::memory_order_acquire) && IsArrayFast(res); }
 
 uint32_t Generation() { return g_cloneGen.load(std::memory_order_relaxed); }
+uint32_t RightGeneration() { return g_rightGen.load(std::memory_order_relaxed); }
 
 bool EngineSizes(float rt[4][2], int post[2]) {
     uint8_t* dev = g_dev;
