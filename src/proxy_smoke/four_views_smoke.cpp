@@ -632,6 +632,7 @@ struct Extra {
     bool displays = false;  // displays, two textures and one of them blended, in the middle of the forward pass, draws in between
     bool display = false;                          // the forward pass draws a cockpit display last
     bool velocity = false;  // CForwardRender: the camera's motion before the transparent objects, the objects' own after them
+    bool maskClears = false;  // the tail: a mask cleared while another one or none is bound, then drawn over again
     bool ltBind = false, ltDraw = false;  // the live track pass: a target of half the size bound, and drawn into
 };
 Extra g_extra;
@@ -751,6 +752,24 @@ void DrawTail(int e, const Set& s) {
     Shade(k.full.Get(), k.rays.Get());
     c->Draw(3, 0);
     c->PSSetShaderResources(0, 2, none);
+    if (g_extra.maskClears) {
+        const float low[4] = {0.125f, 0, 0, 0}, high[4] = {0.75f, 0, 0, 0};
+        const auto over = [&](int mask) {
+            c->OMSetRenderTargets(1, s.x[mask].rtv.GetAddressOf(), nullptr);
+            c->OMSetBlendState(k.add.Get(), nullptr, ~0u);
+            Window(false, 13, f.object[e][2][0], 464);
+            Window(false, 12, f.camera[e][CamMask], 976);
+            Shade(k.cam.Get(), k.maskObj.Get());
+            c->Draw(12 * 12 * 6, 0);
+            c->OMSetBlendState(nullptr, nullptr, ~0u);
+        };
+        c->ClearRenderTargetView(s.x[Mask].rtv.Get(), low);  // the rays are bound
+        over(Mask);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+        c->ClearRenderTargetView(s.x[Rays].rtv.Get(), high);
+        over(Rays);
+        c->ClearRenderTargetView(s.x[Mask].rtv.Get(), high);  // and not bound again
+    }
     c->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
@@ -1881,6 +1900,98 @@ void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
         const Shot four = RunFrame();
         check(Drawn(four, 0) && Same(old, four, kLimit, false), "and go on, all views as the old way draws them");
         g_extra.ltBind = false;
+    }
+
+    printf("Masks cleared while they are not bound\n");
+    for (World* w : {&plain, &arrays, &sr}) {
+        Use(*w);
+        MakeFrame(*w, 0);
+        mp::SetFourViews(false);
+        RunFrame();
+        const Shot plainMasks = RunFrame();
+        g_extra.maskClears = true;
+        RunFrame();
+        const Shot old = RunFrame();
+        check(Differ(plainMasks.view[1][Mask], old.view[1][Mask], Mask) > 0.05 && Differ(plainMasks.view[1][Rays], old.view[1][Rays], Rays) > 0.05, "the clears change the masks");
+        mp::SetFourViews(true);
+        check(WarmUp() > 0, "the four views start");
+        const Shot four = RunFrame();
+        check(Drawn(four, 0) && Same(old, four, kLimit, false), "and go on, all views as the old way draws them");
+        g_extra.maskClears = false;
+    }
+
+    printf("Switched off: nothing of outer R's stays\n");
+    for (World* w : {&plain, &arrays, &sr}) {
+        Use(*w);
+        MakeFrame(*w, 0);
+        mp::SetFourViews(3);
+        check(WarmUpForward() > 0, "the forward pass with four views");
+        const unsigned held = mp::TestFourGet().held;
+        mp::SetFourViews(false);
+        RunFrame();
+        printf("  textures held %u, then %u\n", held, mp::TestFourGet().held);
+        check(held && !mp::TestFourGet().held, "its images are released");
+    }
+
+    printf("An exception while a shader is made\n");
+    {
+        const auto make = [](const char* color) {
+            const std::string src = std::string("cbuffer COMMON_BUFFER2 : register(b12) { row_major float4x4 view; };") +
+                                    "float4 main(float4 p : SV_Position) : SV_Target { return view[0] * " + color + "; }";
+            ComPtr<ID3DBlob> b;
+            ComPtr<ID3D11PixelShader> ps;
+            if (SUCCEEDED(D3DCompile(src.data(), src.size(), "made", nullptr, nullptr, "main", "ps_5_0", 0, 0, &b, nullptr)))
+                g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &ps);
+            return ps;
+        };
+        const ComPtr<ID3D11PixelShader> made[3] = {make("0.25"), make("0.5"), make("0.75")};
+        fv::TestSync(false);
+        fv::TestMakeFault();
+        int n = 0, pending = 1;
+        for (; n < 400 && pending; ++n) {
+            pending = 0;
+            for (const auto& ps : made) pending += fv::Ps(ps.Get(), g_dev.Get()).state == fv::State::Pending;
+            Sleep(5);
+        }
+        int refused = 0, ready = 0;
+        for (const auto& ps : made) {
+            const fv::Shader& s = fv::Ps(ps.Get(), g_dev.Get());
+            refused += s.state == fv::State::Refused;
+            ready += s.state == fv::State::Ready;
+        }
+        printf("  refused %d, ready %d, still pending %d\n", refused, ready, pending);
+        check(refused == 1 && ready == 2 && fv::FaultWhy(), "that one is refused, the others are made");
+        fv::ResetFault();
+        check(!fv::FaultWhy(), "the setting going on again clears it");
+        fv::TestSync(true);
+    }
+
+    printf("A refused vertex shader at the address of a released one\n");
+    {
+        const auto compile = [](const char* src) {
+            ComPtr<ID3DBlob> b;
+            D3DCompile(src, strlen(src), "address", nullptr, nullptr, "main", "vs_5_0", 0, 0, &b, nullptr);
+            return b;
+        };
+        const auto good = compile("float4 main(uint i : SV_VertexID) : SV_Position { return float4(i, 0.5, 0, 1); }");
+        const auto bad = compile("cbuffer Own : register(b3) { float4 a; }; float4 main(uint i : SV_VertexID) : SV_Position { return a * i; }");
+        std::vector<ComPtr<ID3D11VertexShader>> keep;
+        int hits = 0, wrong = 0;
+        for (int i = 0; i < 200 && good && bad; ++i) {
+            ComPtr<ID3D11VertexShader> a, b;
+            g_dev->CreateVertexShader(good->GetBufferPointer(), good->GetBufferSize(), nullptr, &a);
+            const void* const at = a.Get();
+            const bool known = fv::Vs(a.Get(), g_dev.Get()).state != fv::State::Missing;
+            a.Reset();
+            g_dev->CreateVertexShader(bad->GetBufferPointer(), bad->GetBufferSize(), nullptr, &b);
+            if (known && b.Get() == at) {
+                ++hits;
+                wrong += fv::Vs(b.Get(), g_dev.Get()).state != fv::State::Missing;
+            }
+            keep.push_back(b);
+        }
+        printf("  the address came back %d times, with the old bytecode %d times\n", hits, wrong);
+        check(hits > 0 && !wrong, "it is not taken for the released one");
     }
 
     printf("The forward pass without the clouds\n");
