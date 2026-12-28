@@ -970,6 +970,8 @@ struct FwdTStats {
     struct Late {
         unsigned long long outer = 0, focus = 0, outerColor = 0, outerHalf = 0, first = 0, color = 0, half = 0;
     } late[2];
+    // CPostForwardBlurRender in O3 frames, by eye: frames, outer's draws, focus's.
+    unsigned long long blurFrames[2] = {}, blurOuter[2] = {}, blurFocus[2] = {};
     double ms[2] = {};
     std::vector<Reason> reasons;
 };
@@ -984,6 +986,20 @@ struct FocusForward {
     bool onColor = false, onHalf = false;
     unsigned first = 0, late = 0, half = 0;
 } g_ff;
+
+// The draws of the eye groups' CPostForwardBlurRender. Focus's is recorded from the queue O3 cuts down for its
+// CForwardRender (quad, QueueBack), and focus culling is off in these frames, so it draws what outer's draws.
+struct BlurPass {
+    uint8_t* task = nullptr;  // null: none runs
+    int group = 0;
+    unsigned draws = 0;
+} g_blur;
+uintptr_t g_blurVt = 0;           // CPostForwardBlurRender (quad, by class name)
+unsigned g_blurOuter[2] = {};     // outer's draws, in the frame below
+uint64_t g_blurFrame[2] = {};
+constexpr unsigned kBlurFewFrames = 10;
+unsigned g_blurFew[2] = {};       // frames in a row with clearly fewer draws in focus
+bool g_blurWarned = false;
 
 // O3 with mvr_forward_transparent 2: the copies of the eye's forward color and depth as CPhase3Render's live pass left
 // them (slice 0 = the game's texture, slice 1 = focus's clone), from that pass's end while nothing writes them, their
@@ -3832,6 +3848,30 @@ void FocusForwardEnd() {
     g_testLive.focusLate = g_ff.late;
     g_testLive.focusHalf = g_ff.half;
     g_ff = FocusForward{};
+}
+
+void BlurEnd() {
+    const BlurPass b = g_blur;
+    g_blur = BlurPass{};
+    const int e = b.group & 1;
+    if (b.group <= kOuterR) {
+        g_blurOuter[e] = b.draws;
+        g_blurFrame[e] = g_frame;
+        return;
+    }
+    if (g_fwdTOk[e] != g_frame || g_blurFrame[e] != g_frame) return;
+    const unsigned outer = g_blurOuter[e];
+    for (FwdTStats* st : {&g_ts, &g_ttot}) {
+        ++st->blurFrames[e];
+        st->blurOuter[e] += outer;
+        st->blurFocus[e] += b.draws;
+    }
+    g_blurFew[e] = b.draws * 4 < outer * 3 ? g_blurFew[e] + 1 : 0;
+    if (g_blurFew[e] < kBlurFewFrames || g_blurWarned) return;
+    g_blurWarned = true;
+    Log("MVR forward transparent: WARNING: focus %s's CPostForwardBlurRender draws %u times, outer's %u (frame %llu, %u frames "
+        "in a row): focus may miss the glow of lights and other sprites; mvr_forward_transparent=0 draws them as the game does",
+        e ? "R" : "L", b.draws, outer, (unsigned long long)g_frame, g_blurFew[e]);
 }
 
 // O3 keep (FwdKeep): the slices of an array a view reaches (bit 0: slice 0, bit 1: slice 1).
@@ -7007,6 +7047,7 @@ void SetForwardRenderVtable(uintptr_t vt) {
     else
         Log("MVR forward transparent: no CForwardRender in the outer groups; focus draws its own transparent objects");
 }
+void SetPostForwardVtable(uintptr_t vt) { g_blurVt = vt; }
 void SetForwardTransparent(int mode) {
     g_fwdT = std::clamp(mode, 0, 2);
     if (g_fwdT != 2) g_keep = FwdKeep{};
@@ -7174,6 +7215,10 @@ bool BeforeTask(uint8_t* task, int group) {
             Protect("BeforeTask", [&] { TransparentBegin(task, group); });
         else
             Protect("BeforeTask", [&] { FocusForwardBegin(task, group - kFocusL); });
+        return false;
+    }
+    if (g_blurVt && vt == g_blurVt) {
+        if (g_fwdT) g_blur = {task, group, 0};
         return false;
     }
     if (g_ltRenderVt && (vt == g_ltRenderVt || (g_ltBuildVt && vt == g_ltBuildVt))) {
@@ -7354,6 +7399,7 @@ void AfterTask(uint8_t* task) {
         return;
     }
     if (g_ff.task && task == g_ff.task) FocusForwardEnd();
+    if (g_blur.task && task == g_blur.task) BlurEnd();
     if (g_p.part == PartNone || task != g_p.task) return;
     snprintf(where, sizeof(where), "AfterTask: end of outer %s's %s pass (part %s), frame %llu",
              g_p.eye == 0 ? "L" : "R",
@@ -7941,6 +7987,7 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         g_ff.half += g_ff.onHalf;
         if (g_ff.onColor) ++(g_ff.seg == 1 ? g_ff.first : g_ff.late);
     }
+    if (g_blur.task && !t_internal && c == Imm()) ++g_blur.draws;
     if (g_keep.armed && (g_keep.colorMask | g_keep.depthMask) && c == Imm())
         Protect("Draw (O3 keep)", [&] { KeepDraw(c); });
     if (g_p.fwdT && g_p.part == PartMvr && g_p.dsWritable && !g_p.depthWritten && t_pass && !t_internal && c == Imm())
@@ -8392,6 +8439,15 @@ void LogStats(bool totals) {
                 per(a.first, a.focus), b.outer, b.focus, per(b.outerColor, b.outer), per(b.color, b.focus),
                 per(b.outerHalf, b.outer), per(b.half, b.focus), per(b.first, b.focus));
         }
+        if (ft.blurFrames[0] || ft.blurFrames[1]) {
+            auto per = [&](const unsigned long long* v, int e) {
+                return ft.blurFrames[e] ? (double)v[e] / (double)ft.blurFrames[e] : 0.0;
+            };
+            Log("MVR forward transparent CPostForwardBlurRender%s (O3 frames, L %llu / R %llu): draws per pass, outer / focus: L "
+                "%.1f / %.1f, R %.1f / %.1f",
+                totals ? " (session)" : "", ft.blurFrames[0], ft.blurFrames[1], per(ft.blurOuter, 0), per(ft.blurFocus, 0),
+                per(ft.blurOuter, 1), per(ft.blurFocus, 1));
+        }
         const KeepStats& ks = totals ? g_kstot : g_ks;
         if (g_fwdT == 2 || ks.armed)
             Log("MVR forward transparent copies%s (O3, mode 2 keeps them): CPhase3Render's copies kept %llu, used by "
@@ -8657,6 +8713,9 @@ TestLiveState TestLiveGet() {
     const TestLive& s = g_testLive;
     t.passes = s.passes;
     t.ok = s.ok;
+    t.blurOuter = g_ttot.blurOuter[0];
+    t.blurFocus = g_ttot.blurFocus[0];
+    t.blurWarned = g_blurWarned;
     t.focusSkipped = s.focusSkipped;
     t.buildSkipped = s.buildSkipped;
     t.otherClears = s.otherClears;
