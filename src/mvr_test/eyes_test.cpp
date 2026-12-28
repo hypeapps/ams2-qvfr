@@ -976,6 +976,7 @@ int RunPsCases(const std::vector<PsCase>& cases, unsigned onlyVendor, bool verbo
             std::vector<float> c = scene.slots[EyeOfView(v)][kCameraSlot];
             memcpy(&c[116], views[v].viewport, 16);
             memcpy(&c[96 + 2], views[v].screen + 2, 8);
+            c[96] = c[97] = 1;  // the scale of the screen UV, as in the game
             camera[v] = MakeBuffer(dev, kCbBytes, D3D11_BIND_CONSTANT_BUFFER, c.data());
         }
         const auto raster = NoCull(dev);
@@ -1046,6 +1047,9 @@ int RunPsCases(const std::vector<PsCase>& cases, unsigned onlyVendor, bool verbo
                     rows[i * 4 + 1] = static_cast<float>(static_cast<int>(rnd() * 64)) / 64;
                     rows[i * 4 + 3] = p % 2 ? 1.0f : 2.0f;
                 }
+                for (const auto& u : info.dividedInputs)
+                    for (const uint32_t c : {u.x, u.y})
+                        if (c < 4) rows[u.reg * 4 + c] = static_cast<float>(static_cast<int>(rnd() * 64)) / 64;
                 for (UINT c = 0; c < 4; ++c) {
                     const float x = static_cast<float>(p % 8 + (c & 1)) / 4 - 1, y = 1 - static_cast<float>(p / 8 + (c >> 1)) / 4;
                     const float pos[4] = {x, y, 0.5f, 1};
@@ -1062,6 +1066,14 @@ int RunPsCases(const std::vector<PsCase>& cases, unsigned onlyVendor, bool verbo
                         const float w = rows[i * 4 + 3], *k = views[view].so;
                         rows[i * 4] = rows[i * 4] * k[0] + w * k[2];
                         rows[i * 4 + 1] = rows[i * 4 + 1] * k[1] + w * k[3];
+                    }
+                    // A UV that the vertex shader has divided: the view's own, too.
+                    std::set<uint32_t> done;
+                    for (const auto& u : info.dividedInputs) {
+                        const float* k = views[view].so;
+                        if (patch || !done.insert(u.reg * 16 + u.x * 4 + u.y).second) continue;
+                        if (u.x < 4) rows[u.reg * 4 + u.x] = rows[u.reg * 4 + u.x] * k[0] + k[2];
+                        if (u.y < 4) rows[u.reg * 4 + u.y] = rows[u.reg * 4 + u.y] * k[1] + k[3];
                     }
                 }
                 D3D11_MAPPED_SUBRESOURCE m;
