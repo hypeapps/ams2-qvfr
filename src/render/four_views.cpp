@@ -20,7 +20,6 @@
 #include "constant_reads.h"
 #include "four_views_rows_cs.h"  // kFourViewsRowsCS
 #include "four_views_sun_cs.h"   // kFourViewsSunCS (fxc from shaders/four_views.hlsl)
-#include "gpu.h"
 #include "hook_prof.h"
 #include "mvr_ps.h"
 #include "mvr_ps_patch.h"
@@ -660,7 +659,6 @@ bool RowsFor(ID3D11DeviceContext1* c, int set, ID3D11Buffer* window, UINT first,
         if (k >= (int)kMaxWindows) return *why = "more camera windows in a pass than expected", false;
         if (g_frameIn != set) c->UpdateSubresource(g_g.frame.Get(), 0, nullptr, &g_frameCb[set], 0, 0);
         g_frameIn = set;
-        gpu::StepTimer step("mod four views' constants");
         Dispatch(c, g_g.rows.Get(), window, first, num, g_g.vsUav.Get(), g_g.psUav.Get());
         c->CopyResource(g_g.vsCb[k].Get(), g_g.vsWork.Get());
         c->CopyResource(g_g.psCb[k].Get(), g_g.psWork.Get());

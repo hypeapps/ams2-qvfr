@@ -605,8 +605,6 @@ std::atomic<const Profile*> g_profile{nullptr};
 std::vector<const Profile*> g_profRetired;
 std::atomic<bool> g_profOn{false};
 bool g_hookProfCfg = false;  // [debug] hook_profile as last applied
-bool g_gpuTasksCfg = false;   // [debug] gpu_tasks as last applied
-bool g_gpuStatsCfg = false;   // [debug] gpu_stats as last applied
 bool g_hookFastCfg = true;   // [debug] hook_fast as last applied
 bool g_profCfg = false;      // [debug] task_profile as last applied
 int g_mapCacheCfg = 2;       // [debug] clones_map_cache as last applied
@@ -683,31 +681,6 @@ void NoteUnlisted(int group, uint8_t* task, uint64_t own, uint64_t gap) {
         u.calls.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-}
-
-// The GPU timing id of a task (gpu.h TaskId), by class and eye group: "outer L CPhase1Render", without a group for a task
-// the profile does not list. Render thread only.
-int GpuTaskId(uint8_t* task, const ProfTask* prof) {
-    struct Known {
-        uintptr_t vt = 0;
-        int group = -1, id = -1;
-    };
-    static Known known[512];
-    uintptr_t vt = 0;
-    if (!hooks::TryRead(task, &vt, 8) || !vt) return -1;
-    const int group = prof ? prof->group : -1;
-    const size_t at = ((vt >> 3) * 31 + (size_t)(group + 1)) % std::size(known);
-    for (size_t i = 0; i < std::size(known); ++i) {
-        Known& k = known[(at + i) % std::size(known)];
-        if (k.vt == vt && k.group == group) return k.id;
-        if (k.vt) continue;
-        char cls[48], name[80];
-        if (!TaskClassName(task, cls, sizeof(cls))) snprintf(cls, sizeof(cls), "vtable %llX", (unsigned long long)vt);
-        snprintf(name, sizeof(name), "%s%s%s", group >= 0 ? kGroupNames[group] : "", group >= 0 ? " " : "", cls);
-        k = {vt, group, gpu::TaskId(name)};
-        return k.id;
-    }
-    return -1;
 }
 
 // GPU spans of an eye group's render task (gpu.h): its begin and end span, -1 for none.
@@ -1019,8 +992,7 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const bool gpuTasks = gpu::TasksOn() && GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
-    const ProfTask* prof = profOn || mvr || eyeProbe || gpuTasks ? ProfFind(task) : nullptr;
+    const ProfTask* prof = profOn || mvr || eyeProbe ? ProfFind(task) : nullptr;
     // MVR forward step 1 (B9a): focus L's SSAO and lights right before outer L's forward pass; with the live forward
     // pass (B9d) focus R's before outer R's too (EarlyWanted decides).
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
@@ -1041,7 +1013,6 @@ void __fastcall RunTask(uint8_t* task) {
     }
     const TaskSpans spans = mvr ? SpansOf(task, prof) : TaskSpans{};
     if (spans.begin >= 0) gpu::SpanBegin((gpu::Span)spans.begin);
-    const int gpuTask = gpuTasks ? gpu::TaskBegin(GpuTaskId(task, prof)) : -1;
     if (mvr && prof && prof->fwdBuild) ForwardBuild(task, prof->group);
     if (prof && prof->group >= FocusL && (prof->blurBuild || prof->blurRender)) QueueBack(prof->group, prof->blurRender);
     // MVR gate B8: a focus group's G-buffer tasks are skipped when outer's pass drew its G-buffer (B9a: and its SSAO
@@ -1049,7 +1020,6 @@ void __fastcall RunTask(uint8_t* task) {
     if (mvr && mvrpass::BeforeTask(task, prof ? prof->group : -1)) {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kFinishSlot](task);
-        gpu::TaskEnd(gpuTask);
         if (spans.end >= 0) gpu::SpanEnd((gpu::Span)spans.end);
         return;
     }
@@ -1073,7 +1043,6 @@ void __fastcall RunTask(uint8_t* task) {
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
     if (mvr) mvrpass::AfterTask(task);
-    gpu::TaskEnd(gpuTask);
     if (spans.end >= 0) gpu::SpanEnd((gpu::Span)spans.end);
     if (profOn) {
         QueryPerformanceCounter(&t1);
@@ -2111,14 +2080,6 @@ void HandleToolsLocked() {
     if (c.hookProfile != g_hookProfCfg) {  // on a change only: a benchmark sequence step may switch it
         g_hookProfCfg = c.hookProfile;
         hookprof::SetOn(c.hookProfile);  // logs it
-    }
-    if (c.gpuTasks != g_gpuTasksCfg) {
-        g_gpuTasksCfg = c.gpuTasks;
-        gpu::SetTasks(c.gpuTasks);  // logs it
-    }
-    if (c.gpuStats != g_gpuStatsCfg) {
-        g_gpuStatsCfg = c.gpuStats;
-        gpu::SetStats(c.gpuStats);  // logs it
     }
     if (c.hookFast != g_hookFastCfg) {
         g_hookFastCfg = c.hookFast;
@@ -3179,10 +3140,7 @@ void EarlyFocus(int eye, int og) {
     });
     gpu::SpanEnd(span);
     if (!ran) return;
-    {
-        gpu::StepTimer step("mod CBeginEye again");
-        ok &= ExecuteOnly(oBegin, o_beginExec);
-    }
+    ok &= ExecuteOnly(oBegin, o_beginExec);
     QueryPerformanceCounter(&t1);
     mvrpass::EarlyEnd(eye, g_qpcFreq ? (t1.QuadPart - t0.QuadPart) * 1000.0 / g_qpcFreq : 0, ok);
     if (!ok) {
@@ -3228,10 +3186,7 @@ void EarlyRight() {
     gpu::SpanBegin(gpu::LitOuterR);
     bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) && ExecuteOnly(phase2, nullptr);
     gpu::SpanEnd(gpu::LitOuterR);
-    {
-        gpu::StepTimer step("mod CBeginEye again");
-        ok &= ExecuteOnly(lBegin, o_beginExec);
-    }
+    ok &= ExecuteOnly(lBegin, o_beginExec);
     QueryPerformanceCounter(&t1);
     mvrpass::RightLightsEnd(g_qpcFreq ? (t1.QuadPart - t0.QuadPart) * 1000.0 / g_qpcFreq : 0, ok);
     if (!ok) {
@@ -3401,10 +3356,7 @@ void EarlyMap(int eye, int og) {
         std::lock_guard lock(g_m);
         if (g_swap.ctx && g_swap.group == fg) RestoreLocked();
     });
-    {
-        gpu::StepTimer step("mod CBeginEye again");
-        ok &= ExecuteOnly(oBegin, o_beginExec);
-    }
+    ok &= ExecuteOnly(oBegin, o_beginExec);
     QueryPerformanceCounter(&t1);
     mvrpass::EarlyMapEnd(eye, g_qpcFreq ? (t1.QuadPart - t0.QuadPart) * 1000.0 / g_qpcFreq : 0, ok);
     if (!ok) {
@@ -4559,8 +4511,6 @@ const Switch kSwitches[] = {
      [](int v) { clones::SetLiveTrackFull(v != 0); }},
     {"ms_dims", false, 0, 1, [] { return (int)clones::GetMsDims(); }, [](int v) { clones::SetMsDims(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
-    {"gpu_tasks", false, 0, 1, [] { return (int)gpu::TasksOn(); }, [](int v) { gpu::SetTasks(v != 0); }},
-    {"gpu_stats", false, 0, 1, [] { return (int)gpu::StatsOn(); }, [](int v) { gpu::SetStats(v != 0); }},
     {"hook_fast", false, 0, 1, [] { return (int)hookprof::Fast(); }, [](int v) { hookprof::SetFast(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},

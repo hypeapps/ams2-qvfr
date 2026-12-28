@@ -290,8 +290,6 @@ Config ReadConfig(const fs::path& ini) {
     c.eyeConstants = std::clamp(IniInt(ini, L"debug", L"eye_constants", 0), 0, 3600);
     if (c.eyeConstants) Log("Settings: [debug] eye_constants=%d", c.eyeConstants);
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
-    c.gpuTasks = IniInt(ini, L"debug", L"gpu_tasks", 0) != 0;
-    c.gpuStats = IniInt(ini, L"debug", L"gpu_stats", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
     c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
@@ -380,7 +378,7 @@ Config ReadConfig(const fs::path& ini) {
             "clones_key=0x%X clones_viewport_fix=%d clones_bind_fix=%d shot_clones=%d focus_cull=%d cull_modifier=0x%X "
             "cull_key=0x%X sun_effects=%d sun_effects_modifier=0x%X sun_effects_key=0x%X taa_views=%d "
             "taa_views_modifier=0x%X taa_views_key=0x%X taa_motion_fix=%d taa_motion_fix_key=0x%X task_profile=%d "
-            "hook_profile=%d gpu_tasks=%d gpu_stats=%d clones_map_cache=%d hook_fast=%d mvr_bind_skip=%d mvr_state_track=%d mvr_vs_patch=%d "
+            "hook_profile=%d clones_map_cache=%d hook_fast=%d mvr_bind_skip=%d mvr_state_track=%d mvr_vs_patch=%d "
             "mvr_vs_view0=%d mvr_ps_patch=%d mvr_gbuffer=%d mvr_modifier=0x%X mvr_key=0x%X mvr_jitter_fix=%d mvr_mode_key=0x%X mvr_depth_bias=%d mvr_depth_mm=%.2f mvr_depth_slope=%.3f mvr_depth_dilate=%d "
             "mvr_early=%d mvr_early_key=0x%X mvr_map_key=0x%X mvr_shot_compare=%d mvr_forward_test=%d "
             "mvr_forward=%d mvr_forward_key=0x%X mvr_forward_depth=%d mvr_forward_depth_key=0x%X mvr_velocity=%d "
@@ -391,7 +389,7 @@ Config ReadConfig(const fs::path& ini) {
             c.overlay, c.overlayKeyMod, c.overlayKey, c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey,
             c.gazeKeyMod, c.gazeKey, c.clones, c.clonesKeyMod, c.clonesKey, c.clonesViewportFix, c.clonesBindFix,
             c.shotClones, c.focusCull, c.cullKeyMod, c.cullKey, c.sunEffects, c.sunKeyMod, c.sunKey, c.taaViews,
-            c.taaViewsKeyMod, c.taaViewsKey, c.taaMotionFix, c.taaMotionFixKey, c.taskProfile, c.hookProfile, c.gpuTasks, c.gpuStats, c.clonesMapCache, c.hookFast, c.mvrBindSkip, c.mvrStateTrack, c.mvrVsPatch, c.mvrVsView0, c.mvrPsPatch, c.mvrGbuffer, c.mvrKeyMod, c.mvrKey,
+            c.taaViewsKeyMod, c.taaViewsKey, c.taaMotionFix, c.taaMotionFixKey, c.taskProfile, c.hookProfile, c.clonesMapCache, c.hookFast, c.mvrBindSkip, c.mvrStateTrack, c.mvrVsPatch, c.mvrVsView0, c.mvrPsPatch, c.mvrGbuffer, c.mvrKeyMod, c.mvrKey,
             c.mvrJitterFix, c.mvrModeKey, c.mvrDepthBias, c.mvrDepthMm, c.mvrDepthSlope, c.mvrDepthDilate,
             c.mvrEarly, c.mvrEarlyKey, c.mvrMapKey, c.mvrShotCompare, c.mvrForwardTest, c.mvrForward,
             c.mvrForwardKey, c.mvrForwardDepth, c.mvrForwardDepthKey, c.mvrVelocity, c.mvrVelocityKey,
@@ -791,8 +789,6 @@ bool ReloadConfig(bool force) {
     c.taskProfile = n.taskProfile;
     c.eyeConstants = n.eyeConstants;
     c.hookProfile = n.hookProfile;
-    c.gpuTasks = n.gpuTasks;
-    c.gpuStats = n.gpuStats;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;
@@ -854,13 +850,13 @@ bool ReloadConfig(bool force) {
         "freeze_pose=%d beep=%d | gaze read=%d | quad focus_offset=(%.3f, %.3f) fixed_offset=(%.3f, %.3f) "
         "smoothen_focus_view_edges=%.3f%s follow_gaze=%d gaze_hold_s=%.2f compose=%d margin_px=%d shot_modifier=0x%X "
         "shot_key=0x%X shot_auto_s=%.1f | debug overlay=%d clones=%d clones_viewport_fix=%d clones_bind_fix=%d "
-        "shot_clones=%d focus_cull=%d sun_effects=%d taa_views=%d task_profile=%d hook_profile=%d gpu_tasks=%d gpu_stats=%d mvr_jitter_fix=%d mvr_early=%d mvr_shot_compare=%d mvr_forward_test=%d mvr_forward=%d keys 0x%X+0x%X, "
+        "shot_clones=%d focus_cull=%d sun_effects=%d taa_views=%d task_profile=%d hook_profile=%d mvr_jitter_fix=%d mvr_early=%d mvr_shot_compare=%d mvr_forward_test=%d mvr_forward=%d keys 0x%X+0x%X, "
         "0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X, 0x%X+0x%X%s%s",
         c.statsIntervalS, c.benchKeyMod, c.benchKey, c.benchDelayS, c.benchDurationS, c.benchFreezePose, c.benchBeep,
         c.gazeRead, c.focusOffsetX, c.focusOffsetY, c.fixedOffsetX, c.fixedOffsetY, c.smoothen,
         c.legacyEdge ? " (pre-M7 feather_px instead)" : "", c.followGaze, c.gazeHoldS, c.quadCompose, c.quadMarginPx,
         c.shotKeyMod, c.shotKey, c.shotAutoS, c.overlay, c.clones, c.clonesViewportFix, c.clonesBindFix, c.shotClones,
-        c.focusCull, c.sunEffects, c.taaViews, c.taskProfile, c.hookProfile, c.gpuTasks, c.gpuStats, c.mvrJitterFix, c.mvrEarly, c.mvrShotCompare, c.mvrForwardTest, c.mvrForward, c.overlayKeyMod, c.overlayKey,
+        c.focusCull, c.sunEffects, c.taaViews, c.taskProfile, c.hookProfile, c.mvrJitterFix, c.mvrEarly, c.mvrShotCompare, c.mvrForwardTest, c.mvrForward, c.overlayKeyMod, c.overlayKey,
         c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey, c.gazeKeyMod, c.gazeKey, c.clonesKeyMod, c.clonesKey,
         c.cullKeyMod, c.cullKey, c.sunKeyMod, c.sunKey, c.taaViewsKeyMod, c.taaViewsKey, c.mvrKeyMod, c.mvrKey,
         restart.empty() ? "" : "; CHANGED BUT NEEDS A GAME RESTART: ", restart.c_str());

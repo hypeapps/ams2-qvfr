@@ -75,7 +75,6 @@ add_library(qvfr_proxy SHARED
   generated/thunks.asm
   wrappers.cpp
   frame.cpp
-  gpu_csv.cpp
   experiment.cpp
   vr_system.cpp
   compose.cpp

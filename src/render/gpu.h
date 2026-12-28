@@ -10,7 +10,6 @@
 #include <d3d11.h>
 
 #include <cstdint>
-#include <vector>
 
 namespace qvfr::gpu {
 
@@ -63,50 +62,11 @@ const char* SpanName(int s);  // "p1 outer L", ...
 void SpanBegin(Span s);
 void SpanEnd(Span s);
 
-// GPU time of every engine task of the frame ([debug] gpu_tasks, live), for the passes no span covers: shadows, the
-// reflection map, the mirrors. Render thread only. A task that runs inside another one counts in both.
-struct TaskTime {
-    int id = -1;         // TaskName
-    float startMs = 0;   // from FrameStart
-    float ms = 0;
-};
-void SetTasks(bool on);
-bool TasksOn();
-int TaskId(const char* name);  // the same name gets the same id for the whole session; -1: no room
-const char* TaskName(int id);
-int TaskBegin(int id);  // the entry for TaskEnd, -1 when the task is not measured
-void TaskEnd(int entry);
-// A step of the mod's own among the tasks, while one is alive ("mod ..." in tasks.csv).
-class StepTimer {
-public:
-    explicit StepTimer(const char* name) : entry_(TasksOn() ? TaskBegin(TaskId(name)) : -1) {}
-    ~StepTimer() { TaskEnd(entry_); }
-    StepTimer(const StepTimer&) = delete;
-    StepTimer& operator=(const StepTimer&) = delete;
-
-private:
-    int entry_;
-};
-
-// What the graphics card did in both outer eyes' live track, G-buffer and forward passes ([debug] gpu_stats, live):
-// tells geometry from pixels. With Multi-View Rendering the driver decides what counts per view.
-constexpr Span kStatSpans[] = {P1OuterL, P1OuterR, P3OuterL, P3OuterR, LtOuterL, LtOuterR};
-constexpr int kStats = sizeof(kStatSpans) / sizeof(kStatSpans[0]);
-struct PassStats {
-    bool ok = false;  // measured in that frame
-    uint64_t vsRuns = 0, clipped = 0, drawn = 0, psRuns = 0;  // clipped, drawn: primitives into and out of the clipper
-    uint64_t samples = 0;                                     // that passed the depth and stencil test
-};
-void SetStats(bool on);
-bool StatsOn();
-
 struct Result {
     uint64_t frame = 0;
     float frameMs = -1;          // FrameStart -> FrameEnd, < 0 when not measured
     float phaseMs[kPhases] = {};  // < 0 when the phase did not run in that frame
     float spanMs[kSpans] = {};    // < 0 when the span did not run in that frame
-    std::vector<TaskTime> tasks;  // in the order they began; empty with gpu_tasks off
-    PassStats stats[kStats];
 };
 // Frames measured since the last call, oldest first; returns how many were written to out (at most max).
 int Take(Result* out, int max);
