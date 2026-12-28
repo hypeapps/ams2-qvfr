@@ -1,6 +1,6 @@
 #include "mvr_pass.h"
 
-#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <wrl/client.h>
 
 #include <nvapi.h>
@@ -258,6 +258,7 @@ void DepthFormats(DXGI_FORMAT f, DXGI_FORMAT& dsv, DXGI_FORMAT& srv) {
 struct Gpu {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext1> c1;
+    ComPtr<ID3D11Multithread> lock;  // Direct3D's own, for SetViewMode
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> psDepth, psMask, psDepthIn, psBlit;
     ComPtr<ID3D11PixelShader> psColorInMs, psColorOutMs, psDepthInMs, psDepthMs;  // B12: per sample
@@ -279,6 +280,7 @@ bool EnsureGpu(ID3D11DeviceContext* c) {
     Gpu& g = g_g;
     c->GetDevice(&g.dev);
     c->QueryInterface(IID_PPV_ARGS(&g.c1));
+    c->QueryInterface(IID_PPV_ARGS(&g.lock));
     HRESULT hr = g.dev ? S_OK : E_FAIL;
     if (SUCCEEDED(hr)) hr = g.dev->CreateVertexShader(kMvrPassVS, sizeof(kMvrPassVS), nullptr, &g.vs);
     if (SUCCEEDED(hr)) hr = g.dev->CreatePixelShader(kMvrPassDepthPS, sizeof(kMvrPassDepthPS), nullptr, &g.psDepth);
@@ -1152,6 +1154,21 @@ void UploadRows(ID3D11DeviceContext* c) {
     p.keySlice = p.viewSlice;
 }
 
+// NVAPI does not take Direct3D's lock. With the multithread protection on another thread may use the context at the same
+// time, and the driver then hangs or crashes.
+NvAPI_Status SetViewMode(ID3D11DeviceContext* c, NV_MULTIVIEW_PARAMS* p) {
+    ID3D11Multithread* const lock = g_g.lock.Get();
+    if (!lock || !lock->GetMultithreadProtected()) return NvAPI_D3D_SetMultiViewMode(c, p);
+    NvAPI_Status st = NVAPI_ERROR;
+    lock->Enter();
+    __try {
+        st = NvAPI_D3D_SetMultiViewMode(c, p);
+    } __finally {
+        lock->Leave();
+    }
+    return st;
+}
+
 bool SetViews(ID3D11DeviceContext* c, NvU32 views) {
     if (g_p.inst) {  // the draws double their instances (DrawViews); a single instance is view 0 anyway
         if (views > 1 && g_p.mFilled && g_p.keySlice != g_p.viewSlice) UploadRows(c);
@@ -1165,7 +1182,7 @@ bool SetViews(ID3D11DeviceContext* c, NvU32 views) {
     NvAPI_Status st;
     {
         hookprof::SubScope prof(hookprof::SSetViews);
-        st = NvAPI_D3D_SetMultiViewMode(c, &p);
+        st = SetViewMode(c, &p);
     }
     if (st == NVAPI_OK) return true;
     if (!g_p.viewsFailures++ && !g_st.viewsFailures)
@@ -7315,6 +7332,8 @@ void TestSlotReset() {
     g_slotOff = false;
     g_slotDraws = 0;
 }
+
+bool TestViews(ID3D11DeviceContext* ctx, uint32_t views) { return EnsureGpu(ctx) && SetViews(ctx, views); }
 
 void TestEnd() {
     const bool faulted = g_test.faulted;

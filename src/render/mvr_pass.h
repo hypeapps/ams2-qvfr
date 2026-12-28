@@ -405,6 +405,8 @@ void TestEnd();                     // the next frame start (counters of the fra
 bool TestSlotOff();
 uint64_t TestSlotDraws();
 void TestSlotReset();
+// The pass's switch of the number of views, outside a pass.
+bool TestViews(ID3D11DeviceContext* ctx, uint32_t views);
 // qvfr_proxy_smoke --mvr-forward: after OnFrameStart and SetWindow, arms the forward test of this frame without shot
 // images, as if focus L's SSAO and lights had run early; `phase3Vtable` stands for CPhase3Render's.
 void TestForward(const void* phase3Vtable);

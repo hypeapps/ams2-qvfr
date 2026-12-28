@@ -58,6 +58,8 @@
 //                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
+//   --mvr-lock                        without SteamVR and without the proxy DLL: the MVR view switch with multithread
+//                                     protection on and a second thread at the context (mvr_lock_smoke.cpp)
 //   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
 //                                     a WARP device (framegen_warp_smoke.cpp)
 //   --framegen-replay <file> [out]    without SteamVR and without the proxy DLL: the frames of a capture ([debug]
@@ -158,6 +160,7 @@ int RunMvrForward();  // mvr_forward_smoke.cpp
 int RunTaaFix();  // taa_fix_smoke.cpp
 int RunJitterSeq();  // jitter_seq_smoke.cpp
 int RunMvrMotion();  // mvr_motion_smoke.cpp
+int RunMvrLock();    // mvr_lock_smoke.cpp
 int RunFramegenInputs();  // framegen_inputs_smoke.cpp
 int RunFramegenWarp();  // framegen_warp_smoke.cpp
 int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
@@ -3063,6 +3066,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--taa-fix")) return RunTaaFix();
         else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
+        else if (!strcmp(argv[i], "--mvr-lock")) return RunMvrLock();
         else if (!strcmp(argv[i], "--framegen-inputs")) return RunFramegenInputs();
         else if (!strcmp(argv[i], "--framegen-warp")) return RunFramegenWarp();
         else if (!strcmp(argv[i], "--framegen-replay") && i + 1 < argc)
