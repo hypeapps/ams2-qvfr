@@ -2432,6 +2432,71 @@ int RunClones() {
         texZ->Release();
     }
 
+    // Scenario 4e (MVR four views): outer R's own copy of outer's smaller clone, dropped. A view made later at the address
+    // of the copy's view is no clone's: its viewport stays as asked.
+    {
+        cl::SetSizes(64, 48, 32, 24, 32, 24);
+        ID3D11Texture2D *texW = tex(64, 48), *texF = tex(64, 48);
+        ID3D11RenderTargetView* rtvW = rtv(texW);
+        FakeObj W;
+        W.at<void*>(0x58) = texW;
+        W.at<void*>(0x80) = rtvW;
+        W.at<const char*>(0xf0) = "Fake W";
+        W.at<uint16_t>(0x68) = 64;
+        W.at<uint16_t>(0x6a) = 48;
+        cl::TestRegister(false, &W);
+        const auto target = [&] { return W.at<ID3D11RenderTargetView*>(0x80); };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                ctx->ClearRenderTargetView(target(), blue);
+                cl::EndGroup(ctx);
+            }
+        }
+        ID3D11Texture2D* const outerW = cl::CloneOf(texW, cl::Outer);
+        expect(outerW && size(outerW) == std::make_pair(32u, 24u), "dropped copy: outer's smaller clone");
+        const int targets = cl::TestGet().targets;
+        cl::WantRight(outerW);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::RightOf(outerW) != nullptr, "dropped copy: outer R's own is there");
+        cl::BeginGroup(ctx, cl::Outer);
+        ID3D11RenderTargetView *bind = target(), *own = nullptr;
+        ctx->OMSetRenderTargets(1, &bind, nullptr);
+        cl::SetRight(ctx, true);  // the bound view goes to the copy
+        viewport(64, 48);
+        ctx->OMGetRenderTargets(1, &own, nullptr);
+        expect(own && resOf(own) == cl::RightOf(outerW) && boundViewport() == std::make_pair(32.0f, 24.0f),
+               "dropped copy: bound while it is in, the original's viewport scaled to it");
+        if (own) own->Release();
+        cl::SetRight(ctx, false);
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        cl::EndGroup(ctx);
+        cl::DropRight();
+        cl::OnFrameStart(ctx, true);
+        ctx->Flush();
+        expect(cl::TestGet().targets == targets, "dropped copy: its views' sizes went with it");
+        std::vector<ID3D11RenderTargetView*> later;  // own is only compared
+        while (later.size() < 256 && (later.empty() || later.back() != own)) later.push_back(rtv(texF));
+        const bool reused = later.back() == own;
+        ctx->OMSetRenderTargets(1, &later.back(), nullptr);
+        cl::BeginGroup(ctx, cl::Outer);
+        viewport(64, 48);
+        expect(boundViewport() == std::make_pair(64.0f, 48.0f), "dropped copy: a later view's viewport stays as asked");
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        cl::EndGroup(ctx);
+        printf("  dropped copy: a later view %s its view's address\n", reused ? "took" : "did not take");
+        for (ID3D11RenderTargetView* v : later)
+            if (v) v->Release();
+        cl::TestDestroy(false, &W);
+        cl::OnFrameStart(ctx, true);
+        cl::Shutdown();
+        rtvW->Release();
+        texW->Release();
+        texF->Release();
+    }
+
     // Scenario 4b (MVR B20 K5): the corner layout, outer 48 x 36 smaller than focus at the game's size 64 x 48 (the
     // identity focus set). J: written by outer and focus; its engine texture becomes a three-slice array whose slice 0
     // is outer's clone too (WantArray with outerSlice), slices 1 and 2 focus L's and focus R's.

@@ -267,6 +267,7 @@ struct TestState {
     uint64_t cloneUses = 0, leaks = 0, translated = 0, viewportsFixed = 0, viewportMismatches = 0;
     uint64_t bindsToClone = 0, bindsToOriginal = 0, lazyViews = 0;
     int twins = 0, twinViews = 0;
+    int targets = 0;  // target views with sizes for the viewport check, all sets
     int arrays = 0;  // B17
     uint64_t arrayFixes = 0, arrayLazy = 0, arrayCopies = 0;
     uint64_t sliceResolves = 0, sliceResolveFails = 0, sliceCopies = 0;  // B20 K5

@@ -746,6 +746,9 @@ void DropRightsLocked() {
     if (g_right.exchange(false)) StateChanged();
     g_rightWant.clear();
     if (g_rights.empty()) return;
+    // The copies' views are released: a view made later at the same address is not one of them (viewport check).
+    for (SetState& s : g_set)
+        for (const auto& [view, shared] : g_rightBack) s.targets.erase(view);
     for (IUnknown* u : g_rightRefs) g_grave.push_back(u);
     g_rightRefs.clear();
     for (auto& [base, r] : g_rights) g_grave.push_back(r.tex);
@@ -4853,6 +4856,7 @@ TestState TestGet() {
         for (int i = 0; i < kSets; ++i) s.clones[i] += t.clone[i] ? 1 : 0;
     for (const SetState& st : g_set) {
         s.entries += (int)st.entries.size();
+        s.targets += (int)st.targets.size();
         s.cloneUses += st.cloneUses;
         s.leaks += st.leakReads + st.leakWrites;
     }
