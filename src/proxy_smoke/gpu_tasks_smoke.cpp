@@ -2,9 +2,13 @@
 // default graphics card, without SteamVR and the proxy DLL.
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include <nvapi.h>
+
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -222,5 +226,141 @@ int RunGpuTasks() {
     g_b.Reset();
     g_ctx.Reset();
     printf("GPU tasks: %s\n", g_bad ? "FAILED" : "OK");
+    return g_bad ? 1 : 0;
+}
+
+// --gpu-tasks-stress: both diagnosis settings as in a game, on a real device: more than 200 tasks a frame, occlusion queries of
+// the "game" inside the measured passes and waited for, NVIDIA's view count switched inside them, and a second thread at
+// the device and, with D3D11's multithread protection, at the immediate context. A frame that takes 10 s counts as a hang.
+int RunGpuTasksStress() {
+    static std::atomic<int> frame{0};
+    static std::atomic<const char*> step{"start"};
+    static std::atomic<bool> stop{false};
+    ComPtr<ID3D11Device> dev;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &g_ctx))) {
+        printf("D3D11CreateDevice failed\n");
+        return 1;
+    }
+    const char* const code = "float4 V(uint i : SV_VertexID) : SV_Position { return float4(i == 2 ? 3 : -1, i == 1 ? 3 : -1, 0, 1); }"
+                             "float4 P() : SV_Target { return 1; }";
+    const CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R8G8B8A8_UNORM, 1024, 1024, 2, 1, D3D11_BIND_RENDER_TARGET);
+    const D3D11_QUERY_DESC occlusion{D3D11_QUERY_OCCLUSION, 0};
+    const CD3D11_BUFFER_DESC bd(65536, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE);
+    ComPtr<ID3DBlob> v, p;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11Texture2D> target;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11Query> game[4][8];  // the game's own, by frame
+    ComPtr<ID3D11Multithread> threads;
+    bool ok = SUCCEEDED(D3DCompile(code, strlen(code), nullptr, nullptr, nullptr, "V", "vs_5_0", 0, 0, &v, nullptr)) &&
+              SUCCEEDED(D3DCompile(code, strlen(code), nullptr, nullptr, nullptr, "P", "ps_5_0", 0, 0, &p, nullptr)) &&
+              SUCCEEDED(dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vs)) &&
+              SUCCEEDED(dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps)) &&
+              SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &target)) && SUCCEEDED(dev->CreateRenderTargetView(target.Get(), nullptr, &rtv)) &&
+              SUCCEEDED(dev->CreateBuffer(&bd, nullptr, &buffer)) && SUCCEEDED(g_ctx.As(&threads));
+    for (auto& f : game)
+        for (auto& q : f) ok = ok && SUCCEEDED(dev->CreateQuery(&occlusion, &q));
+    if (!ok) return printf("GPU tasks stress: FAILED (setup)\n"), 1;
+    NV_QUERY_MULTIVIEW_SUPPORT_PARAMS support{};
+    support.version = NV_QUERY_MULTIVIEW_SUPPORT_PARAMS_VER;
+    const bool mvr = NvAPI_Initialize() == NVAPI_OK && NvAPI_D3D_QueryMultiViewSupport(dev.Get(), &support) == NVAPI_OK && support.bMultiViewSupported;
+    const auto views = [&](NvU32 n) {
+        NV_MULTIVIEW_PARAMS m{};
+        m.version = NV_MULTIVIEW_PARAMS_VER;
+        m.numViews = n;
+        for (NvU32 i = 0; i < 4; ++i) m.renderTargetIndexOffset[i] = i;
+        if (mvr) NvAPI_D3D_SetMultiViewMode(g_ctx.Get(), &m);
+    };
+    std::thread watch([] {
+        int last = -1;
+        for (int still = 0; !stop.load();) {
+            Sleep(100);
+            const int now = frame.load();
+            still = now == last ? still + 1 : 0;
+            last = now;
+            if (still < 100) continue;
+            printf("GPU tasks stress: HANG in frame %d at: %s\n", now, step.load());
+            fflush(stdout);
+            ExitProcess(3);
+        }
+    });
+    gpu::OnDevice(dev.Get());
+    FILE *spans = tmpfile(), *tasks = tmpfile();
+    int measured = 0;
+    uint64_t no = 0;
+    for (const bool protection : {false, true}) {
+        threads->SetMultithreadProtected(protection);
+        std::atomic<bool> done{false};
+        std::thread other([&] {
+            while (!done.load()) {
+                ComPtr<ID3D11Buffer> b;
+                dev->CreateBuffer(&bd, nullptr, &b);
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if (protection && b && SUCCEEDED(g_ctx->Map(b.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+                    memset(m.pData, 1, 4096);
+                    g_ctx->Unmap(b.Get(), 0);
+                }
+                const int id = gpu::TaskId("a task of another thread");
+                gpu::TaskEnd(gpu::TaskBegin(id));
+            }
+        });
+        gpu::SetTasks(true);
+        gpu::SetStats(true);
+        for (int f = 0; f < 700; ++f, ++frame) {
+            step = "FrameStart (the results of earlier frames)";
+            gpu::FrameStart(++no);
+            const D3D11_VIEWPORT vp{0, 0, 1024, 1024, 0, 1};
+            g_ctx->RSSetViewports(1, &vp);
+            g_ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+            g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            g_ctx->VSSetShader(vs.Get(), nullptr, 0);
+            g_ctx->PSSetShader(ps.Get(), nullptr, 0);
+            for (int s = 0; s < gpu::kStats; ++s) {
+                step = "a measured pass";
+                const int outer = gpu::TaskBegin(gpu::TaskId("a group"));
+                gpu::SpanBegin(gpu::kStatSpans[s]);
+                for (int t = 0; t < 38; ++t) {
+                    char name[32];
+                    snprintf(name, sizeof(name), "task %d", s * 38 + t);
+                    gpu::StepTimer timer(name);
+                    const bool asked = t < 8 && s == 1;
+                    if (asked) g_ctx->Begin(game[f & 3][t].Get());
+                    views(2);
+                    g_ctx->Draw(3, 0);
+                    views(1);
+                    g_ctx->Draw(3, 0);
+                    if (asked) g_ctx->End(game[f & 3][t].Get());
+                }
+                gpu::SpanEnd(gpu::kStatSpans[s]);
+                gpu::TaskEnd(outer);
+            }
+            gpu::FrameEnd();
+            step = "the game's wait for its queries";
+            for (int t = 0; t < 8 && f; ++t) {
+                UINT64 n = 0;
+                while (g_ctx->GetData(game[(f - 1) & 3][t].Get(), &n, sizeof(n), 0) == S_FALSE) SwitchToThread();
+            }
+            step = "Take and the CSV rows";
+            gpu::Result r[16];
+            for (int i = 0, n = gpu::Take(r, 16); i < n; ++i, ++measured)
+                if (spans && tasks) gpucsv::Write(spans, tasks, r[i], 0);
+        }
+        step = "the other thread's end";
+        done = true;
+        other.join();
+        printf("  700 frames %s: no hang, %d results so far\n", protection ? "with multithread protection, another thread at the context" : "with another thread at the device", measured);
+    }
+    gpu::SetTasks(false);
+    gpu::SetStats(false);
+    stop = true;
+    watch.join();
+    gpu::Release();
+    if (spans) fclose(spans);
+    if (tasks) fclose(tasks);
+    g_ctx.Reset();
+    Check(measured > 1200, "the results came");
+    printf("GPU tasks stress%s: %s\n", mvr ? "" : " (without Multi-View Rendering)", g_bad ? "FAILED" : "OK");
     return g_bad ? 1 : 0;
 }
