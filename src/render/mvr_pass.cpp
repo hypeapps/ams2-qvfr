@@ -1419,6 +1419,7 @@ void ReleaseAll() {
     for (VelDepths& set : g_vel)
         for (VelDepth& v : set) v = VelDepth{};
     for (VelDepth& v : g_velOut) v = VelDepth{};
+    for (VelDepth& v : g_velRight) v = VelDepth{};
     ResetLiveTrack();
     FourRelease();
     g_g = Gpu{};
@@ -8649,7 +8650,14 @@ void FourFrameStart(bool clonesNew) {
     g_pairs.ready = pairs && !g_pairs.pending && g_pairs.hold <= g_frame;
     g_pairs.pending = 0;
     fourviews::CheckFrame(Imm(), f.on && g_enabled);
+    // Of the latest forward pass, for that frame's outer R only: kept, they would hold its copies after these are released.
+    f.own.clear();
+    f.halves.clear();
+    f.halfClears.clear();
+    f.ownPair[0] = f.ownPair[1] = nullptr;
     if (!f.on) {  // the images kept for outer R go
+        for (VelDepth& v : g_velRight)
+            if (v.tex) v = VelDepth{};
         if (f.targets.empty() && f.maps.empty() && f.masks.empty() && f.tail.empty()) return;
         f.targets.clear();
         f.maps.clear();
@@ -8718,6 +8726,26 @@ ID3D11View* FourClear(View* v, F&& array) {
         g_copies[k].pending = false;
     }
     return m ? m : v;
+}
+
+// A clear of a mask that has its copy but is not bound now: the copy gets it too (both outers), as a later bind takes the copy
+// as it is. The game's own call clears its texture.
+void FourTailClear(ID3D11DeviceContext* c, ID3D11RenderTargetView* v, const FLOAT col[4]) {
+    ComPtr<ID3D11Resource> r;
+    v->GetResource(&r);
+    for (const TailCopy& t : g_four.tail) {
+        if (!t.used || t.bound || t.orig != r.Get()) continue;
+        D3D11_RENDER_TARGET_VIEW_DESC d{};
+        v->GetDesc(&d);
+        d.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+        d.Texture2DArray = {0, 0, 2};
+        ID3D11View* both = CloneViewOf(t.arr.Get(), 0, &d, sizeof(d));
+        if (!both) return PassFailed(g_p, "no view for a clear of a mask");
+        Internal in;
+        clones::RawScope raw;
+        c->ClearRenderTargetView(static_cast<ID3D11RenderTargetView*>(both), col);
+        return;
+    }
 }
 
 // In the live forward passes: the eye's camera constants for the camera check.
@@ -10056,6 +10084,10 @@ TestFourState TestFourGet() {
     t.pairNot = s.pairNot;
     t.pairWhy = PairsWhy() ? PairsWhy() : g_pairs.ready ? "" : g_pairs.hold > g_frame ? "a pause after a shader without one" : "its shaders are being made";
     t.fwdWhy = g_four.g[GateF].whyFrame == g_frame ? g_four.g[GateF].why : g_four.g[GateF].watchBad;
+    for (const auto* v : {&g_four.maps, &g_four.targets, &g_four.masks, &g_four.halves, &g_four.own})
+        for (const FourTarget& e : *v) t.held += e.arr != nullptr;
+    for (const TailCopy& e : g_four.tail) t.held += e.arr != nullptr;
+    for (const VelDepth& e : g_velRight) t.held += e.tex != nullptr;
     for (const FourBlock& b : g_four.blocks) t.blocks.push_back({FourBlockText(b), b.n, b.frames, b.stops, b.soft});
     return t;
 }
@@ -10994,6 +11026,8 @@ ID3D11RenderTargetView* MapClear(ID3D11DeviceContext* c, ID3D11RenderTargetView*
     if (g_track && !t_internal && c == Imm()) NoteWritten(v);
     if (g_four.note && !t_internal && c == Imm()) FourGuard("a noted clear", [&] { FourNoteTarget(v); });
     StartAtClear(c, v);
+    if (g_p.fourTail && g_p.part == PartTail && v && !t_internal && c == Imm())  // also while no mask is bound
+        FourGuard("a clear of the tail", [&] { FourTailClear(c, v, col); });
     if (!InPass(c) || !v) return v;
     if (g_p.forward && !OuterSize(v) && !OtherCopyView(v)) {
         ++g_p.pausedClears;

@@ -618,6 +618,7 @@ struct TestFourState {
     std::string fwdWhy;
     unsigned long long pairDraws = 0, pairNot = 0;  // mvr_four_mvr: draws by it, draws of such a pass by four instances
     std::string pairWhy;                            // why the frame has none
+    unsigned held = 0;  // textures the four views hold besides the copies: outer R's images and masks, its velocity depth
 };
 TestFourState TestFourGet();
 // B19: the session's live track counters (per eye: renders and builds skipped, renders run) and the stop.
