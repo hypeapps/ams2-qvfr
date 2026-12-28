@@ -147,6 +147,7 @@
 
 #include "smoke_device.h"
 #include "clones.h"
+#include "mvr_pass.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "common.h"
@@ -3214,6 +3215,63 @@ int RunClones() {
     expect(st.phase == 2 && st.clones[cl::OuterScene] == 2 && st.clones[cl::FocusScene] == 2,
            "SR turned on there: scene sets for both kinds");
     cl::Shutdown();
+    // The live track map: with DLAA the MVR pass makes its target an array whose slices are focus's maps, then DLSS SR goes
+    // on. View 1 reads the map of the early run, at focus's view size, while focus's scene clone is another texture.
+    {
+        namespace mp = qvfr::mvrpass;
+        cl::SetSrActive(false);
+        cl::SetSceneSizes(0, 0, 0, 0);
+        cl::SetSr(false);
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        for (FakeObj* o : objs5) cl::TestRegister(false, o);
+        cl::TestRegister(true, &RS);
+        frames(16);
+        cl::WantArray(texT, 3);
+        frames(2);
+        ID3D11Texture2D* map = T.at<ID3D11Texture2D*>(0x58);
+        expect(map != texT && cl::IsArray(map) && cl::CloneOf(map, cl::Focus) == map && cl::FocusSlice(map, 0) == 1 &&
+                   cl::FocusSlice(map, 0, nullptr, nullptr, true) == 1,
+               "map with DLAA: focus's clone is slice 1 of the array");
+        // The slice of the array the view sees; 0: another texture or no view.
+        const auto seen = [&](int eye) -> UINT {
+            cl::SetFocusEye(eye);
+            ID3D11ShaderResourceView* v = mp::TestEarlyMap(ctx, eye, map, DXGI_FORMAT_R8G8B8A8_UNORM);
+            cl::SetFocusEye(0);
+            D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+            if (v) v->GetDesc(&d);
+            return v && resOf(v) == map && d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && d.Texture2DArray.ArraySize == 1
+                       ? d.Texture2DArray.FirstArraySlice
+                       : 0;
+        };
+        mp::SetSizes(64, 48, 64, 48, 32, 24);
+        expect(seen(0) == 1 && seen(1) == 1, "map with DLAA: view 1 reads it");
+        cl::SetSr(true);
+        cl::SetSceneSizes(40, 30, 20, 15);
+        cl::SetSrActive(true);
+        mp::SetSceneSizes(40, 30, 20, 15);
+        mp::SetSrActive(true);
+        frames(18);
+        ID3D11Texture2D* scene = cl::CloneOf(map, cl::FocusScene);
+        expect(cl::TestGet().phase == 2 && T.at<void*>(0x58) == map && cl::CloneOf(map, cl::Focus) == map && scene && scene != map &&
+                   size(scene) == std::make_pair(20u, 15u),
+               "map, DLSS SR on: still the array, focus's scene clone of its own");
+        expect(cl::FocusSlice(map, 0) == 0 && cl::FocusSlice(map, 0, nullptr, nullptr, true) == 1 &&
+                   cl::FocusSlice(map, 1, nullptr, nullptr, true) == 1,
+               "map, DLSS SR on: slice 1 for the view-size clone, none for the scene clone");
+        const UINT l = seen(0), r = seen(1);
+        expect(l == 1 && r == 1, "map, DLSS SR on: view 1 of both eyes reads the early run's map");
+        ctx->ClearRenderTargetView(rtvT, green);  // outer's slice
+        cl::BeginGroup(ctx, cl::Focus, true);     // as quad's early run
+        ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), red);
+        cl::EndGroup(ctx);
+        expect(slicePixel(map, 1) == 0xFF0000FFu && slicePixel(map, 0) != 0xFF0000FFu, "map, DLSS SR on: the early run draws into that slice");
+        printf("Live track map in an array, DLSS SR turned on: view 1 reads slice %u / %u (0: not the map)\n", l, r);
+        mp::SetSrActive(false);
+        mp::SetSceneSizes(0, 0, 0, 0);
+        mp::SetSizes(0, 0, 0, 0, 0, 0);
+        mp::Shutdown();
+        cl::Shutdown();
+    }
     cl::SetSrActive(true);
     cl::SetSceneSizes(0, 0, 0, 0);
     cl::SetSr(false);

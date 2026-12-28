@@ -4437,7 +4437,7 @@ bool OuterSlice(ID3D11Resource* res, uint32_t* w, uint32_t* h) {
     return out;
 }
 
-int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w, uint32_t* h) {
+int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w, uint32_t* h, bool view) {
     int out = 0;
     if (!original) return out;
     Protect("FocusSlice", [&] {
@@ -4446,7 +4446,7 @@ int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w, uint32_t* h) {
         auto it = g_byRes.find(original);
         if (it == g_byRes.end()) return;
         const Tex& t = g_tex[it->second];
-        if (FocusTwinSlotLocked(t) == 1) {  // B20 K5b: with DLSS SR the focus scene clone (its own array or none)
+        if (!view && FocusTwinSlotLocked(t) == 1) {  // B20 K5b: with DLSS SR the focus scene clone (its own array or none)
             if (!t.sslice) return;
             out = eye == 1 && t.twin[1] ? 2 : 1;
             const D3D11_TEXTURE2D_DESC d = DescOf(t.clone[FocusScene]);

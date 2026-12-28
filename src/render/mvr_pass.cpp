@@ -157,10 +157,17 @@ ID3D11Texture2D* FocusTarget(ID3D11Resource* r) {
 }
 // B12 step 5: the slice of the engine target's array that is focus's clone for `eye` (0: a clone of its own).
 SliceFn g_sliceFn = nullptr;  // the smoke's stand-in for clones::FocusSlice
+SliceFn g_viewSliceFn = nullptr;  // and for the slice of the view-size clone (null: g_sliceFn)
 int FocusSliceOf(ID3D11Resource* orig, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr) {
     if (!orig) return 0;
     if (g_cloneFn) return g_sliceFn ? g_sliceFn(orig, eye, w, h) : 0;
     return clones::FocusSlice((ID3D11Resource*)clones::Original(orig), eye, w, h);
+}
+// The same for the texture FocusViewTarget gives: with DLSS SR FocusSliceOf's is the scene clone's slice.
+int FocusViewSliceOf(ID3D11Resource* orig, int eye) {
+    if (!orig) return 0;
+    if (g_cloneFn) return g_viewSliceFn ? g_viewSliceFn(orig, eye, nullptr, nullptr) : FocusSliceOf(orig, eye);
+    return clones::FocusSlice((ID3D11Resource*)clones::Original(orig), eye, nullptr, nullptr, true);
 }
 bool FrameJitter(float j[2]) { return g_jitterFn && g_jitterFn(j); }
 // B20 K5: an array of the game's size whose outer clone is its own slice 0 (outer's corner w x h): the multisampled
@@ -2385,7 +2392,7 @@ ID3D11ShaderResourceView* EarlyMapSrv(int eye, ID3D11Resource* r, DXGI_FORMAT fm
     }
     D3D11_TEXTURE2D_DESC d{};
     t->GetDesc(&d);
-    const UINT slice = d.ArraySize >= 3 ? (UINT)FocusSliceOf(r, eye) : 0;
+    const UINT slice = d.ArraySize >= 3 ? (UINT)FocusViewSliceOf(r, eye) : 0;
     // Focus's view size, or the game's (clones::SetLiveTrackFull: the map's clone at the game's size).
     const bool sized = (d.Width == g_sz.fw && d.Height == g_sz.fh) || (d.Width == g_sz.gw && d.Height == g_sz.gh);
     if (!sized || (d.ArraySize != 1 && !slice) || d.SampleDesc.Count != 1 ||
@@ -9785,7 +9792,7 @@ void EarlyMapEnd(int eye, double ms, bool ok) {
             for (int k = 0; k < m.n[eye]; ++k) {
                 ID3D11Texture2D* t = FocusViewTarget(m.orig[eye][k]);
                 if (t && DescOf(t).ArraySize >= 3) {  // focus's slice of the game's array
-                    const int fs = FocusSliceOf(m.orig[eye][k], eye);
+                    const int fs = FocusViewSliceOf(m.orig[eye][k], eye);
                     t = fs ? LtScratch(Imm(), g_ltCmp.early[eye][k], t, (UINT)fs) : nullptr;
                 }
                 if (t) shots::Grab(Imm(), t, eye * 2 * kLtCmpTargets + 2 * k + 1);
@@ -11777,6 +11784,12 @@ void TestEarlyMark(int eye) {
 }
 
 TestLtState TestLtGet() { return g_testLt; }
+ID3D11ShaderResourceView* TestEarlyMap(ID3D11DeviceContext* c, int eye, ID3D11Resource* map, DXGI_FORMAT fmt) {
+    if (!EnsureGpu(c) || eye < 0 || eye > 1) return nullptr;
+    g_ltEarlyFrame[eye] = g_frame;
+    ID3D11Texture2D* t = nullptr;
+    return EarlyMapSrv(eye, map, fmt, &t);
+}
 
 TestLiveTrackState TestLiveTrackGet() {
     TestLiveTrackState t;
