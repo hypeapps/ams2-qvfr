@@ -62,11 +62,12 @@ struct Shader {
 const Shader& Vs(ID3D11VertexShader* vs, ID3D11Device* dev);
 const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev);
 // The same for draws with an instance per eye whose focus NVIDIA Multi-View Rendering makes (MvrVsPatchOptions::pairs).
-const Shader& PairVs(ID3D11VertexShader* vs, ID3D11Device* dev);
+// corner: outer lies in a corner of its slice too (the corner layout of mvr_pass).
+const Shader& PairVs(ID3D11VertexShader* vs, bool corner, ID3D11Device* dev);
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev);
 // Render thread: whether a shader asked for by Vs or Ps for the first time gets the one for an instance per eye in the same
-// go, before its own is Ready.
-void MakePairsToo(bool on);
+// go, before its own is Ready; corner as for PairVs.
+void MakePairsToo(bool on, bool corner);
 // Render thread: the layout to bind for a draw with `views` times its instances; null: `il` needs none. `failed`: it needs
 // one that could not be made.
 bool HasLayouts();  // some layout has per-instance data (cheap)
@@ -89,8 +90,8 @@ void SetEyes(const Eyes& eyes);
 const char* EyesWhy();  // null: this frame's eyes can be used
 
 // The rows of the patch's buffers that do not depend on the camera: MvrVsPatchOptions with eyes, mvr_ps_patch.h with eyes.
-constexpr unsigned kVsRows = 54, kPsRows = 37;
-constexpr unsigned kVsPairRow = 38;  // PairRow: 8 rows per eye
+constexpr unsigned kVsRows = 62, kPsRows = 37;
+constexpr unsigned kVsPairRow = 38;  // PairRow: 8 rows per eye, then 8 of outer in the corner layout
 struct StaticRows {
     float vs[kVsRows][4] = {}, ps[kPsRows][4] = {};
 };

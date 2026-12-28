@@ -330,11 +330,13 @@ int GetFourViews();
 // the draws with four views go out with an instance per eye, and it makes the focus of each eye, as without the four views:
 // the vertex shaders run once per eye instead of once per view. Only the way of drawing differs: same slices, same images but
 // for the rounding at edges. Four instances draw them, without a stop:
-// - off, without Multi-View Rendering ([mvr] mode, the card), in the corner layout (outer smaller than the game's size);
+// - off, without Multi-View Rendering ([mvr] mode, the card);
 // - for whole frames, as the two ways round a position differently: while a shader of the way by MVR is being made, and for
 //   kPairPause frames after a draw whose shader cannot have one (this draw alone in its own frame);
 // - after the driver refused to switch the views, until the setting goes on again;
 // - a texture laid over the targets, one draw without a depth test.
+// In the corner layout (outer smaller than the game's size) one viewport of the slices' size serves both views, and outer goes
+// into its corner by a matrix, as in the passes without the four views.
 void SetFourPairs(bool on);
 bool GetFourPairs();
 // Quad, before outer L's CPhase3Render, after focus L's early SSAO and lights: focus R's and outer R's run there now.

@@ -3403,9 +3403,9 @@ void EndMvr(ID3D11DeviceContext* c, bool rebind) {
                     // drawn by default; a farther depth thins out the crowd in the stands, B9d run 3, and in the game
                     // outer's stands changed with K4's conservative copy). Mode 3: outer's velocity pass gets a
                     // conservative copy (g_velOut).
-                    // By instancing view 0 is drawn as the game draws it: exact.
+                    // By instancing view 0 is drawn as the game draws it: exact. So are the four views but by MVR.
                     // O3: slice 0 came in from outer's clone as CPhase3Render's pass left it: back as it is.
-                    const bool fwd = p.forward, exact = p.inst || (fwd && p.fourMain),
+                    const bool fwd = p.forward, exact = p.inst || (fwd && p.fourMain && !p.fourPairs),
                                stash = !exact && (!fwd || (!p.fwdT && g_fwdDepth == 2)), bias = !exact && (stash || (!p.fwdT && g_fwdDepth == 1));
                     DepthPass(c, cp.depthSrv.Get(), cp.backDsv.Get(), cp.desc.Width, cp.desc.Height,
                               bias ? DepthBias() : 0u, stash ? DepthSlope() : 0.0f, stash && DepthDilate(), nullptr, cp.base);
@@ -6330,6 +6330,9 @@ struct FourDraws {
     const fourviews::Shader *vs = nullptr, *ps = nullptr;
     const fourviews::Shader *vsPair = nullptr, *psPair = nullptr;  // for MVR (Pass::fourPairs, fourAsk)
     bool pair = false;  // this draw goes by MVR
+    // The corner layout: a draw by MVR has the slices' viewport (vpSlice) in the place of outer's (vpOuter); vpOwn: it is bound.
+    D3D11_VIEWPORT vpOuter{}, vpSlice{};
+    bool vpOwn = false;
     ID3D11PixelShader *gamePs = nullptr, *psBound = nullptr;
     uint32_t psSets = 0;
     bool psKnown = false;
@@ -6739,7 +6742,7 @@ ID3D11VertexShader* FourVs(ID3D11VertexShader* vs) {
     FourDraws& d = g_fd;
     d.gameVs = vs;
     d.vs = vs ? &fourviews::Vs(vs, g_g.dev.Get()) : nullptr;
-    d.vsPair = vs && (g_p.fourPairs || g_p.fourAsk) ? &fourviews::PairVs(vs, g_g.dev.Get()) : nullptr;
+    d.vsPair = vs && (g_p.fourPairs || g_p.fourAsk) ? &fourviews::PairVs(vs, g_p.corner, g_g.dev.Get()) : nullptr;
     const fourviews::Shader* use = g_p.fourPairs && d.vsPair && d.vsPair->state == fourviews::State::Ready ? d.vsPair : d.vs;
     d.vsBound = use && use->state == fourviews::State::Ready ? static_cast<ID3D11VertexShader*>(use->patched) : vs;
     return d.vsBound;
@@ -6779,6 +6782,7 @@ bool FourRows(unsigned views, UINT w, UINT h, fourviews::StaticRows& rows) {
         const float m[4][4] = {{k[0], 0, 0, k[1]}, {0, k[2], 0, k[3]}, {0, 0, 1, 0}, {0, 0, 0, 1}};
         memcpy(rows.vs[4 + 4 * e], m, sizeof(m));
         memcpy(rows.vs[fourviews::kVsPairRow + 8 * e], p.rows, sizeof(m) * 2);
+        memcpy(rows.vs[fourviews::kVsPairRow + 16], p.rows + mvrvs::kCbView0Row, sizeof(m) * 2);  // zeros but in the corner layout
         float r[dxbc::kMvrPsRows][4];
         PsRows(p, r);
         float(*to)[4] = rows.ps + dxbc::MvrPsEyesViewRow(2 + e);
@@ -6800,7 +6804,7 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     ResetLastTex();
     if (p.views != 1) SetViews(c, 1);
     p.views = 1;
-    const bool byMvr = views == 4 && !p.corner && !PairsWhy();
+    const bool byMvr = views == 4 && !PairsWhy();
     p.fourPairs = byMvr && g_pairs.ready;
     p.fourAsk = byMvr && !g_pairs.ready;
     ID3D11Buffer* b[2] = {};
@@ -6873,6 +6877,7 @@ void FourLeave(ID3D11DeviceContext* c) {
     D3D11_VIEWPORT vp[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
     UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
     c->RSGetViewports(&n, vp);
+    if (d.vpOwn) vp[0] = d.vpOuter;
     if (n > 1) c->RSSetViewports(1, vp);
     d = FourDraws{};
     ResetLastTex();
@@ -6889,6 +6894,10 @@ const char* FourViewports(ID3D11DeviceContext* c) {
     UINT n = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
     c->RSGetViewports(&n, vp);
     if (!n) return "no viewport";
+    FourDraws& d = g_fd;
+    const D3D11_VIEWPORT bound = vp[0];
+    d.vpOwn = d.vpOwn && n == p.four && !memcmp(&bound, &d.vpSlice, sizeof(bound));  // else the game's, which comes alone
+    if (d.vpOwn) vp[0] = d.vpOuter;
     D3D11_VIEWPORT v[4] = {vp[0], vp[0], vp[0], vp[0]};
     if (p.four == 4) {
         const unsigned odd = p.oddViewports;
@@ -6899,8 +6908,22 @@ const char* FourViewports(ID3D11DeviceContext* c) {
             p.oddViewports = odd;
             return "a viewport of another size in the corner layout";
         }
+        if (p.corner && d.pair) {
+            if (p.other) {
+                v[0].Width = (float)p.otherAw;
+                v[0].Height = (float)p.otherAh;
+            } else if (!MapScaled(v[0], p.w, p.h, p.sw, p.sh, nullptr)) {
+                return "a viewport of another size in the corner layout";
+            }
+        }
     }
     if (const char* why = FourStateWhy(c)) return why;
+    d.vpOwn = p.four == 4 && p.corner && d.pair;
+    if (d.vpOwn) {
+        d.vpOuter = v[1];
+        d.vpSlice = v[0];
+    }
+    vp[0] = bound;
     if (n == p.four && !memcmp(v, vp, n * sizeof(*v))) return nullptr;
     Internal in;
     clones::RawScope raw;
@@ -7412,7 +7435,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         }
         if (const char* why = FourTextures(c)) return why;
     }
-    if (p.vpCheck)
+    if (p.vpCheck || (p.corner && d.vpOwn != d.pair))
         if (const char* why = FourViewports(c)) return why;
     d.twin = nullptr;
     if (fourviews::HasLayouts()) {
@@ -8622,7 +8645,7 @@ void FourWatchEnd(int gate) {
 void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
     const bool pairs = f.on && !PairsWhy();
-    fourviews::MakePairsToo(pairs);
+    fourviews::MakePairsToo(pairs, OuterCloned() && Cfg().mvrCorner);
     g_pairs.ready = pairs && !g_pairs.pending && g_pairs.hold <= g_frame;
     g_pairs.pending = 0;
     fourviews::CheckFrame(Imm(), f.on && g_enabled);

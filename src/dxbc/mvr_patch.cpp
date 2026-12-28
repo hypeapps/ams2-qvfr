@@ -148,7 +148,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     if (opt.extraViews < 1 || opt.extraViews > 3) return SetErr(err, "extraViews must be 1..3"), false;
     if (opt.cbSlot > 13) return SetErr(err, "cbSlot must be 0..13"), false;
     const bool instanced = opt.api == MvrApi::Instanced;
-    if (instanced && (opt.clip || opt.view0))
+    if (instanced && (opt.clip || (opt.view0 && !opt.pairs)))
         return SetErr(err, "Instanced takes no clip distances and no view 0 transform"), false;
     if (opt.eyes && (!instanced || opt.extraViews != kEyeViews - 1))
         return SetErr(err, "eyes takes Instanced with 3 extra views"), false;
@@ -364,8 +364,13 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
         add({kOpAnd | (7u << 24), kDstTempX, g, SrcTempSel(0), g, SrcTempSel(1), g});
         add({kOpIshl | (7u << 24), DstTempComp(2), g, SrcTempSel(0), g, kSrcImm1, 3});
         add({kOpMovc | (10u << 24), DstTempComp(3), g, SrcTempSel(0), g, SrcCbSel(1), opt.cbSlot, key, kSrcImm1, 0});
-        add({kOpMov | (5u << 24), kDstOutputXyzw, inf.positionReg, kSrcTempXyzw, inf.tempReg});
-        add({kOpMov | (8u << 24), kDstOutputXyzw, inf.clipReg, kSrcImm4, kFloatOne, kFloatOne, kFloatOne, kFloatOne});
+        if (opt.view0) {  // dp4 o_pos.c, cb[M_0 + c], t; dp4 o_clip.c, cb[C_0 + c], t
+            dp4Rows(inf.positionReg, opt.PairRow(2));
+            dp4Rows(inf.clipReg, opt.PairRow(2) + 4);
+        } else {
+            add({kOpMov | (5u << 24), kDstOutputXyzw, inf.positionReg, kSrcTempXyzw, inf.tempReg});
+            add({kOpMov | (8u << 24), kDstOutputXyzw, inf.clipReg, kSrcImm4, kFloatOne, kFloatOne, kFloatOne, kFloatOne});
+        }
         // dp4 o_view1.c, cb[g.z + M + c], t; dp4 o_clip1.c, cb[g.z + C + c], t
         for (uint32_t c = 0; c < 8; ++c)
             add({kOpDp4 | (10u << 24), DstOutputComp(c & 3), c < 4 ? inf.viewPositionReg : inf.viewClipReg, kSrcCbRelXyzw,

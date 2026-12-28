@@ -35,10 +35,11 @@ using Microsoft::WRL::ComPtr;
 static_assert(kTextures == mvrps::kTextures + 1 && kBonnet == mvrps::kTextures);
 static_assert(kPsRows == dxbc::kMvrPsEyesRows);
 static_assert(kViews == dxbc::kEyeViews);
-static_assert(dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(0) == kVsPairRow && dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(2) == kVsRows);
+static_assert(dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(0) == kVsPairRow && dxbc::MvrVsPatchOptions{.extraViews = kViews - 1}.PairRow(3) == kVsRows);
 
-// The two ways to draw four views: an instance per view, an instance per eye with Multi-View Rendering.
-enum Way { WayFour, WayPairs, kWays };
+// The ways to draw four views: an instance per view, an instance per eye with Multi-View Rendering, that in the corner layout
+// (vertex shaders; the pixel shaders are WayPairs').
+enum Way { WayFour, WayPairs, WayPairsCorner, kWays };
 
 dxbc::MvrVsPatchOptions VsOptions(Way way = WayFour) {
     dxbc::MvrVsPatchOptions o;
@@ -46,7 +47,8 @@ dxbc::MvrVsPatchOptions VsOptions(Way way = WayFour) {
     o.cbSlot = mvrvs::kCbSlot;
     o.extraViews = kViews - 1;
     o.eyes = true;
-    o.pairs = way == WayPairs;
+    o.pairs = way != WayFour;
+    o.view0 = way == WayPairsCorner;
     return o;
 }
 dxbc::MvrPsPatchOptions PsOptions(Way way) {
@@ -57,7 +59,7 @@ dxbc::MvrPsPatchOptions PsOptions(Way way) {
     o.screenTextures.push_back("motionBlurMap_tex");
     o.unscaled = 1u << kBonnet;
     o.viewInput = way == WayFour;
-    o.pairs = way == WayPairs;
+    o.pairs = way != WayFour;
     o.eyes = true;
     return o;
 }
@@ -129,7 +131,7 @@ std::deque<Job> g_work;
 bool g_working = false;
 std::atomic<uint64_t> g_made[2] = {}, g_refused[2] = {}, g_plain{0}, g_makeUs{0};
 bool g_sync = false;
-bool g_pairsToo = false;  // render thread: MakePairsToo
+bool g_pairsToo = false, g_pairsCorner = false;  // render thread: MakePairsToo
 thread_local bool t_making = false;
 
 void Note(void* shader, const void* code, size_t len, bool pixel) {
@@ -236,7 +238,7 @@ void Make(Code& c, Way way, ID3D11Device* dev) {
             t.shader.Attach(ps);
         } else {
             ID3D11VertexShader* vs = nullptr;
-            hr = way == WayPairs ? CreatePairVs(dev, out, &vs) : dev->CreateVertexShader(out.data(), out.size(), nullptr, &vs);
+            hr = way != WayFour ? CreatePairVs(dev, out, &vs) : dev->CreateVertexShader(out.data(), out.size(), nullptr, &vs);
             t.shader.Attach(vs);
         }
         t_making = false;
@@ -313,7 +315,8 @@ const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour
         if (c->done.load(std::memory_order_acquire)) c->seen = c->made;
         return c->seen;
     }
-    if (way == WayFour && g_pairsToo && !code->way[WayPairs].queued) Queue(code, WayPairs, dev);  // the worker goes in order
+    const Way pairs = g_pairsCorner && !pixel ? WayPairsCorner : WayPairs;
+    if (way == WayFour && g_pairsToo && !code->way[pairs].queued) Queue(code, pairs, dev);  // the worker goes in order
     Queue(code, way, dev);
     return c->seen;
 }
@@ -536,9 +539,12 @@ void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n
 
 const Shader& Vs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, false, dev); }
 const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev); }
-const Shader& PairVs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, false, dev, WayPairs); }
+const Shader& PairVs(ID3D11VertexShader* vs, bool corner, ID3D11Device* dev) { return Get(vs, false, dev, corner ? WayPairsCorner : WayPairs); }
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev, WayPairs); }
-void MakePairsToo(bool on) { g_pairsToo = on; }
+void MakePairsToo(bool on, bool corner) {
+    g_pairsToo = on;
+    g_pairsCorner = corner;
+}
 bool Making() { return t_making; }
 
 bool ReadsCamera(ID3D11VertexShader* vs) {

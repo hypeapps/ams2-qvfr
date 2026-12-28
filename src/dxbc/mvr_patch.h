@@ -40,6 +40,8 @@
 // clip has it. SV_RenderTargetArrayIndex is the slice of outer (0, or the key row's of view 1); renderTargetIndexOffset adds
 // focus's. The rows of the four instances stay where they are; PairRow(eye) follows them: M (4 rows) and C (4 rows) of the
 // eye's focus. The pixel shader takes the view from the slice (MvrPsPatchOptions::pairs). Create the result as with Nvapi.
+// With view0 too, outer lies in a corner of its slice as well: SV_Position = M_0 * position and SV_ClipDistance0 = C_0 *
+// position with M_0 and C_0 at PairRow(2), the same for both eyes and without a gate.
 #pragma once
 
 #include <cstddef>
@@ -83,7 +85,7 @@ struct MvrVsPatchOptions {
     constexpr uint32_t EyeCameraRow() const { return ViewKeyRow() + 5; }
     constexpr uint32_t PairRow(uint32_t eye) const { return EyeCameraRow() + kEyeCameraRows + 8 * eye; }
     uint32_t Rows() const {
-        return pairs ? PairRow(2)
+        return pairs ? PairRow(view0 ? 3 : 2)
                : eyes ? EyeCameraRow() + kEyeCameraRows
                     : View0Row() + (view0 ? View0Rows(clip) : api == MvrApi::Instanced ? 1 : 0);
     }

@@ -7,7 +7,7 @@ cbuffer Frame : register(b1) {
     float4 projL;    // m00, m11, m20, m21 of the engine's projection of the left eye, without the jitter
     float4 projR;
     uint4 sun;       // CSSun: the first component of sunScreenPos (index of a float), the number of rows
-    float4 vsRows[54];  // the rows that do not depend on the camera; the camera's are written here
+    float4 vsRows[62];  // the rows that do not depend on the camera; the camera's are written here
     float4 psRows[37];
 };
 RWByteAddressBuffer vsOut : register(u0);
@@ -26,7 +26,7 @@ void Put(uint row, float4 v) {
 [numthreads(1, 1, 1)]
 void CSRows() {
     uint i;
-    for (i = 0; i < 54; ++i) vsOut.Store4(i * 16, asuint(vsRows[i]));
+    for (i = 0; i < 62; ++i) vsOut.Store4(i * 16, asuint(vsRows[i]));
     for (i = 0; i < 37; ++i) psOut.Store4(i * 16, asuint(psRows[i]));
     // View 1 has the screen of the left eye.
     psOut.Store4(6 * 16, asuint(g[kViewport]));

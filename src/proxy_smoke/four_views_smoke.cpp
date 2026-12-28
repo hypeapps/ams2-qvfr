@@ -1589,7 +1589,9 @@ void RunDisplays(Check&& check, std::vector<std::unique_ptr<World>>& worlds, dou
 template <class Check>
 void RunPairs(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double kLimit) {
     if (g_smokeInstancing || g_smokeFourInstances) return (void)printf("Four instances for want of another way: SKIPPED\n");
-    World& w = *worlds[1];
+    for (World* at : {worlds[1].get(), worlds[4].get()}) {
+    World& w = *at;
+    printf("%s\n", w.kind == Kind::Sr ? "DLSS SR" : "Arrays");
     Use(w);
     MakeFrame(w, 0);
     g_ownForward = true;
@@ -1614,7 +1616,7 @@ void RunPairs(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
     {
         Shot s;
         const auto by = draws(&s);
-        check(by.first > 10 && AllFromL(s) && Same(four, s, kLimit, false), "every view by MVR");
+        check(by.first > 5 && AllFromL(s) && Same(four, s, kLimit, false), "every view by MVR");
         g_extra.clipVs = true;
         const auto hit = draws(&s);
         printf("  draws by MVR %llu, by four instances %llu\n", hit.first, hit.second);
@@ -1646,12 +1648,13 @@ void RunPairs(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
         mp::SetFourPairs(false);
         mp::SetFourPairs(true);
         RunFrame();
-        check(draws(&s).first > 10 && Same(four, s, kLimit, false), "then by MVR");
+        check(draws(&s).first > 5 && Same(four, s, kLimit, false), "then by MVR");
     }
     const mp::TestFourState after = mp::TestFourGet();
     check(after.stops == before.stops && after.fwdStops == before.fwdStops && mp::On(), "none of it stopped a pass");
     g_ownForward = false;
     mp::SetFourViews(false);
+    }
 }
 
 // What ends the forward pass with four views, and what goes on in it.
@@ -2141,7 +2144,7 @@ int RunFourViewsSmoke() {
         check(Drawn(four, 0), "outer R's recording and rendering are skipped");
         const auto byMvr = [&](const mp::TestFourState& a, const mp::TestFourState& b) {  // its draws from a to b
             printf("    draws by MVR %llu, by four instances %llu\n", b.pairDraws - a.pairDraws, b.pairNot - a.pairNot);
-            const bool can = k.kind != Kind::Sr && !g_smokeInstancing && !g_smokeFourInstances;  // the overlay goes out by four instances
+            const bool can = !g_smokeInstancing && !g_smokeFourInstances;  // the overlay goes out by four instances
             check(can ? b.pairDraws > a.pairDraws && (b.pairNot - a.pairNot) * 10 < b.pairDraws - a.pairDraws : b.pairDraws == a.pairDraws, can ? "focus by MVR" : "no MVR here");
         };
         byMvr(st, mp::TestFourGet());

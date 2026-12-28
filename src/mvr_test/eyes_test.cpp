@@ -1158,7 +1158,8 @@ int RunPairsMake(const std::string& dir, bool verbose) {
     if (!card.Open(kVendorNvidia) || NvAPI_Initialize() != NVAPI_OK) return Out("No NVIDIA card\n"), 1;
     ID3D11Device* dev = card.d.dev.Get();
     bool ok = true;
-    for (const bool pixel : {false, true}) {
+    for (const int kind : {0, 1, 2}) {
+        const bool pixel = kind == 2, corner = kind == 1;
         int tried = 0, both = 0, fourOnly = 0, made = 0;
         std::map<std::string, int> why;
         for (const auto& f : ShaderFiles(dir, pixel ? "ps" : "vs", 0, 1)) {
@@ -1175,6 +1176,7 @@ int RunPairsMake(const std::string& dir, bool verbose) {
             if (!patch(four)) continue;
             v.pairs = p.pairs = true;
             p.viewInput = false;
+            v.view0 = corner;
             if (!patch(pair)) {
                 ++fourOnly;
                 ++why[err];
@@ -1202,7 +1204,7 @@ int RunPairsMake(const std::string& dir, bool verbose) {
             made += st == NVAPI_OK && vs;
             if (st != NVAPI_OK) ++why["NvAPI_D3D11_CreateVertexShaderEx " + std::to_string(st)];
         }
-        Out("  %s shaders %d: patched both ways %d (made %d), for four instances only %d\n", pixel ? "pixel" : "vertex", tried, both, made, fourOnly);
+        Out("  %s shaders %d: patched both ways %d (made %d), for four instances only %d\n", pixel ? "pixel" : corner ? "vertex (corner layout)" : "vertex", tried, both, made, fourOnly);
         for (const auto& [text, n] : why) Out("    %d: %s\n", n, text.c_str());
         ok = ok && both && made == both;
     }
