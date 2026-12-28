@@ -183,6 +183,8 @@
     "; 1 = developers: a benchmark also writes the GPU time of every engine task per frame (tasks.csv) and of the mod's\n"
     "; own steps (spans.csv). Needs [timing] gpu=1.\n"
     "gpu_tasks=0\n"
+    "; 1 = developers: a benchmark's summary also counts shader runs, primitives and samples of outer's passes.\n"
+    "gpu_stats=0\n"
     "; 1 = for developers: the motion vectors, depth and jitter a frame generator needs are made for every view, and\n"
     "; a shot (shot_key) saves and checks them. Nothing on screen changes. Needs TAA in the game.\n"
     "framegen_inputs=0\n"

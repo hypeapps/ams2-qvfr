@@ -184,6 +184,8 @@ struct Config {
     // Live: GPU time of every engine task (gpu.h SetTasks); a benchmark writes spans.csv and tasks.csv, a row per frame
     // and one per task.
     bool gpuTasks = false;
+    // Live: pipeline statistics of outer's live track, G-buffer and forward passes (gpu.h SetStats), in a benchmark's summary.
+    bool gpuStats = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
     bool framegenInputs = false;
     // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).

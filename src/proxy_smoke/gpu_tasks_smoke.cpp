@@ -2,6 +2,7 @@
 // default graphics card, without SteamVR and the proxy DLL.
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <cmath>
@@ -120,6 +121,55 @@ int RunGpuTasks() {
         Check(s.startMs >= 0 && m.startMs >= s.startMs + s.ms - 1e-3f && in.startMs + in.ms <= m.startMs + m.ms + 1e-3f &&
                   m.startMs + m.ms <= r.frameMs + 1e-3f,
               "starts lie in the frame");
+    }
+
+    // Pipeline statistics: one triangle over a 2048 x 2048 target in the span of outer L's G-buffer pass.
+    {
+        const char* const code = "float4 V(uint i : SV_VertexID) : SV_Position { return float4(i == 2 ? 3 : -1, i == 1 ? 3 : -1, 0, 1); }"
+                                 "float4 P() : SV_Target { return 1; }";
+        ComPtr<ID3DBlob> v, p;
+        ComPtr<ID3D11VertexShader> vs;
+        ComPtr<ID3D11PixelShader> ps;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        const bool made = SUCCEEDED(D3DCompile(code, strlen(code), nullptr, nullptr, nullptr, "V", "vs_5_0", 0, 0, &v, nullptr)) &&
+                          SUCCEEDED(D3DCompile(code, strlen(code), nullptr, nullptr, nullptr, "P", "ps_5_0", 0, 0, &p, nullptr)) &&
+                          SUCCEEDED(dev->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &vs)) &&
+                          SUCCEEDED(dev->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &ps)) &&
+                          SUCCEEDED(dev->CreateRenderTargetView(g_a.Get(), nullptr, &rtv));
+        Check(made, "the triangle's shaders");
+        const auto draw = [&](int frames, gpu::Result& last) {
+            for (int i = 0; i < frames; ++i) {
+                gpu::FrameStart(++no);
+                gpu::SpanBegin(gpu::P1OuterL);
+                const D3D11_VIEWPORT vp{0, 0, 2048, 2048, 0, 1};
+                g_ctx->RSSetViewports(1, &vp);
+                g_ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+                g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                g_ctx->VSSetShader(vs.Get(), nullptr, 0);
+                g_ctx->PSSetShader(ps.Get(), nullptr, 0);
+                g_ctx->Draw(3, 0);
+                gpu::SpanEnd(gpu::P1OuterL);
+                gpu::SpanBegin(gpu::P3OuterL);  // never ended: no result, and the next frame is measured again
+                gpu::FrameEnd();
+                g_ctx->Flush();
+                Sleep(2);
+                gpu::Result got[16];
+                if (const int n = gpu::Take(got, 16)) last = got[n - 1];
+            }
+        };
+        draw(12, skip);
+        Check(!skip.stats[0].ok && skip.spanMs[gpu::P1OuterL] >= 0, "gpu_stats off: the span without counts");
+        gpu::SetStats(true);
+        gpu::Result counted;
+        draw(20, counted);
+        const gpu::PassStats& s = counted.stats[0];
+        printf("  one triangle: vertex shader runs %llu, clipper %llu in, %llu out, pixel shader runs %llu, samples %llu\n", (unsigned long long)s.vsRuns,
+               (unsigned long long)s.clipped, (unsigned long long)s.drawn, (unsigned long long)s.psRuns, (unsigned long long)s.samples);
+        Check(s.ok && s.vsRuns == 3 && s.clipped == 1 && s.samples == 2048 * 2048 && s.psRuns >= 2048 * 2048, "gpu_stats on: the pass's counts");
+        Check(!counted.stats[1].ok, "a pass that did not run has none");
+        gpu::SetStats(false);
+        g_ctx->ClearState();
+        Read(no, 10, skip);
     }
 
     FILE *spans = tmpfile(), *tasks = tmpfile();

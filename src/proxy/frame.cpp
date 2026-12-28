@@ -234,6 +234,10 @@ struct RunStats {
     Series totalGpu, preGpu, postGpu, compGpu, compCpu, proxyInterval, proxyCpu, wgpBlock;
     Series gpuFrame, gpuPhase[gpu::kPhases], gpuCompose, gpuOther;  // our timestamps (frames.csv)
     Series gpuSpan[gpu::kSpans];  // spans inside the eye groups (summary only)
+    struct {
+        uint64_t frames = 0;
+        double vsRuns = 0, clipped = 0, drawn = 0, psRuns = 0, samples = 0;
+    } gpuStats[gpu::kStats];  // [debug] gpu_stats (summary only)
     uint64_t proxyRows = 0;
     double proxyFirstMs = -1, proxyLastMs = -1;
     uint64_t frames = 0, dropped = 0, mispresented = 0, reprojCpu = 0, reprojGpu = 0, reprojAny = 0, gazeOk = 0;
@@ -352,6 +356,17 @@ void AccumulateFrame(const ProxyFrame& p, const gpu::Result* g) {
         if (g->phaseMs[k] >= 0) r.gpuPhase[k].Add(g->phaseMs[k]);
     for (int k = 0; k < gpu::kSpans; ++k)
         if (g->spanMs[k] >= 0) r.gpuSpan[k].Add(g->spanMs[k]);
+    for (int k = 0; k < gpu::kStats; ++k) {
+        const gpu::PassStats& s = g->stats[k];
+        if (!s.ok) continue;
+        auto& to = r.gpuStats[k];
+        ++to.frames;
+        to.vsRuns += (double)s.vsRuns;
+        to.clipped += (double)s.clipped;
+        to.drawn += (double)s.drawn;
+        to.psRuns += (double)s.psRuns;
+        to.samples += (double)s.samples;
+    }
     if (float c = ComposeMs(*g); c >= 0) r.gpuCompose.Add(c);
     if (float o = OtherMs(*g); o >= 0) r.gpuOther.Add(o);
 }
@@ -647,6 +662,15 @@ void FinishRun(bool aborted) {
         char label[64];
         snprintf(label, sizeof(label), "GPU %s", gpu::SpanName(k));
         snprintf(buf, sizeof(buf), "%s (%zu frames)", StatLine(label, sp, 0, 3).c_str(), sp.v.size());
+        lines.push_back(buf);
+    }
+    for (int k = 0; k < gpu::kStats; ++k) {
+        const auto& s = r.gpuStats[k];
+        if (!s.frames) continue;
+        const double n = (double)s.frames * 1e6;
+        snprintf(buf, sizeof(buf), "GPU work %-19s vertex shader runs %.3f M, primitives into the clipper %.3f M, drawn %.3f M, "
+                 "pixel shader runs %.3f M, samples passed %.3f M (average of %llu frames)", gpu::SpanName(gpu::kStatSpans[k]),
+                 s.vsRuns / n, s.clipped / n, s.drawn / n, s.psRuns / n, s.samples / n, (unsigned long long)s.frames);
         lines.push_back(buf);
     }
     if (r.frames) {

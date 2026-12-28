@@ -54,6 +54,8 @@ struct Slot {
     int taskId[kTaskMax] = {};
     std::bitset<kTaskMax> taskEnded;
     int tasks = 0;
+    ID3D11Query *stat[kStats] = {}, *passed[kStats] = {};  // made when gpu_stats is first on
+    std::bitset<kStats> statBegun, statEnded;
     uint64_t frame = 0;
     enum State { Free, Open, Pending } state = Free;
 };
@@ -68,6 +70,8 @@ std::atomic<bool> g_tasksOn{false};
 bool g_tasksFailed = false;
 uint64_t g_tasksOver = 0;  // tasks past kTaskMax in their frame
 std::vector<std::string> g_taskNames;
+std::atomic<bool> g_statsOn{false};
+bool g_statsFailed = false;
 Result g_ready[kReady];
 int g_readyHead = 0, g_readyCount = 0;
 
@@ -83,7 +87,8 @@ const char* const kSpanNames[kSpans] = {
     "dlss displays outer L", "dlss displays outer R", "dlss displays focus L", "dlss displays focus R",
     "carry outer L", "carry outer R", "carry focus L", "carry focus R",
     "frame gen inputs outer L", "frame gen inputs outer R", "frame gen inputs focus L", "frame gen inputs focus R",
-    "o3 in L", "o3 in R", "o3 mvr L", "o3 mvr R", "o3 back L", "o3 back R", "o3 out L", "o3 out R"};
+    "o3 in L", "o3 in R", "o3 mvr L", "o3 mvr R", "o3 back L", "o3 back R", "o3 out L", "o3 out R",
+    "live track outer L", "live track outer R", "live track focus L", "live track focus R", "early map L", "early map R"};
 
 template <class T>
 void SafeRelease(T*& p) {
@@ -96,12 +101,15 @@ void ReleaseQueriesLocked() {
         SafeRelease(s.disjoint);
         for (auto*& q : s.ts) SafeRelease(q);
         for (auto*& q : s.taskTs) SafeRelease(q);
+        for (auto*& q : s.stat) SafeRelease(q);
+        for (auto*& q : s.passed) SafeRelease(q);
         s = Slot{};
     }
     g_cur = -1;
     g_readyHead = g_readyCount = 0;
     g_createFailed = false;
     g_tasksFailed = false;
+    g_statsFailed = false;
 }
 
 bool CreateTaskQueriesLocked(Slot& s) {
@@ -119,6 +127,42 @@ bool CreateTaskQueriesLocked(Slot& s) {
         return false;
     }
     return true;
+}
+
+int StatOf(Span s) {
+    for (int i = 0; i < kStats; ++i)
+        if (kStatSpans[i] == s) return i;
+    return -1;
+}
+bool CreateStatQueriesLocked(Slot& s) {
+    if (s.passed[kStats - 1]) return true;
+    if (g_statsFailed || !g_dev) return false;
+    const D3D11_QUERY_DESC sd{D3D11_QUERY_PIPELINE_STATISTICS, 0}, od{D3D11_QUERY_OCCLUSION, 0};
+    for (int i = 0; i < kStats; ++i) {
+        HRESULT hr = s.stat[i] ? S_OK : g_dev->CreateQuery(&sd, &s.stat[i]);
+        if (SUCCEEDED(hr) && !s.passed[i]) hr = g_dev->CreateQuery(&od, &s.passed[i]);
+        if (SUCCEEDED(hr)) continue;
+        g_statsFailed = true;
+        Log("GPU timing: cannot create the pipeline statistics queries (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    return true;
+}
+void StatBeginLocked(Span span) {
+    const int i = StatOf(span);
+    if (i < 0 || g_cur < 0 || GetCurrentThreadId() != g_thread) return;
+    Slot& s = g_slot[g_cur];
+    ID3D11DeviceContext* ctx = g_ctx.load();
+    if (s.state != Slot::Open || s.statBegun[i] || !ctx || !CreateStatQueriesLocked(s)) return;
+    ctx->Begin(s.stat[i]);
+    ctx->Begin(s.passed[i]);
+    s.statBegun.set(i);
+}
+void StatEndLocked(ID3D11DeviceContext* ctx, Slot& s, int i) {
+    if (i < 0 || !ctx || !s.statBegun[i] || s.statEnded[i]) return;
+    ctx->End(s.passed[i]);
+    ctx->End(s.stat[i]);
+    s.statEnded.set(i);
 }
 
 bool CreateQueriesLocked() {
@@ -160,6 +204,16 @@ bool ReadLocked(ID3D11DeviceContext* ctx, Slot& s) {
         if ((k & 1) && !s.taskEnded[k / 2]) continue;
         if (ctx->GetData(s.taskTs[k], &tt[k], sizeof(tt[k]), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return false;
     }
+    PassStats stats[kStats];
+    for (int i = 0; i < kStats; ++i) {
+        if (!s.statEnded[i]) continue;
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS d{};
+        UINT64 passed = 0;
+        if (ctx->GetData(s.stat[i], &d, sizeof(d), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+            ctx->GetData(s.passed[i], &passed, sizeof(passed), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK)
+            return false;
+        stats[i] = {true, d.VSInvocations, d.CInvocations, d.CPrimitives, d.PSInvocations, passed};
+    }
     s.state = Slot::Free;
     if (dj.Disjoint || !dj.Frequency) {
         ++g_disjoint;
@@ -171,6 +225,7 @@ bool ReadLocked(ID3D11DeviceContext* ctx, Slot& s) {
     for (int p = 0; p < kPhases; ++p) r.phaseMs[p] = Ms(t, s.issued, 2 + 2 * p, 3 + 2 * p, (double)dj.Frequency);
     for (int p = 0; p < kSpans; ++p)
         r.spanMs[p] = Ms(t, s.issued, kSpanBase + 2 * p, kSpanBase + 1 + 2 * p, (double)dj.Frequency);
+    for (int i = 0; i < kStats; ++i) r.stats[i] = stats[i];
     r.tasks.reserve(s.tasks);
     for (int k = 0; k < s.tasks; ++k) {
         const uint64_t a = tt[2 * k], b = tt[2 * k + 1], start = t[kFrameBegin];
@@ -280,6 +335,7 @@ void FrameStart(uint64_t no) {
         if (!ctx || !CreateQueriesLocked()) return;
         g_thread = GetCurrentThreadId();
         if (g_cur >= 0 && g_slot[g_cur].state == Slot::Open) {
+            for (int i = 0; i < kStats; ++i) StatEndLocked(ctx, g_slot[g_cur], i);
             ctx->End(g_slot[g_cur].disjoint);
             g_slot[g_cur].state = Slot::Pending;
         }
@@ -300,6 +356,8 @@ void FrameStart(uint64_t no) {
         s.issued.reset();
         s.taskEnded.reset();
         s.tasks = 0;
+        s.statBegun.reset();
+        s.statEnded.reset();
         s.frame = no;
         g_cur = next;
         ctx->Begin(s.disjoint);
@@ -336,6 +394,7 @@ void SpanBegin(Span s) {
     Guarded("gpu::SpanBegin", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kSpanBase + 2 * s);
+        if (StatsOn()) StatBeginLocked(s);
     });
 }
 
@@ -343,9 +402,16 @@ void SpanEnd(Span s) {
     if (!Cfg().GpuTimes() || s < 0 || s >= kSpans) return;
     Guarded("gpu::SpanEnd", [&] {
         std::lock_guard lock(g_m);
+        if (g_cur >= 0 && GetCurrentThreadId() == g_thread && g_slot[g_cur].state == Slot::Open)
+            StatEndLocked(g_ctx.load(), g_slot[g_cur], StatOf(s));
         MarkLocked(kSpanBase + 1 + 2 * s);
     });
 }
+
+void SetStats(bool on) {
+    if (g_statsOn.exchange(on) != on) Log("GPU timing: pipeline statistics of outer's passes %s", on ? "on" : "off");
+}
+bool StatsOn() { return g_statsOn.load(std::memory_order_relaxed); }
 
 void SetTasks(bool on) {
     if (g_tasksOn.exchange(on) != on) Log("GPU timing: a time for every engine task %s", on ? "on" : "off");
