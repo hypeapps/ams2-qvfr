@@ -50,6 +50,7 @@ struct Rendering {
     bool taaViews = true;        // taa_views
     bool taaMotionFix = true;    // taa_motion_fix
     bool gpuSpans = false;       // gpu_spans: GPU times of every view and pass in the log, not only the frame's
+    int fourViews = 0;           // mvr_four_views: 0 to 4 as in qvfr.ini; 3 draws the scene once for all four views
 
     bool operator==(const Rendering&) const = default;
 };
@@ -58,10 +59,10 @@ struct Rendering {
 constexpr const char* kRenderingKeys[] = {"mvr",          "mvr_instancing",    "focus_cull",
                                           "sun_effects",  "bonnet_from_outer", "bonnet_one_image",
                                           "live_track_fix", "taa_views",       "taa_motion_fix",
-                                          "gpu_spans"};
+                                          "gpu_spans",    "mvr_four_views"};
 constexpr size_t kRenderingCardKeys = 1;
 
-// `get` as for ReadUpscaling; a value other than "1" or "0" reads as the default.
+// `get` as for ReadUpscaling; a value other than "1" or "0" (mvr_four_views: "0" to "4") reads as the default.
 Rendering ReadRendering(const std::function<bool(const char* key, std::string& value)>& get);
 // The keys whose value isn't the default, "focus_cull=0, sun_effects=0"; empty when none.
 std::string RenderingChanged(const Rendering& r);
