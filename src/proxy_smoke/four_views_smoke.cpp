@@ -1127,6 +1127,28 @@ struct Shot {
 bool g_noImages = false;  // only what ran; the frame still waits for the GPU, as the game's do
 
 unsigned long long g_displayFrame = 1;
+// The debug layer's messages. Read every frame: the queue drops new ones when it is full.
+ComPtr<ID3D11InfoQueue> g_info;
+UINT g_warnings = 0, g_linkage = 0;
+void ReadMessages() {
+    const UINT64 n = g_info ? g_info->GetNumStoredMessages() : 0;
+    for (UINT64 i = 0; i < n; ++i) {
+        SIZE_T len = 0;
+        g_info->GetMessage(i, nullptr, &len);
+        std::vector<uint8_t> buf(len);
+        auto* m = reinterpret_cast<D3D11_MESSAGE*>(buf.data());
+        if (FAILED(g_info->GetMessage(i, m, &len)) || m->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+        // The game's patched pixel shaders with one view: the view number reaches them from no shader.
+        if (strstr(m->pDescription, "(SV_RenderTargetArrayIndex,0) as input, but it is not provided") ||
+            strstr(m->pDescription, "(QVFR_VIEW,0) as input, but it is not provided")) {
+            ++g_linkage;
+            continue;
+        }
+        if (g_warnings++ < 8) printf("  D3D11: %s\n", m->pDescription);
+    }
+    if (n) g_info->ClearStoredMessages();
+}
+
 Shot RunFrame() {
     Shot s;
     World& w = *g_w;
@@ -1244,6 +1266,7 @@ Shot RunFrame() {
     memcpy(s.forward, g_forwardRan, sizeof(g_forwardRan));
     s.focusForward = g_focusForward;
     mp::TestEnd();
+    ReadMessages();
     return s;
 }
 
@@ -2170,6 +2193,30 @@ void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
         RunFrame();
     }
 
+    printf("New targets many times\n");
+    {
+        g_oneImage = false;
+        // Four views off: outer's own live track pass, whose last draw runs again on focus's map through views the module keeps.
+        mp::SetFourViews(false);
+        std::vector<std::unique_ptr<World>> made;
+        bool ok = true;
+        for (int i = 0; i < 30 && ok; ++i) {
+            made.push_back(std::make_unique<World>());
+            World& w = *made.back();
+            ok = MakeWorld(w, Kind::Plain, 96, 80, 64, 56, 96, 80);
+            Use(w);
+            MakeFrame(w, 0);
+            const Shot s = RunFrame();
+            ok = ok && mp::On() && s.focusRan == 0;
+            if (!ok) printf("  at change %d\n", i + 1);
+        }
+        check(ok, "MVR stays on and draws focus");
+        g_oneImage = true;
+        Use(arrays);
+        MakeFrame(arrays, 0);
+        RunFrame();  // the one image is the frame before's
+    }
+
     printf("Exceptions in the four views' code\n");
     for (const int draw : {1, 4, 8, 11, 12, 13}) {
         Use(arrays);
@@ -2207,8 +2254,7 @@ void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
 int RunFourViewsSmoke() {
     bool debugLayer = false;
     if (!OpenSmokeDevice(g_dev, g_ctx, debugLayer)) return 1;
-    ComPtr<ID3D11InfoQueue> info;
-    if (debugLayer) g_dev.As(&info);
+    if (debugLayer) g_dev.As(&g_info);
     if (FAILED(g_ctx.As(&g_c1)) || !qvfr::sunfx::TestInstall(g_dev.Get(), g_ctx.Get()) || !qvfr::mvrvs::TestInstall(g_dev.Get())) {
         printf("Four views: the hooks could not be installed: SKIPPED\n");
         return 0;
@@ -2435,26 +2481,12 @@ int RunFourViewsSmoke() {
         const mp::TestFourState st = mp::TestFourGet();
         printf("  %llu draws with several views checked against the state bound, %llu differ\n", st.verified, st.mismatched);
         check(st.verified && !st.mismatched, "every draw goes out with the state the module bound");
+        check(mp::On(), "MVR is still on");
     }
-    if (info) {
-        const UINT64 n = info->GetNumStoredMessages();
-        UINT shown = 0, linkage = 0;
-        for (UINT64 i = 0; i < n; ++i) {
-            SIZE_T len = 0;
-            info->GetMessage(i, nullptr, &len);
-            std::vector<uint8_t> buf(len);
-            auto* m = reinterpret_cast<D3D11_MESSAGE*>(buf.data());
-            if (FAILED(info->GetMessage(i, m, &len)) || m->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
-            // The game's patched pixel shaders with one view: the view number reaches them from no shader.
-            if (strstr(m->pDescription, "(SV_RenderTargetArrayIndex,0) as input, but it is not provided") ||
-                strstr(m->pDescription, "(QVFR_VIEW,0) as input, but it is not provided")) {
-                ++linkage;
-                continue;
-            }
-            if (shown++ < 8) printf("  D3D11: %s\n", m->pDescription);
-        }
-        printf("  debug layer: %u warnings, %u expected linkage reports\n", shown, linkage);
-        check(!shown, "the debug layer has no warnings");
+    if (g_info) {
+        ReadMessages();
+        printf("  debug layer: %u warnings, %u expected linkage reports\n", g_warnings, g_linkage);
+        check(!g_warnings, "the debug layer has no warnings");
     }
     mp::SetFourViews(4);
     RunFrame();

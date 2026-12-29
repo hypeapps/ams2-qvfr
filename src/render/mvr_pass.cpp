@@ -5094,7 +5094,11 @@ struct LtView {
     ComPtr<ID3D11ShaderResourceView> sv;
 };
 std::vector<LtView> g_ltViews;
+// Cleared at a frame start from this number on, not in between: LtLastDraw keeps views it got while it asks for more.
 constexpr size_t kLtViewsMax = 32;
+void TrimLtViews(bool clonesNew) {
+    if (clonesNew || g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
+}
 void ResetLtViews() {
     g_ltViews.clear();
     g_ltDstN = 0;
@@ -5105,7 +5109,6 @@ ID3D11RenderTargetView* LtRtv(const LtDst& t, ID3D11RenderTargetView* like) {
     if (d.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice != 0) return nullptr;
     for (LtView& v : g_ltViews)
         if (!v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.rtv.Get();
-    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
     v.tex = t.dst;
     v.slice = t.slice;
@@ -5124,7 +5127,6 @@ ID3D11ShaderResourceView* LtSrv(const LtDst& t, ID3D11ShaderResourceView* like) 
     if (d.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || d.Texture2D.MostDetailedMip != 0) return nullptr;
     for (LtView& v : g_ltViews)
         if (v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.sv.Get();
-    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
     v.tex = t.dst;
     v.srv = true;
@@ -9259,6 +9261,7 @@ void OnFrameStart(bool enabled) {
             clonesNew = true;
         }
         if (g_cloneViews.size() >= kCloneViewsMax) g_cloneViews.clear();
+        TrimLtViews(clonesNew);
         // Copies not used for a while (B17: the game's targets became arrays, or the other mode) are released.
         for (int k = 0; k < (int)g_copies.size(); ++k)
             if (g_copies[k].arr && g_copies[k].lastFrame + 120 < g_frame) {
