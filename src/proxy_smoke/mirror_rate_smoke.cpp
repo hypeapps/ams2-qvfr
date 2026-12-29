@@ -71,6 +71,25 @@ int RunMirrorRate() {
         Check(!r.Skip(Task::Record, frame + 5) && !r.Skip(Task::Play, frame + 5), "a frame that starts with a later task is drawn");
         Check(!r.Skip(Task::None, frame), "another task never skipped");
     }
+    {  // the first frame after a menu, and after a new frame graph, draws them
+        Rate r;
+        r.Set(4);
+        Check(Run(r, frame, 2) == "M.", "drawn, then skipped");
+        frame += 100;
+        Check(Run(r, frame, 5) == "M...M", "drawn first after 100 frames without the tasks");
+        r.Restart();
+        Check(Run(r, frame, 5) == "M...M", "drawn first after a new frame graph");
+        ++frame;
+        Check(Run(r, frame, 3) == "...", "one frame number left out changes nothing");
+    }
+    {  // the log's counters: only frames with the setting on
+        Rate r;
+        Run(r, frame, 50);
+        Check(r.kept == 0 && r.skipped == 0, "nothing counted with every frame drawn");
+        r.Set(2);
+        Run(r, frame, 10);
+        Check(r.kept == 5 && r.skipped == 5, "then 5 and 5 of 10");
+    }
     Check(TaskOf("CHUDMirrorSceneGather") == Task::Gather && TaskOf("CHUDMirrorRender") == Task::Record &&
               TaskOf("CHUDMirrorRenderFinish") == Task::Play && TaskOf("CPhase1Render") == Task::None && TaskOf("") == Task::None,
           "the engine's tasks by class name");

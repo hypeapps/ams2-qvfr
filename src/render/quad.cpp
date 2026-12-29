@@ -1284,6 +1284,7 @@ void BuildProfileLocked() {
         e.mirror = mirrors::TaskOf(e.name);
         ++count[e.group];
     }
+    g_mirrors.Restart();
     unsigned mirrorTasks[4] = {};
     for (size_t i = 0; i < p->n; ++i) ++mirrorTasks[(int)p->entries[i].mirror];
     g_mirrorsFound = mirrorTasks[1] == 1 && mirrorTasks[2] == 1 && mirrorTasks[3] == 1;
