@@ -104,15 +104,16 @@ Rendering ReadRendering(const std::function<bool(const char*, std::string&)>& ge
     r.liveTrackFix = Toggle(get, "live_track_fix", d.liveTrackFix);
     r.taaViews = Toggle(get, "taa_views", d.taaViews);
     r.taaMotionFix = Toggle(get, "taa_motion_fix", d.taaMotionFix);
+    r.gpuSpans = Toggle(get, "gpu_spans", d.gpuSpans);
     return r;
 }
 
 std::string RenderingChanged(const Rendering& r) {
     const Rendering d;
     const bool now[] = {r.mvr,          r.mvrInstancing, r.focusCull, r.sunEffects,  r.bonnetFromOuter,
-                        r.bonnetOneImage, r.liveTrackFix, r.taaViews,  r.taaMotionFix};
+                        r.bonnetOneImage, r.liveTrackFix, r.taaViews,  r.taaMotionFix, r.gpuSpans};
     const bool def[] = {d.mvr,          d.mvrInstancing, d.focusCull, d.sunEffects,  d.bonnetFromOuter,
-                        d.bonnetOneImage, d.liveTrackFix, d.taaViews,  d.taaMotionFix};
+                        d.bonnetOneImage, d.liveTrackFix, d.taaViews,  d.taaMotionFix, d.gpuSpans};
     static_assert(std::size(now) == std::size(kRenderingKeys));
     std::string s;
     for (size_t i = 0; i < std::size(now); ++i)

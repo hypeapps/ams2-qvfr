@@ -3,14 +3,27 @@
 
 #include "common.h"
 
+#include <intrin.h>
+
 #include <string>
 
 namespace qvfr::hookprof {
 
 std::atomic<bool> g_on{false};
-thread_local ThreadState t_state;
+std::atomic<bool> g_fast{true};
 
 namespace {
+
+struct ThreadState {
+    int depth = 0;
+    Scope* top = nullptr;
+    unsigned aux = 0;  // Tsc's TSC_AUX output
+};
+thread_local ThreadState t_state;
+
+// RDTSCP into the thread's state: the store keeps the reads in program order (the compiler reorders plain __rdtsc
+// calls that do not depend on each other), and the CPU waits for the instructions before it.
+inline uint64_t Tsc() noexcept { return __rdtscp(&t_state.aux); }
 
 constexpr int kGroups = 4;
 constexpr int kOutside = 4;  // the render thread outside the eye groups
@@ -50,14 +63,29 @@ double g_last[kOther + 1] = {};  // the proxy's ms per frame per bucket in the l
 uint64_t g_tsc0 = 0;
 int64_t g_qpc0 = 0;
 
-int BucketOf() {
+int BucketOf() noexcept {
     if (t_calib) return kCalib;
     if (GetCurrentThreadId() != g_renderTid.load(std::memory_order_relaxed)) return kOther;
     const int g = g_group.load(std::memory_order_relaxed);
     return g >= 0 && g < kGroups ? g : kOutside;
 }
 
-void Add(std::atomic<uint64_t>& a, uint64_t v) { a.fetch_add(v, std::memory_order_relaxed); }
+void Add(std::atomic<uint64_t>& a, uint64_t v) noexcept { a.fetch_add(v, std::memory_order_relaxed); }
+
+void Record(const Scope& s, uint64_t end) noexcept {
+    Bucket& b = g_b[BucketOf()];
+    Stat& k = b.kind[s.kind];
+    Add(k.calls, 1);
+    const uint64_t all = end - s.t0;
+    Add(k.cycles, all > s.orig ? all - s.orig : 0);
+    if (s.subs) Add(k.subs, s.subs);
+}
+
+void RecordSub(Sub s, uint64_t cycles) noexcept {
+    Stat& k = g_b[BucketOf()].sub[s];
+    Add(k.calls, 1);
+    Add(k.cycles, cycles);
+}
 
 void ResetLocked() {
     for (Bucket& b : g_b) {
@@ -97,23 +125,66 @@ void Calibrate() {
 
 }  // namespace
 
-void Record(const Scope& s, uint64_t end) {
-    Bucket& b = g_b[BucketOf()];
-    Stat& k = b.kind[s.kind];
-    Add(k.calls, 1);
-    const uint64_t all = end - s.t0;
-    Add(k.cycles, all > s.orig ? all - s.orig : 0);
-    if (s.subs) Add(k.subs, s.subs);
+void Scope::Enter(Kind k) noexcept {
+    kind = k;
+    active = true;
+    top = false;
+    ThreadState& t = t_state;
+    if (t.depth++ == 0) {
+        top = true;
+        orig = 0;
+        subs = 0;
+        t.top = this;
+        t0 = Tsc();
+    }
 }
 
-void RecordSub(Sub s, uint64_t cycles) {
-    Stat& k = g_b[BucketOf()].sub[s];
-    Add(k.calls, 1);
-    Add(k.cycles, cycles);
+void Scope::Exit() noexcept {
+    ThreadState& t = t_state;
+    if (top) {
+        Record(*this, Tsc());
+        t.top = nullptr;
+    }
+    --t.depth;
 }
 
-void Count(Counter c, uint32_t n) {
-    if (On()) Add(g_b[BucketOf()].counter[c], n);
+void Orig::Enter() noexcept {
+    owner = nullptr;
+    ThreadState& t = t_state;
+    if (!t.top || t.depth != 1) return;  // nested: the original call is part of the outer detour's work
+    owner = t.top;
+    t.top = nullptr;
+    t.depth = 0;
+    t0 = Tsc();
+}
+
+void Orig::Exit() noexcept {
+    const uint64_t t1 = Tsc();
+    owner->orig += t1 - t0;
+    ThreadState& t = t_state;
+    t.top = owner;
+    t.depth = 1;
+}
+
+void SubScope::Enter(Sub s) noexcept {
+    sub = s;
+    active = true;
+    if (Scope* top = t_state.top) ++top->subs;
+    t0 = Tsc();
+}
+
+void SubScope::Exit() noexcept {
+    RecordSub(sub, Tsc() - t0);
+}
+
+void CountSlow(Counter c, uint32_t n) noexcept {
+    Add(g_b[BucketOf()].counter[c], n);
+}
+
+void SetFast(bool on) {
+    if (on == Fast()) return;
+    g_fast = on;
+    Log("Hook profile: hook_fast %s (Fibonacci-hashed shader memos)", on ? "on" : "off");
 }
 
 void SetGroup(int group) {

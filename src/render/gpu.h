@@ -25,7 +25,8 @@ enum Phase { OuterL, OuterR, FocusL, FocusR, ComposeL, ComposeR, kPhases };
 const char* PhaseName(int p);  // CSV column part: outer_l, ..., compose_r
 
 // Render thread only (other threads are ignored). FrameStart at the WaitGetPoses exit of frame `no`; FrameEnd right
-// before the last Submit of the frame. A mark that was already set in the frame keeps its first value.
+// before the last Submit of the frame (the Sim-QVFR mod: at its xrEndFrame). A mark that was already set in the frame
+// keeps its first value.
 void FrameStart(uint64_t no);
 void FrameEnd();
 void Begin(Phase p);
@@ -51,6 +52,11 @@ enum Span {
     DlssDispOuterL, DlssDispOuterR, DlssDispFocusL, DlssDispFocusR,  // the displays pass
     CarryOuterL, CarryOuterR, CarryFocusL, CarryFocusR,              // DLSS SR: the textures carried to the view's size
     FgInputsOuterL, FgInputsOuterR, FgInputsFocusL, FgInputsFocusR,  // frame generation inputs (framegen_inputs.h)
+    // O3, outer's CForwardRender (mvr_pass): the targets into the copies at its first bind, the MVR draws, slice 0 back
+    // into the game's targets, slice 1 into focus's clones.
+    O3InL, O3InR, O3MvrL, O3MvrR, O3BackL, O3BackR, O3OutL, O3OutR,
+    LtOuterL, LtOuterR, LtFocusL, LtFocusR,  // CLiveTrackRender (outer: with the MVR part; skipped: what replaces it)
+    EarlyMapL, EarlyMapR,                    // focus's live track map run early in outer's group
     kSpans
 };
 const char* SpanName(int s);  // "p1 outer L", ...
@@ -65,6 +71,9 @@ struct Result {
 };
 // Frames measured since the last call, oldest first; returns how many were written to out (at most max).
 int Take(Result* out, int max);
+// Light: the whole frame and the DLSS steps (10 timestamps); Full: every phase and span as well. Set before FrameStart.
+enum class Mode { Light, Full };
+void SetMode(Mode mode);
 bool Enabled();  // [timing] gpu=1 and a device
 
 void Release();  // VR_Shutdown: queries and the context reference

@@ -16,7 +16,7 @@
 #include "context_hooks.h"
 #include "hooks.h"
 #include "sr_fix_cs.h"  // kSrFixCS (fxc from shaders/sr.hlsl)
-#include "sr_probe.h"
+#include "draw_probe.h"
 
 namespace qvfr::srcb {
 
@@ -328,13 +328,13 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT n, UINT start) {
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT inst, UINT start, INT base,
                                               UINT startInst) {
     OnDraw(c);
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced");
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", n, inst, start, base);
     o_dii(c, n, inst, start, base, startInst);
 }
 
 void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT n, UINT inst, UINT start, UINT startInst) {
     OnDraw(c);
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced");
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced", n, inst);
     o_di(c, n, inst, start, startInst);
 }
 

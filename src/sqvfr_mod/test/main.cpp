@@ -37,11 +37,14 @@
 #include <utility>
 #include <vector>
 
+#include "gpu_times.h"
 #include "mod_api.h"
 #include "old_logs.h"
 #include "settings.h"
 #include "status.h"
 #include "views.h"
+
+#undef small  // rpcndr.h, with d3d11.h
 
 namespace {
 
@@ -801,22 +804,68 @@ int RunSettings() {
     v.clear();
     Rendering r = ReadRendering(get);
     Check(r == Rendering{} && r.mvr && !r.mvrInstancing && r.focusCull && r.sunEffects && r.bonnetFromOuter &&
-              r.bonnetOneImage && r.liveTrackFix && r.taaViews && r.taaMotionFix && RenderingChanged(r).empty(),
-          "rendering: nothing set: MVR and every effect on, nothing named");
+              r.bonnetOneImage && r.liveTrackFix && r.taaViews && r.taaMotionFix && !r.gpuSpans &&
+              RenderingChanged(r).empty(),
+          "rendering: nothing set: MVR and every effect on, gpu_spans off, nothing named");
     v = {{"mvr", "0"},          {"mvr_instancing", "1"}, {"focus_cull", "0"},     {"sun_effects", "0"},
          {"bonnet_from_outer", "0"}, {"bonnet_one_image", "0"}, {"live_track_fix", "0"}, {"taa_views", "0"},
-         {"taa_motion_fix", "0"}};
+         {"taa_motion_fix", "0"}, {"gpu_spans", "1"}};
     r = ReadRendering(get);
     Check(!r.mvr && r.mvrInstancing && !r.focusCull && !r.sunEffects && !r.bonnetFromOuter && !r.bonnetOneImage &&
-              !r.liveTrackFix && !r.taaViews && !r.taaMotionFix,
+              !r.liveTrackFix && !r.taaViews && !r.taaMotionFix && r.gpuSpans,
           "rendering: every key changed");
     Check(RenderingChanged(r) == "mvr=0, mvr_instancing=1, focus_cull=0, sun_effects=0, bonnet_from_outer=0, "
-                                 "bonnet_one_image=0, live_track_fix=0, taa_views=0, taa_motion_fix=0",
+                                 "bonnet_one_image=0, live_track_fix=0, taa_views=0, taa_motion_fix=0, gpu_spans=1",
           "rendering: the changed keys named in qvfr.ini's names");
     v = {{"mvr", "off"}, {"focus_cull", "false"}, {"sun_effects", ""}};
     Check(ReadRendering(get) == Rendering{}, "rendering: values other than 1 and 0 read as the defaults");
     v = {{"sun_effects", "0"}};
     Check(RenderingChanged(ReadRendering(get)) == "sun_effects=0", "rendering: one key changed");
+    return g_failures != failuresBefore ? 1 : 0;
+}
+
+// The GPU times' text in the log (gpu_times.cpp).
+int RunGpuTimes() {
+    std::printf("GPU times\n");
+    const int failuresBefore = g_failures;
+    namespace gpu = qvfr::gpu;
+    const auto name = [](int s) -> const char* {
+        return s == gpu::P1OuterL ? "p1 outer L" : s == gpu::DlssOuterL ? "dlss outer L" : "dlss focus R";
+    };
+    const auto frame = [](float ms) {
+        gpu::Result r;
+        r.frameMs = ms;
+        for (float& v : r.phaseMs) v = -1;
+        for (float& v : r.spanMs) v = -1;
+        return r;
+    };
+    sqvfr_mod::GpuTimes t;
+    Check(t.Summary() == "GPU not measured" && t.Spans(name).empty(), "nothing measured");
+    t.Add(frame(8));
+    Check(t.Summary() == "GPU per frame 8.00 ms (each view: gpu_spans=1)" && t.Spans(name).empty(),
+          "light, no upscaling: the frame alone");
+    gpu::Result r = frame(10);
+    r.spanMs[gpu::DlssOuterL] = 1;
+    r.spanMs[gpu::DlssFocusR] = 2;
+    t.Add(r);
+    Check(t.Summary() == "GPU per frame 9.00 ms, upscaling 1.50 ms (each view: gpu_spans=1)",
+          "light, upscaling in one frame of two: its part of the average frame");
+    t.Reset();
+    Check(t.Summary() == "GPU not measured", "a new interval starts empty");
+    r.phaseMs[gpu::OuterL] = 4;
+    r.phaseMs[gpu::OuterR] = 2;
+    r.phaseMs[gpu::FocusL] = 1;
+    r.phaseMs[gpu::FocusR] = 0.5f;
+    r.spanMs[gpu::P1OuterL] = 0.25f;
+    t.Add(r);
+    t.Add(r);
+    Check(t.Summary() == "GPU per frame 10.00 ms (outer L 4.00, outer R 2.00, focus L 1.00, focus R 0.50), upscaling "
+                         "3.00 ms",
+          "full: the views too");
+    r.spanMs[gpu::P1OuterL] = -1;
+    t.Add(r);
+    Check(t.Spans(name) == "p1 outer L 0.250 (2 frames), dlss outer L 1.000, dlss focus R 2.000",
+          "full: every span that ran, the number of frames where it did not run in all of them");
     return g_failures != failuresBefore ? 1 : 0;
 }
 
@@ -954,6 +1003,9 @@ int wmain(int argc, wchar_t** argv) {
     const int settingsFailed = RunSettings();
     std::printf("settings: %s\n", settingsFailed ? "FAIL" : "PASS");
     failed += settingsFailed;
+    const int gpuTimesFailed = RunGpuTimes();
+    std::printf("GPU times: %s\n", gpuTimesFailed ? "FAIL" : "PASS");
+    failed += gpuTimesFailed;
     const int statusFailed = RunStatus();
     std::printf("status: %s\n", statusFailed ? "FAIL" : "PASS");
     failed += statusFailed;

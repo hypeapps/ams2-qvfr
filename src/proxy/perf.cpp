@@ -63,8 +63,18 @@ struct Totals {
 };
 double g_dlssMs = 0;
 uint64_t g_dlssFrames = 0;
-Totals g_base;  // the second's start
-Totals g_open;  // the overlay's opening
+// The totals on track for Avg FPS and Dropped: the game submits no eye images in its menus and loading screens.
+struct RaceTotals {
+    uint64_t intervals = 0;
+    double intervalMs = 0;
+    uint64_t xrRefreshes = 0, xrRepeated = 0;
+    uint64_t cumDropped = 0;
+    bool cumValid = false;
+};
+constexpr int kRaceSettleSec = 3;  // seconds on track that do not count: the stalls right after loading
+Totals g_base;         // the second's start
+RaceTotals g_race;     // since the overlay opened
+int g_raceStreak = 0;  // seconds on track in a row
 bool g_on = false;
 uint32_t g_adapterGen = 0;
 
@@ -88,7 +98,7 @@ Totals Take(double now) {
     return t;
 }
 
-Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
+Snapshot Measure(const Totals& a, const Totals& b, const RaceTotals& race) {
     Snapshot v;
     v.measuring = false;
     const double period = xrlayer::DisplayPeriodMs();
@@ -100,24 +110,42 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
     }
     if (v.framesPerGameFrame > 1 && b.fgShown > a.fgShown && b.fgGame > a.fgGame && v.fps > 0)
         v.shownFps = v.fps * (double)(b.fgShown - a.fgShown) / (double)(b.fgGame - a.fgGame);
-    if (const double ms = b.frames.intervalMs - open.frames.intervalMs; ms > 0)
-        v.avgFps = 1000.0 * (double)(b.frames.intervals - open.frames.intervals) / ms;
+    if (race.intervalMs > 0)
+        v.avgFps = 1000.0 * (double)race.intervals / race.intervalMs;
     if (const uint64_t n = b.frames.cpuFrames - a.frames.cpuFrames)
         v.cpuMs = (b.frames.cpuMs - a.frames.cpuMs) / (double)n;
     v.gpuTimingOff = !gpu::Enabled();
     if (const uint64_t n = b.frames.gpuFrames - a.frames.gpuFrames; n && !v.gpuTimingOff)
         v.gpuMs = (b.frames.gpuMs - a.frames.gpuMs) / (double)n;
     // Our OpenXR layer's display times, otherwise SteamVR's counter.
-    if (b.xrRefreshes > open.xrRefreshes)
-        v.dropped = (int64_t)(b.xrRepeated - open.xrRepeated);
-    else if (open.cumOk && b.cumOk)
-        v.dropped = (int64_t)(b.cum.droppedFrames - open.cum.droppedFrames);
+    if (race.xrRefreshes > 0)
+        v.dropped = (int64_t)race.xrRepeated;
+    else if (race.cumValid)
+        v.dropped = (int64_t)race.cumDropped;
     if (const uint64_t n = b.dlssFrames - a.dlssFrames) v.dlssMs = (b.dlssMs - a.dlssMs) / (double)n;
     const NrCost nc = MeasureNr(a.nr, b.nr);
     v.fsr = dlaa::GetUpscalerSwitch() == 1;
     v.dlss5 = nc.valid || (Cfg().dlaa && nr::FinalOn() && !v.fsr);
     if (nc.valid) v.dlss5Ms = nc.totalMs;
     return v;
+}
+
+// Every frame between the two totals got eye images from the game.
+bool OnTrack(const Totals& a, const Totals& b) {
+    const uint64_t n = b.frames.intervals - a.frames.intervals;
+    return n && b.frames.cpuFrames - a.frames.cpuFrames == n;
+}
+
+void AddRace(RaceTotals& race, const Totals& a, const Totals& b) {
+    race.intervals += b.frames.intervals - a.frames.intervals;
+    race.intervalMs += b.frames.intervalMs - a.frames.intervalMs;
+    if (b.xrRefreshes > a.xrRefreshes) {
+        race.xrRefreshes += b.xrRefreshes - a.xrRefreshes;
+        race.xrRepeated += b.xrRepeated - a.xrRepeated;
+    } else if (a.cumOk && b.cumOk && b.cum.droppedFrames >= a.cum.droppedFrames) {
+        race.cumValid = true;
+        race.cumDropped += b.cum.droppedFrames - a.cum.droppedFrames;
+    }
 }
 
 // The game's adapter: its LUID (NVAPI's GPU, Windows' counters) and its video memory.
@@ -430,7 +458,9 @@ void Tick() {
     NoteAdapter();
     if (!g_on) {
         g_on = true;
-        g_base = g_open = Take(now);
+        g_base = Take(now);
+        g_race = RaceTotals{};
+        g_raceStreak = 0;
         {
             std::lock_guard lock(g_m);
             g_second = Snapshot{};
@@ -440,7 +470,11 @@ void Tick() {
     }
     if (now - g_base.at < 1000) return;
     const Totals cur = Take(now);
-    Snapshot v = Measure(g_base, cur, g_open);
+    if (!OnTrack(g_base, cur))
+        g_raceStreak = 0;
+    else if (++g_raceStreak > kRaceSettleSec)
+        AddRace(g_race, g_base, cur);
+    Snapshot v = Measure(g_base, cur, g_race);
     g_base = cur;
     std::lock_guard lock(g_m);
     g_second = std::move(v);

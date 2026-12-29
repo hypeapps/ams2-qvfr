@@ -7,6 +7,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include "clones.h"
 #include "windscreen.h"
 
 #include <cmath>
@@ -180,6 +181,90 @@ int RunWindscreenDepth() {
     Rel(dev);
     printf("Windscreen glass depth smoke: %s\n", failures ? "FAILED" : "OK");
     return failures ? 1 : 0;
+}
+
+// Called from --clones inside a group with its clones in: the scene's depth behind the engine's view `game` cleared to `value`,
+// the sharpen, then a glass draw. True: the glass drew on a depth texture of the module that holds `value` everywhere, in the
+// viewport and outside it.
+bool GlassDepthIs(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DepthStencilView* game, float value) {
+    using namespace qvfr::windscreen;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Resource> gameRes;
+    ComPtr<ID3D11Texture2D> gameTex;
+    game->GetResource(&gameRes);
+    gameRes.As(&gameTex);
+    D3D11_TEXTURE2D_DESC gd{};
+    gameTex->GetDesc(&gd);
+    const UINT w = gd.Width, h = gd.Height;
+    CD3D11_TEXTURE2D_DESC td(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, 1, D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11Texture2D> color, key, stage;
+    ComPtr<ID3D11RenderTargetView> rt;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &color)) || FAILED(dev->CreateTexture2D(&td, nullptr, &key)) ||
+        FAILED(dev->CreateRenderTargetView(color.Get(), nullptr, &rt)))
+        return false;
+    td = CD3D11_TEXTURE2D_DESC(DXGI_FORMAT_R32_TYPELESS, w, h, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &stage))) return false;
+    // Stand-in shaders: only their addresses count.
+    auto* sharp = reinterpret_cast<ID3D11PixelShader*>(color.Get());
+    auto* glass = reinterpret_cast<ID3D11PixelShader*>(key.Get());
+    constexpr char a[] = "sharp_strength", b[] = "VehicleWindscreen rainControlMap_tex", none[] = "-";
+    OnPixelShaderMade(sharp, a, sizeof(a));
+    OnPixelShaderMade(glass, b, sizeof(b));
+    SetDepth(1);
+    BeginGroup();
+    const D3D11_VIEWPORT vp{float(kX0), float(kY0), float(w - 8), float(h - 8), 0, 1};
+    ctx->ClearDepthStencilView(game, D3D11_CLEAR_DEPTH, value, 0);
+    ID3D11RenderTargetView* bound[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {rt.Get()};
+    ID3D11DepthStencilView* depth = game;
+    if (!qvfr::clones::MapTargets(ctx, 1, rt.GetAddressOf(), game, bound, &depth, nullptr)) depth = game, bound[0] = rt.Get();  // as quad's hook
+    ctx->OMSetRenderTargets(1, bound, depth);
+    ctx->RSSetViewports(1, &vp);
+    ComPtr<ID3D11DepthStencilView> scene, drawn;
+    ctx->OMGetRenderTargets(0, nullptr, &scene);
+    struct Args {
+        ID3D11DeviceContext* ctx;
+        ComPtr<ID3D11DepthStencilView>* out;
+    } args{ctx, &drawn};
+    const auto note = [](void* p) {
+        Args& x = *static_cast<Args*>(p);
+        x.ctx->OMGetRenderTargets(0, nullptr, x.out->ReleaseAndGetAddressOf());
+    };
+    OnPixelShaderSet(sharp);
+    bool ok = !OnDraw(ctx, note, &args);
+    OnPixelShaderSet(glass);
+    ok = OnDraw(ctx, note, &args) && drawn && drawn != scene && ok;
+    if (ok) {
+        ComPtr<ID3D11Resource> res;
+        ComPtr<ID3D11Texture2D> tex;
+        drawn->GetResource(&res);
+        res.As(&tex);
+        D3D11_DEPTH_STENCIL_VIEW_DESC vd{};
+        drawn->GetDesc(&vd);
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        const UINT slice = vd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY ? vd.Texture2DArray.FirstArraySlice : 0;
+        ctx->CopySubresourceRegion(stage.Get(), 0, 0, 0, 0, tex.Get(), D3D11CalcSubresource(0, slice, d.MipLevels), nullptr);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        ok = SUCCEEDED(ctx->Map(stage.Get(), 0, D3D11_MAP_READ, 0, &m));
+        if (ok) {
+            float lo = 9, hi = -9;
+            for (UINT y = 0; y < h; ++y)
+                for (UINT x = 0; x < w; ++x) {
+                    const float v = reinterpret_cast<const float*>(static_cast<const BYTE*>(m.pData) + (size_t)y * m.RowPitch)[x];
+                    lo = std::fmin(lo, v), hi = std::fmax(hi, v);
+                }
+            ctx->Unmap(stage.Get(), 0);
+            ok = std::fabs(lo - value) < 1e-6f && std::fabs(hi - value) < 1e-6f;
+            if (!ok) printf("  the glass's depth is %.3f to %.3f, the scene's %.3f\n", lo, hi, value);
+        }
+    }
+    EndGroup();
+    OnPixelShaderSet(nullptr);
+    SetDepth(-1);
+    OnPixelShaderMade(sharp, none, sizeof(none));
+    OnPixelShaderMade(glass, none, sizeof(none));
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    return ok;
 }
 
 // Called from --clones in and outside the SR post pass, with radius 1 and 0: the scene's depth cleared to zero after

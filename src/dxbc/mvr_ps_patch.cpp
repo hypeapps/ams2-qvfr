@@ -4,91 +4,14 @@
 #include <cstring>
 
 #include "dxbc.h"
+#include "mvr_eyes.h"
+#include "tokens.h"
 
 namespace qvfr::dxbc {
+
+using namespace tokens;
+
 namespace {
-
-// Shader model 4/5 token format (d3d11TokenizedProgramFormat.hpp).
-enum : uint32_t {
-    kOpAnd = 0x01,
-    kOpDiv = 0x0E,
-    kOpElse = 0x12,
-    kOpEndIf = 0x15,
-    kOpIf = 0x1F,
-    kOpIeq = 0x20,
-    kOpLd = 0x2D,
-    kOpLdMs = 0x2E,
-    kOpMad = 0x32,
-    kOpMin = 0x33,
-    kOpCustomData = 0x35,
-    kOpMov = 0x36,
-    kOpMovc = 0x37,
-    kOpMul = 0x38,
-    kOpResinfo = 0x3D,
-    kOpSample = 0x45,
-    kOpSampleD = 0x49,
-    kOpSampleB = 0x4A,
-    kOpUmin = 0x54,
-    kOpUtof = 0x56,
-    kOpDclResource = 0x58,
-    kOpDclConstantBuffer = 0x59,
-    kOpDclInputPs = 0x62,
-    kOpDclInputPsSgv = 0x63,
-    kOpDclInputPsSiv = 0x64,
-    kOpDclOutput = 0x65,
-    kOpDclOutputSiv = 0x67,
-    kOpDclTemps = 0x68,
-    kOpDclGlobalFlags = 0x6A,
-    kOpLod = 0x6C,
-    kOpGather4 = 0x6D,
-    kOpSamplePos = 0x6E,
-    kOpSampleInfo = 0x6F,
-    kOpInterfaceCall = 0x78,
-    kOpBufInfo = 0x79,
-    kOpGather4C = 0x7E,
-    kOpGather4Po = 0x7F,
-    kOpGather4PoC = 0x80,
-    kOpDclResourceRaw = 0xA1,
-    kOpDclResourceStructured = 0xA2,
-    kOpEvalSnapped = 0xCB,
-    kOpEvalCentroid = 0xCD,
-};
-enum : uint32_t {
-    kOperandTemp = 0,
-    kOperandInput = 1,
-    kOperandImm32 = 4,
-    kOperandImm64 = 5,
-    kOperandResource = 7,
-    kOperandConstantBuffer = 8,
-};
-constexpr uint32_t kPixelShader = 0;
-constexpr uint32_t kNameRenderTargetArrayIndex = 4;  // D3D_NAME_RENDER_TARGET_ARRAY_INDEX
-constexpr uint32_t kTypeUint32 = 1;
-constexpr uint32_t kInterpolationConstant = 1;
-constexpr uint32_t kTestNonZero = 1u << 18;
-constexpr uint32_t kFloatOne = 0x3F800000;
-constexpr uint32_t kSitTexture = 2;  // D3D_SIT_TEXTURE
-
-constexpr uint32_t Swz(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return a | (b << 2) | (c << 4) | (d << 6); }
-constexpr uint32_t kXyzw = Swz(0, 1, 2, 3);
-// A 4-component operand with a 1D immediate index: mask (destinations) or swizzle (sources).
-constexpr uint32_t Dst(uint32_t type, uint32_t mask) { return 2u | (mask << 4) | (type << 12) | (1u << 20); }
-constexpr uint32_t Src(uint32_t type, uint32_t swz) { return 2u | (1u << 2) | (swz << 4) | (type << 12) | (1u << 20); }
-constexpr uint32_t Select1(uint32_t type, uint32_t comp) { return 2u | (2u << 2) | (comp << 4) | (type << 12) | (1u << 20); }
-constexpr uint32_t kSrcCbXyzw = 0x00208E46;  // cb#[#].xyzw, 2D immediate index
-constexpr uint32_t kSrcCbX = 2u | (2u << 2) | (8u << 12) | (2u << 20);  // cb#[#].x
-constexpr uint32_t kSrcImm1 = 0x00004001;                                // l(a), followed by 1 value
-constexpr uint32_t kSrcImm4 = 0x00004002;    // l(a, b, c, d), followed by 4 values
-
-uint32_t Opcode(uint32_t tok) { return tok & 0x7FF; }
-bool IsDeclaration(uint32_t op) { return (op >= 0x58 && op <= 0x6A) || (op >= 0x8F && op <= 0xA2) || op == 0xCE; }
-
-uint32_t InstrLength(const uint32_t* t, size_t avail) {
-    if (Opcode(t[0]) == kOpCustomData) return avail >= 2 ? t[1] : 0;
-    uint32_t len = (t[0] >> 24) & 0x7F;
-    if (len == 0 && avail >= 2) len = t[1];  // long declarations keep the length in the next token
-    return len;
-}
 
 uint32_t Get32(const uint8_t* p) {
     uint32_t v;
@@ -98,96 +21,6 @@ uint32_t Get32(const uint8_t* p) {
 
 void SetErr(std::string* err, const std::string& msg) {
     if (err) *err = msg;
-}
-
-// One top-level operand of an instruction.
-struct Operand {
-    size_t at = 0, len = 0;  // in tokens, from the instruction start
-    uint32_t type = 0;
-    bool immIndex = false;  // 1D immediate index
-    uint32_t index = 0;
-    uint32_t token = 0;
-    size_t indexAt = 0;  // the index token, from the instruction start (immIndex)
-    bool immIndex2 = false;  // B20 K4: 2D immediate index (cb#[#])
-    uint32_t index2[2] = {};
-};
-
-// Parses operands and finds every register operand with a 1D immediate index, at any depth (relative indices hold
-// operands of their own).
-struct OperandParser {
-    bool error = false;
-    bool relativeInput = false;  // an input register with a relative index
-    // Every input register operand with a 1D immediate index: positions of its token and index token.
-    std::vector<std::pair<size_t, size_t>> inputs;
-
-    size_t Parse(const uint32_t* t, size_t base, size_t avail, Operand* top) {
-        if (avail == 0) return Fail();
-        const uint32_t tok = t[base];
-        size_t n = 1;
-        for (bool ext = (tok >> 31) != 0; ext; ++n) {
-            if (n >= avail) return Fail();
-            ext = (t[base + n] >> 31) != 0;
-        }
-        const uint32_t type = (tok >> 12) & 0xFF;
-        const uint32_t comps = tok & 3;
-        const uint32_t dim = (tok >> 20) & 3;
-        if (top) {
-            top->type = type;
-            top->token = tok;
-        }
-        if (type == kOperandImm32) n += comps == 2 ? 4 : 1;
-        if (type == kOperandImm64) n += comps == 2 ? 8 : 2;
-        if (top && dim == 2 && ((tok >> 22) & 7) == 0 && ((tok >> 25) & 7) == 0 && n + 1 < avail) {
-            top->immIndex2 = true;
-            top->index2[0] = t[base + n];
-            top->index2[1] = t[base + n + 1];
-        }
-        for (uint32_t d = 0; d < dim; ++d) {
-            const uint32_t rep = (tok >> (22 + 3 * d)) & 7;
-            if (d == 0 && dim == 1 && rep == 0) {
-                if (n >= avail) return Fail();
-                if (top) {
-                    top->immIndex = true;
-                    top->index = t[base + n];
-                    top->indexAt = base + n;
-                }
-                if (type == kOperandInput) inputs.emplace_back(base, base + n);
-            } else if (type == kOperandInput && rep != 0) {
-                relativeInput = true;
-            }
-            switch (rep) {
-                case 0: n += 1; break;
-                case 1: n += 2; break;
-                case 2: n += Sub(t, base + n, avail - n); break;
-                case 3: n += 1; n += n <= avail ? Sub(t, base + n, avail - n) : Fail(); break;
-                case 4: n += 2; n += n <= avail ? Sub(t, base + n, avail - n) : Fail(); break;
-                default: return Fail();
-            }
-            if (error) return Fail();
-        }
-        return n <= avail ? n : Fail();
-    }
-    size_t Sub(const uint32_t* t, size_t base, size_t avail) { return Parse(t, base, avail, nullptr); }
-    size_t Fail() {
-        error = true;
-        return 1u << 30;
-    }
-};
-
-// The operands of one instruction (not a declaration). False: cannot parse.
-bool ParseInstruction(const std::vector<uint32_t>& ins, std::vector<Operand>& ops, OperandParser& p) {
-    ops.clear();
-    size_t k = 1;
-    for (bool ext = (ins[0] >> 31) != 0; ext && k < ins.size(); ++k) ext = (ins[k] >> 31) != 0;
-    while (k < ins.size()) {
-        Operand o;
-        o.at = k;
-        o.len = p.Parse(ins.data(), k, ins.size() - k, &o);
-        if (p.error) return false;
-        ops.push_back(o);
-        k += o.len;
-    }
-    return k == ins.size();
 }
 
 enum class TexUse { None, Keep, Texel, Uv, Unsupported };
@@ -295,8 +128,11 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         return R::Refused;
     };
     if (opt.cbSlot > 13) return refuse("cbSlot must be 0..13");
-    if (opt.screenTextures.size() > 32 || opt.texBase + opt.screenTextures.size() > 128)
-        return refuse("bad screen texture slots");
+    if (opt.eyes && opt.viewInput == opt.pairs) return refuse("eyes takes the view number from the vertex shader, with pairs from the slice");
+    if (opt.pairs && !opt.eyes) return refuse("pairs takes eyes");
+    const uint32_t extraViews = opt.eyes ? kEyeViews - 1 : 1;
+    const uint32_t texCount = static_cast<uint32_t>(opt.screenTextures.size());
+    if (texCount > 32 || opt.texBase + texCount * extraViews > 128) return refuse("bad screen texture slots");
     std::vector<Chunk> chunks;
     if (!Parse(code, size, chunks, err)) return R::Refused;
     Chunk* shex = Find(chunks, FourCC('S', 'H', 'E', 'X'));
@@ -369,7 +205,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         } else if (op == kOpDclResource || op == kOpDclResourceRaw || op == kOpDclResourceStructured) {
             if (len < 3 || ((in[pc + 1] >> 20) & 3) != 1) return refuse("unsupported resource declaration");
             const uint32_t reg = in[pc + 2];
-            if (reg >= opt.texBase && reg < opt.texBase + opt.screenTextures.size())
+            if (reg >= opt.texBase && reg < opt.texBase + texCount * extraViews)
                 return refuse(kTexSlotUsed);
             resourceDecls.emplace_back(pc, reg);
             lastResource = pc + len;
@@ -383,6 +219,23 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         pc += len;
     }
     if (!firstInstr) return refuse("no instructions");
+
+    // A screen UV that comes divided from the vertex shader and is scaled here: mul dst, input, screenSpaceDimensions with x
+    // and y of the constant alone. `axes`: for each written component of dst (2 bits each) which of the two it holds.
+    const auto dividedUv = [&](uint32_t token, uint32_t op, const std::vector<Operand>& o, uint32_t& mask, uint32_t& axes) {
+        if (op != kOpMul || o.size() != 3 || (token >> 13 & 1) /* saturate */ || o[0].type != kOperandTemp || !o[0].immIndex) return false;
+        const int k = o[1].type == kOperandInput ? 2 : 1;
+        const Operand &in1 = o[3 - k], &scale = o[k];
+        const int e = constIndex(scale);
+        if (((in1.token >> 2) & 3) != 1 || in1.type != kOperandInput || !in1.immIndex || e < 0 || opt.screenConstants[consts[e].k].name != "screenSpaceDimensions" ||
+            (in1.token >> 31) || (scale.token >> 31) || ((scale.token >> 2) & 3) != 1)
+            return false;
+        mask = (o[0].token >> 4) & 0xF;
+        axes = (scale.token >> 4) & 0xFF;
+        for (uint32_t c = 0; c < 4; ++c)
+            if ((mask >> c & 1) && ((axes >> (2 * c)) & 3) > 1) return false;
+        return mask != 0;
+    };
 
     // Pass 2: screen inputs (divided by their own w) and screen texture reads.
     uint32_t screenMask = 0, texMask = 0, wraps = 0, constMask = 0;
@@ -441,7 +294,21 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
             if (d.reg == r && (d.mask & 0xB) == 0xB) ok = true;
         if (!ok) screenMask &= ~(1u << r);
     }
-    if (!screenMask && !texMask) return R::NotNeeded;
+    EyeConstants eyes;
+    if (opt.eyes) {
+        EyeConstants::Options eo;
+        eo.cbSlot = opt.cbSlot;
+        eo.cameraRow = kMvrPsEyesCameraRow;
+        if (!eyes.Scan(chunks, in, firstInstr, eo, err)) return R::Refused;
+        MvrPsPatchOptions own;
+        own.screenTextures = kEyeRefusedTextures;
+        std::vector<std::pair<uint32_t, uint32_t>> found;
+        if (!ScreenTextureRegs(chunks, own, found, err)) return R::Refused;
+        for (const auto& [slot, k] : found)  // one the caller has a texture of every view for is a screen texture
+            if (std::find(opt.screenTextures.begin(), opt.screenTextures.end(), kEyeRefusedTextures[k]) == opt.screenTextures.end())
+                return refuse("reads " + kEyeRefusedTextures[k]);
+    }
+    if (!screenMask && !texMask && !eyes.Count() && !(opt.eyes && constMask)) return R::NotNeeded;
     if (screenMask && relativeInput) return refuse("relatively indexed inputs");
     for (uint32_t r : evalInputs)
         if (r < 32 && (screenMask & (1u << r))) return refuse("eval_* on a screen input");
@@ -461,7 +328,7 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         anyInput = true;
     }
     MvrPsPatchInfo inf;
-    inf.viewReg = opt.viewInput ? kViewReg : opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
+    inf.viewReg = opt.viewInput ? kViewReg : opt.pairs ? kSliceReg : opt.viewReg ? opt.viewReg : (anyInput ? maxReg + 1 : 0);
     if (inf.viewReg >= 32) return refuse("no free input register");
     for (const auto& e : sig)
         if (e.reg == inf.viewReg) return refuse("input register for the view number already used");
@@ -493,6 +360,9 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
             inf.constantMask |= 1u << consts[e].k;
         }
     inf.constantsDynamic = constsDynamic;
+    const uint32_t eyeTemp = next;  // with eyes: whether it is the right eye, then the eye's constants
+    if (eyes.Count()) next += 1 + eyes.Count();
+    inf.eyeConstants = eyes.Count();
     inf.temps = next - temps;
     inf.screenInputMask = screenMask;
     inf.textureMask = texMask;
@@ -501,7 +371,8 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         if (texMask & (1u << k)) inf.textureRegs[k] = r;
 
     // New declarations.
-    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, opt.cbSlot, kMvrPsRows};
+    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (opt.eyes ? kDynamicIndexed : 0u) | (4u << 24), kSrcCbXyzw, opt.cbSlot,
+                                opt.eyes ? kMvrPsEyesRows : kMvrPsRows};
     // dcl_input_ps_siv constant v#.x, rendertarget_array_index; with viewInput dcl_input_ps constant v#.x
     std::vector<uint32_t> viewDecl = {kOpDclInputPsSiv | (kInterpolationConstant << 11) | (4u << 24),
                                       Dst(kOperandInput, 0x1), inf.viewReg, kNameRenderTargetArrayIndex};
@@ -516,8 +387,10 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
                 if (reg != r) continue;
                 const uint32_t len = InstrLength(&in[at], in.size() - at);
                 std::vector<uint32_t> d(in.begin() + at, in.begin() + at + len);
-                d[2] = opt.texBase + k;
-                texDecls.insert(texDecls.end(), d.begin(), d.end());
+                for (uint32_t v = 0; v < extraViews; ++v) {
+                    d[2] = opt.texBase + v * texCount + k;
+                    texDecls.insert(texDecls.end(), d.begin(), d.end());
+                }
                 break;
             }
             break;
@@ -539,6 +412,43 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
                                       Src(kOperandTemp, Swz(0, 0, 0, 0)), tView,
                                       kSrcCbXyzw, opt.cbSlot, 0,
                                       kSrcImm4, kFloatOne, kFloatOne, 0, 0};
+    // Appends row k of the view's rows: with eyes cb[slot][view.w + k], view.w = 4 * the view number.
+    auto addViewRow = [&](std::vector<uint32_t>& t, uint32_t k) {
+        if (opt.eyes)
+            t.insert(t.end(), {kSrcCbRelXyzw, opt.cbSlot, k, Select1(kOperandTemp, 3), tView});
+        else
+            t.insert(t.end(), {kSrcCbXyzw, opt.cbSlot, k < 2 ? k : kMvrPsConstRow + k - 2});
+    };
+    auto setLength = [](std::vector<uint32_t>& t) { t[0] |= static_cast<uint32_t>(t.size()) << 24; };
+    if (opt.eyes) {
+        // ieq g.y, cb[K].x, l(magic); and g.x, view.x, g.y; and g.x, g.x, l(3); ieq g.yz, g.xx, l(1, 2); ishl g.w, g.x, l(2);
+        // movc so, g.xxxx, the view's row 0, l(1, 1, 0, 0)
+        prologue = {kOpIeq | (8u << 24), Dst(kOperandTemp, 0x2), tView, kSrcCbX, opt.cbSlot, kMvrPsEyesKeyRow, kSrcImm1, kMvrPsMagic,
+                    kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandInput, 0), inf.viewReg,
+                    Select1(kOperandTemp, 1), tView,
+                    kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, kEyeViews - 1,
+                    kOpIeq | (10u << 24), Dst(kOperandTemp, 0x6), tView, Src(kOperandTemp, Swz(0, 0, 0, 0)), tView, kSrcImm4, 0, 1, 2, 0,
+                    kOpIshl | (7u << 24), Dst(kOperandTemp, 0x8), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 2};
+        if (opt.pairs) {
+            // The slice's two bits change places: ushr g.z, g.x, l(1); and g.x, g.x, l(1); ishl g.x, g.x, l(1);
+            // iadd g.x, g.x, g.z, after the third instruction above.
+            const std::vector<uint32_t> swap = {kOpUshr | (7u << 24), Dst(kOperandTemp, 0x4), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpIshl | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, kSrcImm1, 1,
+                                                kOpIadd | (7u << 24), Dst(kOperandTemp, 0x1), tView, Select1(kOperandTemp, 0), tView, Select1(kOperandTemp, 2), tView};
+            prologue.insert(prologue.begin() + 8 + 7 + 7, swap.begin(), swap.end());
+        }
+        std::vector<uint32_t> so = {kOpMovc, Dst(kOperandTemp, 0xF), tSo, Src(kOperandTemp, Swz(0, 0, 0, 0)), tView};
+        addViewRow(so, 0);
+        so.insert(so.end(), {kSrcImm4, kFloatOne, kFloatOne, 0, 0});
+        setLength(so);
+        prologue.insert(prologue.end(), so.begin(), so.end());
+        if (eyes.Count()) {  // and e.x, g.x, l(1)
+            prologue.insert(prologue.end(), {kOpAnd | (7u << 24), Dst(kOperandTemp, 0x1), eyeTemp, Select1(kOperandTemp, 0),
+                                             tView, kSrcImm1, 1});
+            eyes.Prologue(eyeTemp + 1, eyeTemp, prologue);
+        }
+    }
     // B20 K4: each screen constant read into its temp, its masked components from row kMvrPsConstRow + k in the extra
     // view: mov t, cbP[reg]; movc t.<mask>, view.xxxx, cb[slot][row], t
     for (size_t e = 0; e < consts.size(); ++e) {
@@ -546,10 +456,12 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         const uint32_t t = constTemp[e];
         prologue.insert(prologue.end(), {kOpMov | (6u << 24), Dst(kOperandTemp, 0xF), t, kSrcCbXyzw, consts[e].point,
                                          consts[e].reg});
-        prologue.insert(prologue.end(), {kOpMovc | (10u << 24),
-                                         Dst(kOperandTemp, opt.screenConstants[consts[e].k].mask & 0xF), t,
-                                         Src(kOperandTemp, Swz(0, 0, 0, 0)), tView, kSrcCbXyzw, opt.cbSlot,
-                                         kMvrPsConstRow + consts[e].k, Src(kOperandTemp, kXyzw), t});
+        std::vector<uint32_t> movc = {kOpMovc, Dst(kOperandTemp, opt.screenConstants[consts[e].k].mask & 0xF), t,
+                                      Src(kOperandTemp, Swz(0, 0, 0, 0)), tView};
+        addViewRow(movc, 2 + consts[e].k);
+        movc.insert(movc.end(), {Src(kOperandTemp, kXyzw), t});
+        setLength(movc);
+        prologue.insert(prologue.end(), movc.begin(), movc.end());
     }
     for (uint32_t r = 0; r < 32; ++r) {
         if (!(screenMask & (1u << r))) continue;
@@ -589,6 +501,16 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         }
         OperandParser p;
         if (!ParseInstruction(ins, ops, p)) return refuse("cannot parse an instruction");
+        uint32_t uvMask = 0, uvAxes = 0, uvTemp = 0;
+        const bool divided = texMask && dividedUv(ins[0], op, ops, uvMask, uvAxes);
+        if (divided) {
+            uvTemp = ops[0].index;
+            const Operand& v = ops[ops[1].type == kOperandInput ? 1 : 2];
+            MvrPsPatchInfo::DividedInput d{v.index, 4, 4};
+            for (uint32_t c = 0; c < 4; ++c)
+                if (uvMask >> c & 1) ((uvAxes >> (2 * c) & 3) ? d.y : d.x) = (v.token >> (4 + 2 * c)) & 3;
+            inf.dividedInputs.push_back(d);
+        }
         for (const auto& [tokAt, idxAt] : p.inputs) {
             const uint32_t r = ins[idxAt];
             if (r >= 32 || !(screenMask & (1u << r))) continue;
@@ -621,6 +543,11 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
             OperandParser p2;
             if (!ParseInstruction(ins, ops, p2)) return refuse("cannot parse a rewritten instruction");
         }
+        if (eyes.Count()) {
+            if (!eyes.Rewrite(ins, err)) return R::Refused;
+            OperandParser p3;
+            if (!ParseInstruction(ins, ops, p3)) return refuse("cannot parse a rewritten instruction");
+        }
         int tex = -1;
         size_t texOp = 0;
         for (size_t i = 0; i < ops.size(); ++i)
@@ -631,18 +558,22 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
         const TexUse use = tex >= 0 ? UseOf(op) : TexUse::None;
         if (use != TexUse::Texel && use != TexUse::Uv) {
             res.insert(res.end(), ins.begin(), ins.end());
+            if (divided) {  // mad dst, dst, so.<axis>, so.<axis + 2>
+                res.insert(res.end(), {kOpMad | (9u << 24), Dst(kOperandTemp, uvMask), uvTemp, Src(kOperandTemp, kXyzw), uvTemp,
+                                       Src(kOperandTemp, uvAxes), tSo, Src(kOperandTemp, uvAxes | 0xAA), tSo});
+            }
             continue;
         }
         // if_nz view; [mul uv, coord, cb[1]]; the instruction on the extra view's texture; else; as it was; endif
         std::vector<uint32_t> alt = ins;
         alt[ops[texOp].indexAt] = opt.texBase + static_cast<uint32_t>(tex);
         res.insert(res.end(), {kOpIf | kTestNonZero | (3u << 24), Select1(kOperandTemp, 0), tView});
-        if (use == TexUse::Uv) {
+        if (use == TexUse::Uv && !(opt.unscaled >> tex & 1)) {
             if (ops.size() < 2) return refuse("sample without coordinates");
             const Operand& c = ops[1];
             std::vector<uint32_t> mul = {kOpMul, Dst(kOperandTemp, 0xF), tUv};
             mul.insert(mul.end(), ins.begin() + c.at, ins.begin() + c.at + c.len);
-            mul.insert(mul.end(), {kSrcCbXyzw, opt.cbSlot, 1});
+            addViewRow(mul, 1);
             if (mul.size() > 127) return refuse("instruction too long");
             mul[0] |= static_cast<uint32_t>(mul.size()) << 24;
             res.insert(res.end(), mul.begin(), mul.end());
@@ -654,7 +585,23 @@ MvrPsPatchResult PatchPsForMvr(const void* code, size_t size, const MvrPsPatchOp
             alt = std::move(a);
             ++inf.scaled;
         }
-        res.insert(res.end(), alt.begin(), alt.end());
+        if (opt.eyes) {
+            // if_nz view == 1; its texture; else; if_nz view == 2; its texture; else; view 3's; endif; endif
+            OperandParser p4;
+            if (!ParseInstruction(alt, ops, p4)) return refuse("cannot parse a rewritten instruction");
+            size_t at = 0;
+            for (const Operand& o : ops)
+                if (o.type == kOperandResource) at = o.indexAt;
+            for (uint32_t v = 1; v <= extraViews; ++v) {
+                if (v < extraViews) res.insert(res.end(), {kOpIf | kTestNonZero | (3u << 24), Select1(kOperandTemp, v), tView});
+                alt[at] = opt.texBase + (v - 1) * texCount + static_cast<uint32_t>(tex);
+                res.insert(res.end(), alt.begin(), alt.end());
+                if (v < extraViews) res.push_back(kOpElse | (1u << 24));
+            }
+            res.insert(res.end(), extraViews - 1, kOpEndIf | (1u << 24));
+        } else {
+            res.insert(res.end(), alt.begin(), alt.end());
+        }
         res.push_back(kOpElse | (1u << 24));
         res.insert(res.end(), ins.begin(), ins.end());
         res.push_back(kOpEndIf | (1u << 24));

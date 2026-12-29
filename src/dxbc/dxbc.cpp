@@ -213,6 +213,53 @@ Chunk WriteSignature(uint32_t fourcc, const std::vector<SigElement>& elements) {
     return c;
 }
 
+bool ReadConstantVariables(std::vector<Chunk>& chunks, std::vector<ConstantVariable>& out, std::string* err) {
+    out.clear();
+    if (err) err->clear();
+    const Chunk* rdef = Find(chunks, FourCC('R', 'D', 'E', 'F'));
+    if (!rdef) return false;
+    const auto& d = rdef->data;
+    if (d.size() < 28) return SetErr(err, "reflection chunk too small"), false;
+    const uint32_t cbCount = Get32(d.data()), cbOffset = Get32(d.data() + 4);
+    const uint32_t bindCount = Get32(d.data() + 8), bindOffset = Get32(d.data() + 12), target = Get32(d.data() + 16);
+    const uint32_t major = (target >> 8) & 0xFF, minor = target & 0xFF;
+    const size_t bindStride = major == 5 && minor >= 1 ? 40 : 32, varStride = major >= 5 ? 40 : 24;
+    if (bindOffset + bindStride * bindCount > d.size() || cbOffset + 24ull * cbCount > d.size())
+        return SetErr(err, "reflection out of range"), false;
+    auto name = [&](uint32_t off) {
+        if (off >= d.size()) return std::string();
+        const auto* s = reinterpret_cast<const char*>(d.data() + off);
+        return std::string(s, strnlen(s, d.size() - off));
+    };
+    for (uint32_t c = 0; c < cbCount; ++c) {
+        const uint8_t* cb = d.data() + cbOffset + 24 * c;
+        const uint32_t varCount = Get32(cb + 4), varOffset = Get32(cb + 8);
+        if (Get32(cb + 20) != 0) continue;  // D3D_CT_CBUFFER only
+        ConstantVariable v;
+        v.buffer = name(Get32(cb));
+        bool bound = false;
+        for (uint32_t i = 0; i < bindCount; ++i) {
+            const uint8_t* b = d.data() + bindOffset + bindStride * i;
+            if (Get32(b + 4) != 0 /* D3D_SIT_CBUFFER */ || name(Get32(b)) != v.buffer) continue;
+            v.slot = Get32(b + 20);
+            bound = true;
+        }
+        if (!bound) continue;
+        if (varOffset + varStride * varCount > d.size()) return SetErr(err, "reflection out of range"), false;
+        for (uint32_t k = 0; k < varCount; ++k) {
+            const uint8_t* var = d.data() + varOffset + varStride * k;
+            const uint32_t type = Get32(var + 16);
+            v.name = name(Get32(var));
+            v.start = Get32(var + 4);
+            v.size = Get32(var + 8);
+            v.used = (Get32(var + 12) & 2) != 0;                                    // D3D_SVF_USED
+            v.columnMajor = type + 4 <= d.size() && (Get32(d.data() + type) & 0xFFFF) == 3;  // D3D_SVC_MATRIX_COLUMNS
+            if (v.size) out.push_back(v);
+        }
+    }
+    return true;
+}
+
 bool HasOutputSystemValue(const void* code, size_t size, uint32_t systemValue) {
     std::vector<Chunk> chunks;
     if (!Parse(code, size, chunks, nullptr)) return false;

@@ -54,10 +54,17 @@
 //                                     CPhase3Render with MVR, view 1 against focus's own forward pass; the patched VS
 //                                     and PS, the copy-in of focus's clones) on an NVIDIA D3D11 device
 //                                     (mvr_forward_smoke.cpp)
-//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass or --mvr-forward: the views by instancing on the
+//   --four-views                      without SteamVR and without the proxy DLL: outer L's passes with outer and focus of
+//                                     both eyes against each eye's own passes, and what ends them (four_views_smoke.cpp)
+//   --part images|displays|velocity|forward-stops|stops|NAME  with --four-views: only the comparison of every layout, only the
+//                                     cockpit displays, only outer R's velocity pass, only what ends the forward pass or the others, or only the
+//                                     layouts whose name contains NAME
+//   --instancing nvidia|amd           with --mvr-vs, --mvr-ps, --mvr-pass, --mvr-forward or --four-views: by instancing on the
 //                                     first card of that vendor (NVIDIA: [mvr] mode=instancing, AMD: the default mode)
 //   --mvr-motion                      without SteamVR and without the proxy DLL: the focus motion vectors from outer's
 //                                     (B10) against a clip-space reference on a D3D11 device (mvr_motion_smoke.cpp)
+//   --mvr-lock                        without SteamVR and without the proxy DLL: the MVR view switch with multithread
+//                                     protection on and a second thread at the context (mvr_lock_smoke.cpp)
 //   --framegen-warp                   without SteamVR and without the proxy DLL: the generated frame's picture on
 //                                     a WARP device (framegen_warp_smoke.cpp)
 //   --framegen-replay <file> [out]    without SteamVR and without the proxy DLL: the frames of a capture ([debug]
@@ -81,6 +88,8 @@
 //                                     its settings file (vectorxr_switch_smoke.cpp)
 //   --dlaa-displays                   without SteamVR and without the proxy DLL: the displays pass after DLSS SR
 //                                     (CSDisplays) against a CPU reference on a D3D11 device (dlaa_displays_smoke.cpp)
+//   --eye-consts                      without SteamVR and without the proxy DLL: the probe that compares the two eyes'
+//                                     constant buffers, on made-up eyes on a D3D11 device (eye_consts_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
 //                                     (CSDilate) against a CPU reference on a D3D11 device (windscreen_smoke.cpp)
 //   --fixation-depth                  without SteamVR and without the proxy DLL: the scene depth for an entry's
@@ -102,6 +111,10 @@
 //   --perf-overlay                    without SteamVR and without the proxy DLL: the performance overlay's picture
 //                                     from synthetic values (perf_overlay_smoke.cpp; QVFR_PERF_BMP=<prefix> saves it)
 //   --xr-gaze-layers                  without SteamVR: which implicit OpenXR layers move below ours (test manifests)
+//   --gaze-sync                       without SteamVR and without the proxy DLL: when the layer syncs for the gaze, on
+//                                     made-up runtimes (gaze_sync_smoke.cpp)
+//   --gaze-thread                     without SteamVR and without the proxy DLL: the gaze lookup on its own thread
+//                                     (gaze_thread_smoke.cpp)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
 //   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
@@ -141,14 +154,18 @@
 
 #include "smoke_device.h"
 #include "clones.h"
+#include "mvr_pass.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
 #include "common.h"
+#include "dlaa.h"
 #include "ini_config.h"
 #include "compose.h"
 
 int RunSunFx();  // sun_fx_smoke.cpp
 bool g_smokeInstancing = false;  // smoke_device.h
+const char* g_smokePart = "";    // smoke_device.h
+bool g_smokeFourInstances = false;  // smoke_device.h
 bool g_smokeProtect = false;     // smoke_device.h
 UINT g_smokeVendor = 0;
 int RunMvrVs();  // mvr_vs_smoke.cpp
@@ -156,9 +173,12 @@ int RunMvrPs();  // mvr_ps_smoke.cpp
 int RunPsPatchDir(const char* dir);  // mvr_ps_smoke.cpp (B20 K4)
 int RunMvrPass();  // mvr_pass_smoke.cpp
 int RunMvrForward();  // mvr_forward_smoke.cpp
+int RunFourViewsSmoke();  // four_views_smoke.cpp
 int RunTaaFix();  // taa_fix_smoke.cpp
+int RunEyeConsts();  // eye_consts_smoke.cpp
 int RunJitterSeq();  // jitter_seq_smoke.cpp
 int RunMvrMotion();  // mvr_motion_smoke.cpp
+int RunMvrLock();    // mvr_lock_smoke.cpp
 int RunFramegenInputs();  // framegen_inputs_smoke.cpp
 int RunFramegenWarp();  // framegen_warp_smoke.cpp
 int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
@@ -172,6 +192,7 @@ int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
 int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
+bool GlassDepthIs(ID3D11Device*, ID3D11DeviceContext*, ID3D11DepthStencilView*, float);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -1592,6 +1613,7 @@ int RunClones() {
     ctx->PSSetShaderResources(0, 2, none);
     // O1 map cache (after the proof groups): in a focus group C's view (no clone) bound twice, the second time without the lock; then A's
     // original view with C's (translated: never from the cache) and C's again (from the cache).
+    cl::SetMapCache(1);
     {
         uint64_t h0 = 0, m0 = 0, h1 = 0, m1 = 0;
         bool watching = true;
@@ -1636,10 +1658,77 @@ int RunClones() {
         }
         cl::EndGroup(ctx);
         expect(translated, "map cache: A's original view still translated to its clone");
+        expect(cl::GetMapCache() == 1 || watching, "map cache mode 1 for this part");
         expect(watching || (h1 - h0 == 2 && m1 - m0 == 2),
                "map cache: C's view bound again without the lock (2 of 4 binds), A's through the lock");
         printf("Clones map cache: %s group, binds without the lock %llu, locked %llu\n", watching ? "watching" : "plain",
                (unsigned long long)(h1 - h0), (unsigned long long)(m1 - m0));
+    }
+    uint64_t mapMis0 = 0, mapChk0 = 0;  // scenarios 2 to 5 run with the view cache checked through the lock (mode 3)
+    // View cache (clones_map_cache 2): C's view, known to map to itself, binds without the lock in the next focus group
+    // and in a second outer group; A's original is translated; a view made at C's address takes the lock again; mode 3
+    // checks its hits through the lock without a mismatch; the device hooks see a view made.
+    {
+        cl::SetMapCache(2);
+        ID3D11ShaderResourceView* cv[1] = {srvC};
+        ID3D11ShaderResourceView* nil[2] = {};
+        uint64_t h0 = 0, m0 = 0, h1 = 0, m1 = 0, h2 = 0, m2 = 0, h3 = 0, m3 = 0;
+        bool watching = cl::TestMapCache(h0, m0);
+        cl::BeginGroup(ctx, cl::Focus);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::EndGroup(ctx);
+        cl::BeginGroup(ctx, cl::Focus);
+        watching |= cl::TestMapCache(h0, m0);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::TestMapCache(h1, m1);
+        ctx->PSSetShaderResources(0, 1, &srvA);
+        ID3D11ShaderResourceView* got = nullptr;
+        ctx->PSGetShaderResources(0, 1, &got);
+        const bool translated = got && got == A.at<ID3D11ShaderResourceView*>(0x70);
+        if (got) got->Release();
+        cl::TestMapCache(h2, m2);
+        cl::TestViewMade(srvC);
+        ctx->PSSetShaderResources(1, 1, cv);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::TestMapCache(h3, m3);
+        cl::EndGroup(ctx);
+        expect(!watching, "view cache: no watching group");
+        expect(h1 - h0 == 1 && m1 == m0, "view cache: C's view in the next focus group without the lock");
+        expect(translated && m2 == m1 + 1, "view cache: A's original translated through the lock");
+        expect(m3 - m2 == 1 && h3 - h2 == 1, "view cache: a view made at C's address takes the lock once");
+        uint64_t o0 = 0, o1 = 0, l0 = 0, l1 = 0;
+        cl::BeginGroup(ctx, cl::Outer);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::EndGroup(ctx);
+        cl::BeginGroup(ctx, cl::Outer);
+        cl::TestMapCache(o0, l0);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::TestMapCache(o1, l1);
+        cl::EndGroup(ctx);
+        expect(o1 - o0 == 1 && l1 == l0, "view cache: C's view in the second outer group without the lock");
+        cl::SetMapCache(3);
+        const uint64_t x0 = cl::MapMismatches();
+        cl::BeginGroup(ctx, cl::Focus);
+        ctx->PSSetShaderResources(1, 1, cv);
+        ID3D11ShaderResourceView* ac[2] = {srvA, srvC};
+        ctx->PSSetShaderResources(0, 2, ac);
+        cl::EndGroup(ctx);
+        cl::BeginGroup(ctx, cl::Outer);
+        ctx->PSSetShaderResources(1, 1, cv);
+        cl::EndGroup(ctx);
+        expect(cl::MapMismatches() == x0, "view cache mode 3: no mismatch");
+        cl::SetMapCache(3);
+        mapMis0 = cl::MapMismatches();
+        mapChk0 = cl::MapChecked();
+        ctx->PSSetShaderResources(0, 2, nil);
+        const uint64_t made0 = cl::TestViewsMade();
+        ID3D11ShaderResourceView* extra = srv(texC);
+        expect(cl::TestViewsMade() == made0 + 1, "the device hooks see a view made");
+        if (extra) extra->Release();
+        printf("Clones view cache: next group %s, outer %s, after a view made at its address %s, mode 3 mismatches "
+               "%llu, views made seen %llu\n",
+               h1 - h0 == 1 ? "hit" : "MISS", o1 - o0 == 1 ? "hit" : "MISS", m3 - m2 == 1 ? "locked once" : "WRONG",
+               (unsigned long long)(cl::MapMismatches() - x0), (unsigned long long)(cl::TestViewsMade() - made0));
     }
     // An object destroyed inside a focus group gets its originals back at once; the list is watched again.
     cl::OnFrameStart(ctx, true);
@@ -1927,6 +2016,18 @@ int RunClones() {
     };
     cl::WantArray(texG);
     expect(!cl::IsArray(G.at<ID3D11Resource*>(0x58)), "B17: no array before the frame start");
+    // View cache: G's old SRV is noted as mapping to itself in an outer group before the array replaces G.
+    {
+        uint64_t h0 = 0, m0 = 0, h1 = 0, m1 = 0;
+        cl::BeginGroup(ctx, cl::Outer);
+        ctx->PSSetShaderResources(0, 1, &srvG);
+        cl::TestMapCache(h0, m0);
+        ctx->PSSetShaderResources(0, 1, &srvG);
+        cl::TestMapCache(h1, m1);
+        ctx->PSSetShaderResources(0, 2, none);
+        cl::EndGroup(ctx);
+        expect(h1 - h0 == 1 && m1 == m0, "B17 view cache: G's old SRV from the cache before the array");
+    }
     cl::OnFrameStart(ctx, true);
     ID3D11Texture2D* arrTex = G.at<ID3D11Texture2D*>(0x58);
     expect(arrTex != texG && cl::IsArray(arrTex) && arraySize(arrTex) == 2 && size(arrTex) == size(texG),
@@ -1945,6 +2046,16 @@ int RunClones() {
     expect(st.arrays == 1 && st.phase == 2 && st.clones[1] == 1 && cloneG && arraySize(cloneG) == 1 &&
                size(cloneG) == std::make_pair(32u, 24u),
            "B17: one array, focus's clone made again (single, 32 x 24)");
+    {
+        cl::BeginGroup(ctx, cl::Outer);
+        ctx->PSSetShaderResources(0, 1, &srvG);
+        ID3D11ShaderResourceView* outerG = nullptr;
+        ctx->PSGetShaderResources(0, 1, &outerG);
+        expect(outerG == srvArr, "B17 view cache: G's old SRV, known as itself before the array, bound as the array's");
+        if (outerG) outerG->Release();
+        ctx->PSSetShaderResources(0, 2, none);
+        cl::EndGroup(ctx);
+    }
     // Outside the groups: a clear through view X goes to slice 0 of the array; the old texture keeps red.
     ctx->ClearRenderTargetView(rtvGX, green);
     uint32_t oldPx = 0;
@@ -2115,6 +2226,285 @@ int RunClones() {
     cl::OnFrameStart(ctx, true);
     expect(cl::TestGet().arrays == 0 && !cl::IsArray(arr3), "slices: no array left");
     cl::Shutdown();
+
+    // Scenario 4c (MVR four views): an array of four slices from the engine's texture and from arrays of two and three
+    // slices, with focus's clones as textures of their own (the G-buffer) and as slices 1 and 2 (the live track map).
+    for (int own = 0; own < 2; ++own)
+        for (UINT from : {1u, 2u, 3u}) {
+            const int before = bad;
+            cl::SetSizes(64, 48, 64, 48, 32, 24);
+            ID3D11Texture2D* texV = tex(64, 48);
+            ID3D11RenderTargetView* rtvV = rtv(texV);
+            FakeObj V;
+            V.at<void*>(0x58) = texV;
+            V.at<void*>(0x80) = rtvV;
+            V.at<const char*>(0xf0) = "Fake V";
+            V.at<uint16_t>(0x68) = 64;
+            V.at<uint16_t>(0x6a) = 48;
+            cl::TestRegister(false, &V);
+            for (int f = 0; f < 17; ++f) {
+                cl::OnFrameStart(ctx, true);
+                if (f == 16) break;
+                cl::BeginGroup(ctx, cl::Outer);
+                ctx->ClearRenderTargetView(rtvV, green);
+                cl::EndGroup(ctx);
+                cl::BeginGroup(ctx, cl::Focus);
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), blue);
+                cl::EndGroup(ctx);
+            }
+            expect(cl::TestGet().phase == 2 && cl::TestGet().clones[1] == 1, "four slices: ready with V's focus clone");
+            if (from > 1) {
+                cl::WantArray(texV, from);
+                cl::OnFrameStart(ctx, true);
+                cl::WantTwin(V.at<ID3D11Texture2D*>(0x58));
+                cl::OnFrameStart(ctx, true);
+                expect(arraySize(V.at<ID3D11Texture2D*>(0x58)) == from, "four slices: the smaller array first");
+            }
+            ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), red);  // what slice 0 has to keep
+            ID3D11Texture2D* const small4 = V.at<ID3D11Texture2D*>(0x58);
+            // Outer R's own copy: a texture of its own, or slice 2 of the array of four slices.
+            ID3D11Texture2D* taken = tex(64, 48);
+            const auto right = [&](ID3D11Texture2D* shared, bool sliced) {
+                cl::WantRight(shared);
+                expect(!cl::RightOf(shared), "outer R's copy: made at the frame start");
+                cl::OnFrameStart(ctx, true);
+                UINT slice = 9;
+                ID3D11Texture2D* const own2 = cl::RightOf(shared, &slice);
+                expect(own2 && (sliced ? own2 == shared && slice == cl::kRightSlice : own2 != shared && slice == 0), "outer R's copy: there");
+                if (!own2) return;
+                ID3D11ShaderResourceView *view = nullptr, *got = nullptr, *none = nullptr;
+                const CD3D11_SHADER_RESOURCE_VIEW_DESC like(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1);  // as the engine's
+                expect(SUCCEEDED(dev->CreateShaderResourceView(shared, &like, &view)), "outer R's copy: a view");
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), red);
+                cl::BeginGroup(ctx, cl::Outer);
+                ctx->PSSetShaderResources(0, 1, &view);
+                const auto boundTo = [&](ID3D11Texture2D* t, UINT s) {
+                    ctx->PSGetShaderResources(0, 1, &got);
+                    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+                    if (got) got->GetDesc(&d);
+                    const bool ok = got && resOf(got) == t && (d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice : 0) == s;
+                    if (got) got->Release();
+                    return ok;
+                };
+                cl::SetRight(ctx, true);
+                expect(cl::RightIn() && boundTo(own2, slice), "outer R's copy: the bound view goes to it");
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), blue);
+                ctx->PSSetShaderResources(0, 1, &none);
+                ctx->PSSetShaderResources(0, 1, &view);
+                expect(boundTo(own2, slice), "outer R's copy: a bind goes to it");
+                ctx->CopyResource(taken, shared);
+                cl::SetRight(ctx, false);
+                expect(!cl::RightIn() && boundTo(shared, 0), "outer R's copy: outer L's view is back");
+                ctx->PSSetShaderResources(0, 1, &none);
+                cl::EndGroup(ctx);
+                expect(slicePixel(shared, 0) == 0xFF0000FFu && slicePixel(own2, slice) == 0xFFFF0000u && pixel(taken) == 0xFFFF0000u,
+                       "outer R's copy: written and read, the shared texture kept");
+                expect(sliced || cl::Original(own2) == shared, "outer R's copy: its original");
+                view->Release();
+            };
+            if (from == 1) right(small4, false);
+            cl::WantFourSlices(small4, own != 0);
+            expect(V.at<void*>(0x58) == small4, "four slices: nothing changes before the frame start");
+            cl::OnFrameStart(ctx, true);
+            ID3D11Texture2D* const arr4 = V.at<ID3D11Texture2D*>(0x58);
+            expect(arr4 != texV && arr4 != small4 && cl::IsArray(arr4) && arraySize(arr4) == 4 && size(arr4) == size(texV) &&
+                       cl::TestGet().arrays == 1 && resOf(V.at<void*>(0x80)) == arr4,
+                   "four slices: one array of four slices in the fields");
+            expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: slice 0 keeps the contents");
+            expect(cl::IsScratchArray(arr4) == (own != 0) && !cl::IsScratchArray(texV), "four slices: scratch or not");
+            cl::WantTwin(arr4);
+            cl::OnFrameStart(ctx, true);
+            expect(cl::HasTwin(arr4), "four slices: focus R's twin");
+            // What the pass writes into the slices from 1 on, and focus's own groups.
+            ID3D11RenderTargetView* rest = nullptr;
+            const CD3D11_RENDER_TARGET_VIEW_DESC rd(D3D11_RTV_DIMENSION_TEXTURE2DARRAY, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1, 3);
+            const float grey[4] = {0.0f, 1.0f, 1.0f, 1.0f};
+            expect(SUCCEEDED(dev->CreateRenderTargetView(arr4, &rd, &rest)), "four slices: a view of slices 1 to 3");
+            {
+                cl::RawScope raw;
+                if (rest) ctx->ClearRenderTargetView(rest, grey);
+            }
+            ID3D11Texture2D* eyeTex[2] = {};
+            for (int eye = 0; eye < 2; ++eye) {
+                cl::SetFocusEye(eye);
+                expect(cl::FocusEye() == eye, "four slices: the focus eye that is set");
+                eyeTex[eye] = cl::CloneOf(arr4, cl::Focus);
+                cl::BeginGroup(ctx, cl::Focus);
+                ctx->ClearRenderTargetView(V.at<ID3D11RenderTargetView*>(0x80), eye ? green : blue);
+                cl::EndGroup(ctx);
+            }
+            cl::SetFocusEye(0);
+            const uint32_t kL = 0xFFFF0000u, kR = 0xFF00FF00u, kPass = 0xFFFFFF00u;
+            if (own)
+                expect(eyeTex[0] && eyeTex[1] && eyeTex[0] != arr4 && eyeTex[1] != arr4 && eyeTex[0] != eyeTex[1] &&
+                           size(eyeTex[0]) == std::make_pair(32u, 24u) && size(eyeTex[1]) == std::make_pair(32u, 24u) &&
+                           pixel(eyeTex[0]) == kL && pixel(eyeTex[1]) == kR && slicePixel(arr4, 1) == kPass &&
+                           slicePixel(arr4, 2) == kPass && slicePixel(arr4, 3) == kPass,
+                       "four slices, own clones: focus writes its textures, slices 1 to 3 keep the pass's images");
+            else
+                expect(eyeTex[0] == arr4 && eyeTex[1] == arr4 && cl::FocusSlice(arr4, 0) == 1 &&
+                           cl::FocusSlice(arr4, 1) == 3 && slicePixel(arr4, 1) == kL && slicePixel(arr4, 3) == kR &&
+                           slicePixel(arr4, 2) == kPass,
+                       "four slices: focus L writes slice 1, focus R slice 3, slice 2 keeps the pass's image");
+            expect(slicePixel(arr4, 0) == 0xFF0000FFu, "four slices: focus leaves slice 0");
+            right(arr4, true);
+            cl::DropRight();
+            expect(!cl::RightOf(arr4), "outer R's copy: dropped");
+            taken->Release();
+            // Asked again: the same array stays.
+            cl::WantFourSlices(arr4, own != 0);
+            cl::OnFrameStart(ctx, true);
+            expect(V.at<void*>(0x58) == arr4, "four slices: the array stays when asked for again");
+            if (rest) rest->Release();
+            cl::TestDestroy(false, &V);
+            expect(V.at<void*>(0x58) == texV && V.at<void*>(0x80) == rtvV, "four slices: the engine's own back at the destroy");
+            cl::OnFrameStart(ctx, true);
+            expect(cl::TestGet().arrays == 0 && !cl::IsArray(arr4) && !cl::IsScratchArray(arr4) && cl::TestGet().leaks == 0,
+                   "four slices: no array left");
+            cl::Shutdown();
+            rtvV->Release();
+            texV->Release();
+            if (bad != before) printf("  four slices: from %u slice%s, %s clones\n", from, from > 1 ? "s" : "", own ? "own" : "slices as");
+        }
+
+    // Scenario 4d (MVR four views): the windscreen glass in outer L's and outer R's group. The scene's depth is a texture of the
+    // engine, then an array of four slices whose slice 2 is outer R's own; the glass must test the depth of its own eye.
+    {
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        const CD3D11_TEXTURE2D_DESC zd(DXGI_FORMAT_R32_TYPELESS, 64, 48, 1, 1, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC zv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT);
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC zs(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_FLOAT, 0, 1);
+        ID3D11Texture2D* texZ = nullptr;
+        ID3D11DepthStencilView* dsvZ = nullptr;
+        ID3D11ShaderResourceView* srvZ = nullptr;
+        expect(SUCCEEDED(dev->CreateTexture2D(&zd, nullptr, &texZ)) && SUCCEEDED(dev->CreateDepthStencilView(texZ, &zv, &dsvZ)) &&
+                   SUCCEEDED(dev->CreateShaderResourceView(texZ, &zs, &srvZ)),
+               "glass: the scene's depth");
+        FakeObj Z, RZ;
+        void* arrZ[1] = {dsvZ};
+        Z.at<void*>(0x58) = texZ;
+        Z.at<void*>(0x70) = srvZ;
+        Z.at<const char*>(0xf0) = "Fake Z";
+        Z.at<uint16_t>(0x68) = 64;
+        Z.at<uint16_t>(0x6a) = 48;
+        RZ.at<uint16_t>(0x24) = 64;
+        RZ.at<uint16_t>(0x26) = 48;
+        RZ.at<uint16_t>(0x64) = 1;
+        RZ.at<void**>(0x90) = arrZ;
+        RZ.at<const char*>(0xb8) = "Fake RT Z";
+        cl::TestRegister(false, &Z);
+        cl::TestRegister(true, &RZ);
+        const auto depthView = [&] { return static_cast<ID3D11DepthStencilView*>(arrZ[0]); };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                ctx->ClearDepthStencilView(depthView(), D3D11_CLEAR_DEPTH, 1, 0);
+                cl::EndGroup(ctx);
+            }
+        }
+        expect(cl::TestGet().phase == 2, "glass: the clones are ready");
+        const auto glass = [&](bool right, float value) {
+            cl::BeginGroup(ctx, cl::Outer);
+            if (right) cl::SetRight(ctx, true);
+            expect(cl::RightIn() == right, "glass: outer R's copies are in, or not");
+            const bool ok = GlassDepthIs(dev, ctx, depthView(), value);
+            if (right) cl::SetRight(ctx, false);
+            cl::EndGroup(ctx);
+            return ok;
+        };
+        expect(glass(false, 0.25f), "glass: the engine's own depth");
+        cl::WantFourSlices(texZ, true);
+        cl::OnFrameStart(ctx, true);
+        ID3D11Texture2D* const arr4 = Z.at<ID3D11Texture2D*>(0x58);
+        expect(arr4 != texZ && arraySize(arr4) == 4 && resOf(depthView()) == arr4, "glass: the depth is an array of four slices");
+        cl::WantRight(arr4);
+        cl::OnFrameStart(ctx, true);
+        UINT own = 0;
+        expect(cl::RightOf(arr4, &own) == arr4 && own == cl::kRightSlice, "glass: outer R's depth is slice 2");
+        for (const float value : {0.25f, 0.5f}) {
+            expect(glass(false, value), "glass: outer L tests its depth, slice 0");
+            expect(glass(true, value + 0.4f), "glass: outer R tests its own, slice 2");
+        }
+        cl::BeginGroup(ctx, cl::Focus);
+        expect(GlassDepthIs(dev, ctx, depthView(), 0.35f), "glass: focus tests its clone");
+        cl::EndGroup(ctx);
+        cl::DropRight();
+        cl::TestDestroy(true, &RZ);
+        cl::TestDestroy(false, &Z);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::TestGet().leaks == 0, "glass: nothing left");
+        cl::Shutdown();
+        dsvZ->Release();
+        srvZ->Release();
+        texZ->Release();
+    }
+
+    // Scenario 4e (MVR four views): outer R's own copy of outer's smaller clone, dropped. A view made later at the address
+    // of the copy's view is no clone's: its viewport stays as asked.
+    {
+        cl::SetSizes(64, 48, 32, 24, 32, 24);
+        ID3D11Texture2D *texW = tex(64, 48), *texF = tex(64, 48);
+        ID3D11RenderTargetView* rtvW = rtv(texW);
+        FakeObj W;
+        W.at<void*>(0x58) = texW;
+        W.at<void*>(0x80) = rtvW;
+        W.at<const char*>(0xf0) = "Fake W";
+        W.at<uint16_t>(0x68) = 64;
+        W.at<uint16_t>(0x6a) = 48;
+        cl::TestRegister(false, &W);
+        const auto target = [&] { return W.at<ID3D11RenderTargetView*>(0x80); };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                ctx->ClearRenderTargetView(target(), blue);
+                cl::EndGroup(ctx);
+            }
+        }
+        ID3D11Texture2D* const outerW = cl::CloneOf(texW, cl::Outer);
+        expect(outerW && size(outerW) == std::make_pair(32u, 24u), "dropped copy: outer's smaller clone");
+        const int targets = cl::TestGet().targets;
+        cl::WantRight(outerW);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::RightOf(outerW) != nullptr, "dropped copy: outer R's own is there");
+        cl::BeginGroup(ctx, cl::Outer);
+        ID3D11RenderTargetView *bind = target(), *own = nullptr;
+        ctx->OMSetRenderTargets(1, &bind, nullptr);
+        cl::SetRight(ctx, true);  // the bound view goes to the copy
+        viewport(64, 48);
+        ctx->OMGetRenderTargets(1, &own, nullptr);
+        expect(own && resOf(own) == cl::RightOf(outerW) && boundViewport() == std::make_pair(32.0f, 24.0f),
+               "dropped copy: bound while it is in, the original's viewport scaled to it");
+        if (own) own->Release();
+        cl::SetRight(ctx, false);
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        cl::EndGroup(ctx);
+        cl::DropRight();
+        cl::OnFrameStart(ctx, true);
+        ctx->Flush();
+        expect(cl::TestGet().targets == targets, "dropped copy: its views' sizes went with it");
+        std::vector<ID3D11RenderTargetView*> later;  // own is only compared
+        while (later.size() < 256 && (later.empty() || later.back() != own)) later.push_back(rtv(texF));
+        const bool reused = later.back() == own;
+        ctx->OMSetRenderTargets(1, &later.back(), nullptr);
+        cl::BeginGroup(ctx, cl::Outer);
+        viewport(64, 48);
+        expect(boundViewport() == std::make_pair(64.0f, 48.0f), "dropped copy: a later view's viewport stays as asked");
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        cl::EndGroup(ctx);
+        printf("  dropped copy: a later view %s its view's address\n", reused ? "took" : "did not take");
+        for (ID3D11RenderTargetView* v : later)
+            if (v) v->Release();
+        cl::TestDestroy(false, &W);
+        cl::OnFrameStart(ctx, true);
+        cl::Shutdown();
+        rtvW->Release();
+        texW->Release();
+        texF->Release();
+    }
 
     // Scenario 4b (MVR B20 K5): the corner layout, outer 48 x 36 smaller than focus at the game's size 64 x 48 (the
     // identity focus set). J: written by outer and focus; its engine texture becomes a three-slice array whose slice 0
@@ -2422,9 +2812,28 @@ int RunClones() {
     expect(nc == 1 && carryC[0] == T.at<ID3D11Texture2D*>(0x58) && carryD[0] != texT &&
                size((ID3D11Texture2D*)carryD[0]) == std::make_pair(32u, 24u),
            "SR focus: T carried into focus's 32 x 24 clone");
+    // View cache: T's scene clone view maps to itself in the scene phase (from the cache the second time), and after
+    // the TAA draw (post phase) to focus's post clone view.
+    uint64_t srH0 = 0, srM0 = 0, srH1 = 0, srM1 = 0;
+    ctx->PSSetShaderResources(0, 1, &sceneSrvT);
+    const bool srWatching = cl::TestMapCache(srH0, srM0);
+    ctx->PSSetShaderResources(0, 1, &sceneSrvT);
+    cl::TestMapCache(srH1, srM1);
+    expect(srWatching || (srH1 - srH0 == 1 && srM1 == srM0), "SR view cache: the scene clone's view from the cache");
     expect(cl::SceneEnd(ctx) && T.at<void*>(0x58) == carryD[0] && Hst.at<void*>(0x58) == hstPost &&
                devSize(0)[0] == 32 && devSize(0)[1] == 24 && RS.at<uint16_t>(0x24) == 32,
            "SR focus after TAA: focus's clones and size");
+    {
+        ctx->PSSetShaderResources(0, 1, &sceneSrvT);
+        ID3D11ShaderResourceView* postT = nullptr;
+        ctx->PSGetShaderResources(0, 1, &postT);
+        expect(postT && postT != sceneSrvT && postT == T.at<ID3D11ShaderResourceView*>(0x70),
+               "SR view cache: after TAA the scene clone's view goes to focus's post clone view");
+        printf("Clones SR view cache: %s group, post phase %s\n", srWatching ? "watching" : "plain",
+               postT == T.at<ID3D11ShaderResourceView*>(0x70) ? "translated" : "WRONG");
+        if (postT) postT->Release();
+        ctx->PSSetShaderResources(0, 2, none);
+    }
     const UINT winFirst = 1008, winNum = 16;  // D3D11.1 takes multiples of 16 constants only
     if (ctx1) {
         ctx1->PSSetConstantBuffers1(2, 1, &cbFocus, &winFirst, &winNum);
@@ -2647,6 +3056,44 @@ int RunClones() {
         cl::SetFocusEye(0);
         expect(cl::CloneOf(texT, cl::FocusScene) == sceneT0, "K4 SR eye 0: T's shared scene clone");
     }
+    // View cache past the proof groups: in a focus group T's scene clone view maps to itself in the scene phase (from
+    // the cache the second time) and, after the TAA draw, to focus's post clone view (never from the cache).
+    {
+        bool watching = true;
+        for (int f = 0; f < 600 && watching; ++f) {
+            cl::OnFrameStart(ctx, true);
+            cl::BeginGroup(ctx, cl::Outer);
+            cl::SceneEnd(ctx);
+            cl::EndGroup(ctx);
+            cl::BeginGroup(ctx, cl::Focus);
+            uint64_t h = 0, m = 0;
+            watching = cl::TestMapCache(h, m);
+            if (watching) {
+                cl::SceneEnd(ctx);
+                cl::EndGroup(ctx);
+            }
+        }
+        expect(!watching && cl::SceneIn(), "SR view cache: a focus scene group past the proof");
+        ID3D11ShaderResourceView* sceneV = T.at<ID3D11ShaderResourceView*>(0x70);
+        uint64_t h0 = 0, m0 = 0, h1 = 0, m1 = 0;
+        ctx->PSSetShaderResources(0, 1, &sceneV);
+        cl::TestMapCache(h0, m0);
+        ctx->PSSetShaderResources(0, 1, &sceneV);
+        cl::TestMapCache(h1, m1);
+        cl::SceneEnd(ctx);
+        ID3D11ShaderResourceView* postV = T.at<ID3D11ShaderResourceView*>(0x70);
+        ctx->PSSetShaderResources(0, 1, &sceneV);
+        ID3D11ShaderResourceView* boundV = nullptr;
+        ctx->PSGetShaderResources(0, 1, &boundV);
+        const bool postOk = boundV && boundV == postV && postV != sceneV;
+        if (boundV) boundV->Release();
+        ctx->PSSetShaderResources(0, 2, none);
+        cl::EndGroup(ctx);
+        expect(h1 - h0 == 1 && m1 == m0, "SR view cache: the scene clone's view from the cache in the scene phase");
+        expect(postOk, "SR view cache: after TAA the scene clone's view goes to focus's post clone view");
+        printf("Clones SR view cache past the proof: scene phase %s, post phase %s\n",
+               h1 - h0 == 1 ? "hit" : "MISS", postOk ? "translated" : "WRONG");
+    }
     // B20 K5b with DLSS SR: T's focus scene clone as a three-slice array of ours (WantSceneSlices; the clones are made
     // again, learned stays). Focus L's field view draws into slice 1, focus R's twin (the same array) into slice 2;
     // CarryList gives each eye's slice; a focus scene group's copy of T goes to its slice.
@@ -2732,6 +3179,177 @@ int RunClones() {
     cl::EndGroup(ctx);
     expect(T.at<void*>(0x58) == texT && U.at<void*>(0x58) == texU, "SR live: the originals back after the groups");
     cl::Shutdown();
+
+    // Scenario 5b (MVR four views with DLSS SR): outer R's own copies of the scene's depth, made and dropped over and over.
+    // DLSS's carry (dlaa.cpp) keeps views per pair of textures: outer R's depth must reach the view-size textures every time
+    // as it does without the copies, and a dropped copy's pairs must go. kDepths: outer L's, outer R's and focus's pairs
+    // together do not fit into the carry's list.
+    {
+        namespace dl = qvfr::dlaa;
+        constexpr int kDepths = 22, kOwn = 4, kCycles = 20;
+        static int fullWarnings;
+        fullWarnings = 0;
+        qvfr::SetLogEcho([](const char*, const char* line) { fullWarnings += strstr(line, "carried textures is full") != nullptr; });
+        cl::SetSrActive(true);
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        cl::SetSceneSizes(40, 30, 20, 15);
+        const CD3D11_TEXTURE2D_DESC zd(DXGI_FORMAT_R32_TYPELESS, 64, 48, 1, 1, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_DEPTH_STENCIL_VIEW_DESC zv(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT);
+        const CD3D11_SHADER_RESOURCE_VIEW_DESC zs(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R32_FLOAT, 0, 1);
+        std::vector<FakeObj> Z(kDepths);
+        ID3D11Texture2D* texZ[kDepths] = {};
+        ID3D11DepthStencilView* dsvZ[kDepths] = {};
+        ID3D11ShaderResourceView* srvZ[kDepths] = {};
+        bool made = true;
+        for (int i = 0; i < kDepths; ++i) {
+            made = made && SUCCEEDED(dev->CreateTexture2D(&zd, nullptr, &texZ[i])) &&
+                   SUCCEEDED(dev->CreateDepthStencilView(texZ[i], &zv, &dsvZ[i])) &&
+                   SUCCEEDED(dev->CreateShaderResourceView(texZ[i], &zs, &srvZ[i]));
+            Z[i].at<void*>(0x58) = texZ[i];
+            Z[i].at<void*>(0x70) = srvZ[i];
+            Z[i].at<const char*>(0xf0) = "Fake Z";
+            Z[i].at<uint16_t>(0x68) = 64;
+            Z[i].at<uint16_t>(0x6a) = 48;
+            cl::TestRegister(false, &Z[i]);
+        }
+        expect(made, "carry: the depths");
+        cl::TestRegister(false, &Ho);
+        const auto draw = [&](float value) {
+            for (int i = 0; i < kDepths; ++i) ctx->ClearDepthStencilView(dsvZ[i], D3D11_CLEAR_DEPTH, value + (float)i / 256.0f, 0);
+        };
+        for (int f = 0; f < 17; ++f) {
+            cl::OnFrameStart(ctx, true);
+            if (f == 16) break;
+            for (const cl::Set k : {cl::Outer, cl::Focus}) {
+                cl::BeginGroup(ctx, k);
+                draw(0.5f);
+                ctx->OMSetRenderTargets(1, &rtvHo, nullptr);
+                cl::OnOMSetRenderTargets(ctx, 1, &rtvHo, nullptr, nullptr);
+                cl::MarkTaa(ctx);
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                for (int i = 0; i < kDepths; ++i) ctx->PSSetShaderResources(0, 1, &srvZ[i]);  // read after TAA
+                ctx->PSSetShaderResources(0, 1, &noSrv);
+                cl::EndGroup(ctx);
+            }
+        }
+        expect(cl::TestGet().phase == 2, "carry: the clones are ready");
+        // The view-size depths, all texels.
+        const auto viewDepths = [&] {
+            std::vector<float> out;
+            cl::RawScope raw;
+            D3D11_TEXTURE2D_DESC d{};
+            texZ[0]->GetDesc(&d);
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* s = nullptr;
+            if (FAILED(dev->CreateTexture2D(&d, nullptr, &s))) return out;
+            for (int i = 0; i < kDepths; ++i) {
+                ctx->CopyResource(s, texZ[i]);
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if (FAILED(ctx->Map(s, 0, D3D11_MAP_READ, 0, &m))) break;
+                for (UINT y = 0; y < d.Height; ++y) {
+                    const float* row = (const float*)((const uint8_t*)m.pData + y * m.RowPitch);
+                    out.insert(out.end(), row, row + d.Width);
+                }
+                ctx->Unmap(s, 0);
+            }
+            s->Release();
+            return out;
+        };
+        int pairs = 0;
+        // DLSS's place in a group: the carry, then the view-size textures come in.
+        const auto resolve = [&] {
+            pairs = dl::TestCarry(ctx);
+            cl::SceneEnd(ctx);
+        };
+        const auto outerGroup = [&](float value) {  // an eye drawn in its own group
+            cl::BeginGroup(ctx, cl::Outer);
+            draw(value);
+            resolve();
+            cl::EndGroup(ctx);
+            return viewDepths();
+        };
+        // Both eyes drawn in outer L's group, outer R's into its copies, and each eye's carry in its own group.
+        std::vector<float> gotL, gotR;
+        const auto fourViews = [&](float left, float right) {
+            cl::BeginGroup(ctx, cl::Outer);
+            draw(right);  // the textures without a copy: both eyes' (this image)
+            cl::SetRight(ctx, true);
+            draw(right);
+            cl::SetRight(ctx, false);
+            for (int i = 0; i < kDepths; ++i)
+                if (cl::RightOf(cl::CloneOf(texZ[i], cl::OuterScene)))
+                    ctx->ClearDepthStencilView(dsvZ[i], D3D11_CLEAR_DEPTH, left + (float)i / 256.0f, 0);
+            resolve();
+            cl::EndGroup(ctx);
+            gotL = viewDepths();
+            cl::BeginGroup(ctx, cl::Outer);
+            cl::SetRight(ctx, true);
+            resolve();
+            cl::SetRight(ctx, false);
+            cl::EndGroup(ctx);
+            gotR = viewDepths();
+        };
+        const auto want = [&](int count) {
+            bool ok = true;
+            for (int i = 0; i < count; ++i) ok = cl::WantRight(cl::CloneOf(texZ[i], cl::OuterScene)) && ok;
+            cl::OnFrameStart(ctx, true);
+            for (int i = 0; i < count; ++i) ok = cl::RightOf(cl::CloneOf(texZ[i], cl::OuterScene)) != nullptr && ok;
+            return ok;
+        };
+        outerGroup(0.5f);
+        if (pairs < 0) {
+            printf("  carry of outer R's copies: not checked, a build without DLSS\n");
+        } else {
+            expect(pairs == kDepths, "carry: a pair for each depth");
+            const size_t own = (size_t)kOwn * 64 * 48;
+            int wrong = 0, wrongL = 0, first = -1, most = 0, noCopies = 0;
+            for (int cyc = 0; cyc < kCycles; ++cyc) {
+                const float left = 0.25f + 0.0078125f * cyc / 4, right = left + 0.25f;
+                const std::vector<float> oldL = outerGroup(left), oldR = outerGroup(right);
+                noCopies += !want(kOwn);
+                fourViews(left, right);
+                most = std::max(most, pairs);
+                const bool okR = !oldR.empty() && gotR == oldR;
+                wrongL += oldL.size() < own || gotL.size() < own || !std::equal(oldL.begin(), oldL.begin() + own, gotL.begin());
+                wrong += !okR;
+                if (!okR && first < 0) first = cyc + 1;
+                cl::DropRight();
+                cl::OnFrameStart(ctx, true);
+            }
+            expect(noCopies == 0, "carry: outer R's copies are made in every cycle");
+            expect(wrongL == 0, "carry: outer L's view-size depth as without the copies, in every cycle");
+            expect(wrong == 0, "carry: outer R's view-size depth as without the copies, in every cycle");
+            expect(most == kDepths + kOwn, "carry: the pairs of dropped copies are gone");
+            outerGroup(0.5f);
+            expect(pairs == kDepths, "carry: only outer L's pairs after the last drop");
+            expect(fullWarnings == 0, "carry: the list is not full in any cycle");
+            printf("  carry of outer R's copies: %d cycles, outer R wrong in %d (first: %d), outer L in %d, at most %d pairs, %d warnings\n",
+                   kCycles, wrong, first, wrongL, most, fullWarnings);
+            // More pairs than the list takes: one warning, however often it is full.
+            expect(want(kDepths), "carry: outer R's copies of all depths");
+            for (int f = 0; f < 3; ++f) {
+                fourViews(0.25f, 0.5f);
+                cl::BeginGroup(ctx, cl::Focus);
+                draw(0.75f);
+                resolve();
+                cl::EndGroup(ctx);
+            }
+            expect(pairs == 64 && fullWarnings == 1, "carry: a full list gives one warning");
+            printf("  carry with a full list: %d pairs, %d warnings\n", pairs, fullWarnings);
+            cl::DropRight();
+        }
+        dl::TestCarry(nullptr);
+        qvfr::SetLogEcho(nullptr);
+        for (FakeObj& z : Z) cl::TestDestroy(false, &z);
+        cl::TestDestroy(false, &Ho);
+        cl::OnFrameStart(ctx, true);
+        cl::Shutdown();
+        for (int i = 0; i < kDepths; ++i)
+            for (IUnknown* u : {(IUnknown*)dsvZ[i], (IUnknown*)srvZ[i], (IUnknown*)texZ[i]})
+                if (u) u->Release();
+    }
     cl::SetSrActive(true);
     cl::SetSceneSizes(0, 0, 0, 0);
     cl::SetSr(false);
@@ -2844,6 +3462,80 @@ int RunClones() {
     expect(st.phase == 2 && st.clones[cl::OuterScene] == 2 && st.clones[cl::FocusScene] == 2,
            "SR turned on there: scene sets for both kinds");
     cl::Shutdown();
+    // The live track map: with DLAA the MVR pass makes its target an array whose slices are focus's maps, then DLSS SR goes
+    // on. View 1 reads the map of the early run, at focus's view size, while focus's scene clone is another texture.
+    {
+        namespace mp = qvfr::mvrpass;
+        cl::SetSrActive(false);
+        cl::SetSceneSizes(0, 0, 0, 0);
+        cl::SetSr(false);
+        cl::SetSizes(64, 48, 64, 48, 32, 24);
+        for (FakeObj* o : objs5) cl::TestRegister(false, o);
+        cl::TestRegister(true, &RS);
+        frames(16);
+        cl::WantArray(texT, 3);
+        frames(2);
+        ID3D11Texture2D* map = T.at<ID3D11Texture2D*>(0x58);
+        expect(map != texT && cl::IsArray(map) && cl::CloneOf(map, cl::Focus) == map && cl::FocusSlice(map, 0) == 1 &&
+                   cl::FocusSlice(map, 0, nullptr, nullptr, true) == 1,
+               "map with DLAA: focus's clone is slice 1 of the array");
+        // The slice of the array the view sees; 0: another texture or no view.
+        const auto seen = [&](int eye) -> UINT {
+            cl::SetFocusEye(eye);
+            ID3D11ShaderResourceView* v = mp::TestEarlyMap(ctx, eye, map, DXGI_FORMAT_R8G8B8A8_UNORM);
+            cl::SetFocusEye(0);
+            D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+            if (v) v->GetDesc(&d);
+            return v && resOf(v) == map && d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && d.Texture2DArray.ArraySize == 1
+                       ? d.Texture2DArray.FirstArraySlice
+                       : 0;
+        };
+        mp::SetSizes(64, 48, 64, 48, 32, 24);
+        expect(seen(0) == 1 && seen(1) == 1, "map with DLAA: view 1 reads it");
+        cl::SetSr(true);
+        cl::SetSceneSizes(40, 30, 20, 15);
+        cl::SetSrActive(true);
+        mp::SetSceneSizes(40, 30, 20, 15);
+        mp::SetSrActive(true);
+        frames(18);
+        ID3D11Texture2D* scene = cl::CloneOf(map, cl::FocusScene);
+        expect(cl::TestGet().phase == 2 && T.at<void*>(0x58) == map && cl::CloneOf(map, cl::Focus) == map && scene && scene != map &&
+                   size(scene) == std::make_pair(20u, 15u),
+               "map, DLSS SR on: still the array, focus's scene clone of its own");
+        expect(cl::FocusSlice(map, 0) == 0 && cl::FocusSlice(map, 0, nullptr, nullptr, true) == 1 &&
+                   cl::FocusSlice(map, 1, nullptr, nullptr, true) == 1,
+               "map, DLSS SR on: slice 1 for the view-size clone, none for the scene clone");
+        const UINT l = seen(0), r = seen(1);
+        expect(l == 1 && r == 1, "map, DLSS SR on: view 1 of both eyes reads the early run's map");
+        ctx->ClearRenderTargetView(rtvT, green);  // outer's slice
+        cl::BeginGroup(ctx, cl::Focus, true);     // as quad's early run
+        ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), red);
+        cl::EndGroup(ctx);
+        expect(slicePixel(map, 1) == 0xFF0000FFu && slicePixel(map, 0) != 0xFF0000FFu, "map, DLSS SR on: the early run draws into that slice");
+        // Focus R's own map of that size (the four views draw both eyes' in one group); its scene clone has none of its own yet.
+        cl::WantTwin(map, true);
+        cl::OnFrameStart(ctx, true);
+        const UINT l2 = seen(0), r2 = seen(1);
+        expect(cl::HasTwin(map, true) && !cl::HasTwin(map) && l2 == 1 && r2 == 2, "map, DLSS SR on: focus R's own is slice 2");
+        cl::SetFocusEye(1);
+        cl::BeginGroup(ctx, cl::Focus, true);
+        ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), green);
+        cl::EndGroup(ctx);
+        cl::SetFocusEye(0);
+        expect(slicePixel(map, 2) == 0xFF00FF00u && slicePixel(map, 1) == 0xFF0000FFu,
+               "map, DLSS SR on: focus R's early run draws into it, focus L's map stays");
+        cl::SetSceneSizes(64, 48, 32, 24);  // DLAA in both views again
+        mp::SetSceneSizes(64, 48, 32, 24);
+        frames(2);
+        expect(cl::TestGet().phase == 2 && !cl::HasTwin(map, true) && seen(0) == 1 && seen(1) == 1,
+               "map, back at DLAA: the clones made again, view 1 reads it");
+        printf("Live track map in an array, DLSS SR turned on: view 1 reads slice %u / %u (0: not the map)\n", l, r);
+        mp::SetSrActive(false);
+        mp::SetSceneSizes(0, 0, 0, 0);
+        mp::SetSizes(0, 0, 0, 0, 0, 0);
+        mp::Shutdown();
+        cl::Shutdown();
+    }
     cl::SetSrActive(true);
     cl::SetSceneSizes(0, 0, 0, 0);
     cl::SetSr(false);
@@ -2851,6 +3543,11 @@ int RunClones() {
     for (IUnknown* u : {(IUnknown*)texT, (IUnknown*)texU, (IUnknown*)texHst, (IUnknown*)texHo, (IUnknown*)rtvT,
                         (IUnknown*)rtvT2, (IUnknown*)rtvU, (IUnknown*)rtvHst, (IUnknown*)rtvHo, (IUnknown*)srvT})
         u->Release();
+    const uint64_t mapChecked = cl::MapChecked() - mapChk0, mapMis = cl::MapMismatches() - mapMis0;
+    expect(mapChecked > 0 && mapMis == 0, "view cache mode 3 in scenarios 2 to 5: hits checked, no mismatch");
+    printf("Clones view cache mode 3 (scenarios 2 to 5): hits checked through the lock %llu, mismatches %llu\n",
+           (unsigned long long)mapChecked, (unsigned long long)mapMis);
+    cl::SetMapCache(2);
     printf("Clones check %s: %d wrong (focus smaller %d, outer smaller %d, two-slice arrays %d, three-slice arrays %d, "
            "DLSS SR scene sets %d); %d translations, original pixel 0x%08X, clone pixel 0x%08X\n",
            bad ? "FAILED" : "OK", bad, bad1, bad2 - bad1, bad3 - bad2, bad4 - bad3, bad - bad4, translated1, pxA,
@@ -3022,6 +3719,7 @@ int main(int argc, char** argv) {
     bool mvrPsTest = false;
     bool mvrPassTest = false;
     bool mvrForwardTest = false;
+    bool fourViewsTest = false;
     bool xrLayerTest = false;
     bool framegenTest = false;
     int headsetArgs = 0;  // --framegen-headset: its first argument
@@ -3063,8 +3761,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--context-hooks")) return RunContextHooks();
         else if (!strcmp(argv[i], "--protect")) g_smokeProtect = true;
         else if (!strcmp(argv[i], "--taa-fix")) return RunTaaFix();
+        else if (!strcmp(argv[i], "--eye-consts")) return RunEyeConsts();
         else if (!strcmp(argv[i], "--jitter-seq")) return RunJitterSeq();
         else if (!strcmp(argv[i], "--mvr-motion")) return RunMvrMotion();
+        else if (!strcmp(argv[i], "--mvr-lock")) return RunMvrLock();
         else if (!strcmp(argv[i], "--framegen-inputs")) return RunFramegenInputs();
         else if (!strcmp(argv[i], "--framegen-warp")) return RunFramegenWarp();
         else if (!strcmp(argv[i], "--framegen-replay") && i + 1 < argc)
@@ -3089,6 +3789,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mvr-ps")) mvrPsTest = true;
         else if (!strcmp(argv[i], "--mvr-pass")) mvrPassTest = true;
         else if (!strcmp(argv[i], "--mvr-forward")) mvrForwardTest = true;
+        else if (!strcmp(argv[i], "--four-views")) fourViewsTest = true;
+        else if (!strcmp(argv[i], "--part") && hasValue(i))
+            g_smokePart = argv[++i];
+        else if (!strcmp(argv[i], "--four-instances")) g_smokeFourInstances = true;
         else if (!strcmp(argv[i], "--instancing") && hasValue(i)) {
             g_smokeInstancing = true;
             g_smokeVendor = !strcmp(argv[++i], "amd") ? 0x1002 : 0x10DE;
@@ -3111,6 +3815,8 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') passthroughCase = argv[++i];
         }
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
+        else if (!strcmp(argv[i], "--gaze-sync")) return RunGazeSync();
+        else if (!strcmp(argv[i], "--gaze-thread")) return RunGazeThread();
         else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
@@ -3163,6 +3869,7 @@ int main(int argc, char** argv) {
     if (mvrPsTest) return profiled(RunMvrPs);
     if (mvrPassTest) return profiled(RunMvrPass);
     if (mvrForwardTest) return profiled(RunMvrForward);
+    if (fourViewsTest) return profiled(RunFourViewsSmoke);
     if (headsetArgs) return RunFramegenHeadset(argc - headsetArgs, argv + headsetArgs);
     if (openVrArgs) return RunFramegenOpenVr(argc - openVrArgs, argv + openVrArgs);
     if (framegenTest) {

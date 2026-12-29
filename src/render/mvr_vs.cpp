@@ -17,6 +17,9 @@
 #include <vector>
 
 #include "common.h"
+#include "eye_consts.h"
+#include "four_views.h"
+#include "hook_prof.h"
 #include "hooks.h"
 #include "dxbc.h"
 #include "mvr_patch.h"
@@ -85,7 +88,8 @@ struct Memo {
     uint32_t gen = 0;
     bool patched = false;
 };
-constexpr size_t kMemo = 2048;
+constexpr unsigned kMemoBits = 11;
+constexpr size_t kMemo = size_t(1) << kMemoBits;
 Memo g_memo[kMemo];
 // Instanced: the twins of the input layouts with per-instance data (the twin is referenced; an entry is dropped when a
 // new layout gets the address of a released one).
@@ -313,7 +317,7 @@ ID3D11VertexShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len,
 HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* code, SIZE_T len,
                                                ID3D11ClassLinkage* link, ID3D11VertexShader** out) {
     const uintptr_t caller = (uintptr_t)_ReturnAddress();
-    if (t_inside || !g_on.load(std::memory_order_relaxed)) return o_createVs(dev, code, len, link, out);
+    if (t_inside || fourviews::Making() || !g_on.load(std::memory_order_relaxed)) return o_createVs(dev, code, len, link, out);
     ID3D11VertexShader* vs = nullptr;
     bool slotClash = false;
     t_inside = true;
@@ -331,6 +335,11 @@ HRESULT STDMETHODCALLTYPE D_CreateVertexShader(ID3D11Device* dev, const void* co
         std::unique_lock lock(g_sm);
         g_shaders[*out] = info;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (IsPatchedRt) looks again
+        eyeconsts::NoteShader(*out, code, len);
+        if (patched)
+            fourviews::NoteVs(*out, code, len);
+        else
+            fourviews::Forget(*out);
     }
     return hr;
 }
@@ -370,8 +379,13 @@ void MakeTwin(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n, cons
 HRESULT STDMETHODCALLTYPE D_CreateInputLayout(ID3D11Device* dev, const D3D11_INPUT_ELEMENT_DESC* e, UINT n,
                                               const void* code, SIZE_T len, ID3D11InputLayout** out) {
     const HRESULT hr = o_createIl(dev, e, n, code, len, out);
+    if (fourviews::Making()) return hr;
+    if (SUCCEEDED(hr) && out && *out && e && n) eyeconsts::NoteLayout(*out, e, n);
     if (SUCCEEDED(hr) && out && *out && e && n && !g_dead.load(std::memory_order_relaxed))
-        Protect("CreateInputLayout", [&] { MakeTwin(dev, e, n, code, len, *out); });
+        Protect("CreateInputLayout", [&] {
+            MakeTwin(dev, e, n, code, len, *out);
+            if (DeviceApi(dev) != Api::None) fourviews::NoteLayout(*out, e, n, code, len);
+        });
     return hr;
 }
 
@@ -496,7 +510,7 @@ bool SlotClash(ID3D11VertexShader* vs, char* sum) {
 
 bool IsPatchedRt(ID3D11VertexShader* vs) {
     if (!vs) return false;
-    Memo& m = g_memo[((uintptr_t)vs >> 4) & (kMemo - 1)];
+    Memo& m = g_memo[hookprof::MemoSlot(vs, kMemoBits)];
     const uint32_t gen = g_gen.load(std::memory_order_acquire);  // before the lookup: a shader made meanwhile misses next
     if (m.vs == vs && m.gen == gen) return m.patched;
     const bool patched = IsPatched(vs);

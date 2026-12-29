@@ -71,7 +71,9 @@ const char* const kSpanNames[kSpans] = {
     "dlss motion outer L", "dlss motion outer R", "dlss motion focus L", "dlss motion focus R",
     "dlss displays outer L", "dlss displays outer R", "dlss displays focus L", "dlss displays focus R",
     "carry outer L", "carry outer R", "carry focus L", "carry focus R",
-    "frame gen inputs outer L", "frame gen inputs outer R", "frame gen inputs focus L", "frame gen inputs focus R"};
+    "frame gen inputs outer L", "frame gen inputs outer R", "frame gen inputs focus L", "frame gen inputs focus R",
+    "o3 in L", "o3 in R", "o3 mvr L", "o3 mvr R", "o3 back L", "o3 back R", "o3 out L", "o3 out R",
+    "live track outer L", "live track outer R", "live track focus L", "live track focus R", "early map L", "early map R"};
 
 template <class T>
 void SafeRelease(T*& p) {
@@ -227,7 +229,24 @@ bool OnDevice(void* d3d11Device) {
 const char* PhaseName(int p) { return p >= 0 && p < kPhases ? kPhaseNames[p] : "?"; }
 const char* SpanName(int s) { return s >= 0 && s < kSpans ? kSpanNames[s] : "?"; }
 
-bool Enabled() { return Cfg().GpuTimes() && g_ctx.load() != nullptr; }
+namespace {
+
+std::atomic<Mode> g_mode{Mode::Full};
+
+bool PhasesOn() { return Cfg().GpuTimes() && g_mode.load(std::memory_order_relaxed) == Mode::Full; }
+
+bool SpanOn(Span s) {
+    if (s >= DlssOuterL && s <= DlssFocusR) return Cfg().GpuTimes();
+    return s >= 0 && s < kSpans && PhasesOn();
+}
+
+}  // namespace
+
+void SetMode(Mode mode) { g_mode.store(mode, std::memory_order_relaxed); }
+
+bool Enabled() {
+    return Cfg().GpuTimes() && g_ctx.load() != nullptr;
+}
 
 void FrameStart(uint64_t no) {
     if (!Cfg().GpuTimes()) return;
@@ -271,7 +290,7 @@ void FrameEnd() {
 }
 
 void Begin(Phase p) {
-    if (!Cfg().GpuTimes()) return;
+    if (!PhasesOn()) return;
     Guarded("gpu::Begin", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(2 + 2 * p);
@@ -279,7 +298,7 @@ void Begin(Phase p) {
 }
 
 void End(Phase p) {
-    if (!Cfg().GpuTimes()) return;
+    if (!PhasesOn()) return;
     Guarded("gpu::End", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(3 + 2 * p);
@@ -287,7 +306,7 @@ void End(Phase p) {
 }
 
 void SpanBegin(Span s) {
-    if (!Cfg().GpuTimes() || s < 0 || s >= kSpans) return;
+    if (!SpanOn(s)) return;
     Guarded("gpu::SpanBegin", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kSpanBase + 2 * s);
@@ -295,7 +314,7 @@ void SpanBegin(Span s) {
 }
 
 void SpanEnd(Span s) {
-    if (!Cfg().GpuTimes() || s < 0 || s >= kSpans) return;
+    if (!SpanOn(s)) return;
     Guarded("gpu::SpanEnd", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kSpanBase + 1 + 2 * s);

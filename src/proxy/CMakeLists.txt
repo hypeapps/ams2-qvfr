@@ -84,6 +84,7 @@ add_library(qvfr_proxy SHARED
   vectorxr_alert.cpp
   vectorxr_switch.cpp
   xr_layer.cpp
+  gaze_thread.cpp
   xr_layer_order.cpp
   fps_hud.cpp
   fps_hud_vr.cpp

@@ -21,16 +21,19 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "dlaa.h"
+#include "eye_consts.h"
 #include "far_plane.h"
 #include "fixation_depth.h"
 #include "focus_cull.h"
 #include "focus_geometry.h"
+#include "four_views.h"
 #include "framegen_source.h"
 #include "fwd_rec.h"
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
 #include "image_check.h"
+#include "late_queue.h"
 #include "mvr_motion.h"
 #include "mirror_rate.h"
 #include "mvr_pass.h"
@@ -76,6 +79,7 @@ constexpr size_t kCamBlockSize = 0x1a0;
 constexpr size_t kCtxQuery = 0x70c;      // per view lighting environment index (CLightingEnvManager), stride 4
 // The draw queue the eye groups read (queue copy 0x9c1970): u32 count, then begin and cursor of its entries.
 constexpr size_t kCtxQueueCount = 0x69c, kCtxQueueBegin = 0x6a0, kCtxQueueCursor = 0x6a8;
+constexpr size_t kCtxForwardBuf = 0x820;  // the command buffer CForwardBuildCommandThread records into, null: none
 constexpr int kFocusView = 2;            // the view number the focus groups run as
 size_t g_appType = 0;    // app singleton: type (5 or 7..9 with a VR device)
 size_t g_appVr = 0;      // app singleton: engine VR device (_BVROpen)
@@ -258,6 +262,8 @@ struct Stats {
     // O2 step 2 (mvr_empty_queue): focus groups that got an empty draw queue, the entries taken out, groups that drew
     // their own passes (queue kept) and queues the engine refilled before CEndEye (not put back).
     uint64_t eqEmptied[2] = {}, eqEntries[2] = {}, eqOwn[2] = {}, eqRefilled = 0;
+    uint64_t eqBack[2] = {}, eqLate = 0;  // back before CPostForwardBlurBuildCommandThread, only at CEndEye
+    double eqWaitMs[2] = {};              // the waits for the forward recording before that
     // O2 step 3 (mvr_velocity_record_skip): focus groups whose forward recording was armed, recordings seen, velocity
     // submits kept and skipped, groups that kept the velocity sub-passes, armed groups without outer's vectors.
     uint64_t vrArmed[2] = {}, vrSeen[2] = {}, vrKept = 0, vrSkipped[2] = {}, vrOwn[2] = {}, vrNoFill = 0;
@@ -371,6 +377,11 @@ bool g_mvrMsColorSkipKeyDown = false;
 bool g_mvrLiveTrackCfg = true;  // Cfg().mvrLiveTrackSkip last seen
 bool g_mvrLiveTrackKeyDown = false;
 bool g_mvrLtEarlyCfg = true;  // Cfg().mvrLiveTrackEarly last seen
+int g_mvrLtMvrCfg = 1;       // Cfg().mvrLiveTrackMvr last seen
+int g_mvrFourCfg = 0;       // Cfg().mvrFourViews last seen
+bool g_mvrFourMvrCfg = true;  // Cfg().mvrFourMvr last seen
+int g_mvrFwdTCfg = 2;        // Cfg().mvrForwardTransparent last seen
+bool g_mvrFwdTLateCfg = true;  // Cfg().mvrForwardTransparentLate last seen
 
 // mvr_motion's window source: mvr_pass's maps in uv.
 bool MotionWindows(int eye, mvrmotion::Map* cur, mvrmotion::Map* prev, bool* fromOuter) {
@@ -461,6 +472,7 @@ thread_local ID3D11Resource* t_endRes = nullptr;  // referenced: the RTV may be 
 // Convergence reads (SetFixationSink): outer L's linear depth, found at its G-buffer bind (three targets, the third R32,
 // as bound after the clones' and MVR's maps), read round the aim at its CEndEye.
 std::atomic<FixationSink> g_fixSink{nullptr};
+std::atomic<GroupsSink> g_groupsSink{nullptr};
 std::mutex g_fixM;  // the aim and the far plane
 bool g_fixAimValid = false;
 float g_fixAim[2] = {};
@@ -575,8 +587,11 @@ struct ProfTask {
     int group = -1;
     int order = 0;  // build order (its add-task call)
     bool begin = false;  // the group's CBeginEye: its calls are the group's frames
+    bool end = false;    // the group's CEndEye
     bool fwdBuild = false;  // the group's CForwardBuildCommandThread (O2 steps 2 and 3)
+    bool blurBuild = false, blurRender = false;  // the group's CPostForwardBlurBuildCommandThread, CPostForwardBlurRender
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
+    bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
@@ -596,8 +611,9 @@ std::atomic<const Profile*> g_profile{nullptr};
 std::vector<const Profile*> g_profRetired;
 std::atomic<bool> g_profOn{false};
 bool g_hookProfCfg = false;  // [debug] hook_profile as last applied
+bool g_hookFastCfg = true;   // [debug] hook_fast as last applied
 bool g_profCfg = false;      // [debug] task_profile as last applied
-bool g_mapCacheCfg = true;   // [debug] clones_map_cache as last applied
+int g_mapCacheCfg = 2;       // [debug] clones_map_cache as last applied
 bool g_bindSkipCfg = true;   // [debug] mvr_bind_skip as last applied
 int g_stateTrackCfg = 1;     // [debug] mvr_state_track as last applied
 bool g_emptyQueue = false;     // O2 step 2, [debug] mvr_empty_queue (live)
@@ -608,10 +624,14 @@ struct EmptiedQueue {
     int group = -1;
     uint32_t count = 0;
     uint64_t begin = 0, cursor = 0;
+    uint32_t kept = 0;  // O3: the late objects left in it, at its front (g_lateCut holds what was there)
 };
 EmptiedQueue g_eq;
+latequeue::Cut g_lateCut;
+bool g_lateFailLogged = false, g_lateUnknownLogged = false;
 bool g_eqLogged = false, g_eqFailLogged = false;
 const char* g_eqWhy = "";  // the latest reason a focus group kept its queue
+const char* g_eqLateWhy = "";  // the latest reason a queue came back only at CEndEye
 bool g_qbOn = false, g_qbCfg = false;  // O2 step 3, [debug] queue_breakdown (live) and as last applied
 unsigned g_qbWant = 0;  // groups (bits) whose next forward build logs the breakdown
 bool g_vrOn = false, g_vrCfg = false;  // O2 step 3, [debug] mvr_velocity_record_skip (live) and as last applied
@@ -626,6 +646,17 @@ int g_vrEye = -1;                      // the focus eye armed for its forward re
 const char* g_vrWhy = "";              // the latest reason a focus group kept its velocity sub-passes
 std::atomic<DWORD> g_renderTid{0};  // the thread that runs CBeginEye
 thread_local int64_t t_lastEnd = 0;  // end of the latest task this thread ran (with the profile on)
+// Tasks the profile does not list, run on the render thread between an eye group's CBeginEye and CEndEye: by class, the
+// time from their last nested task's end (a task without nested ones: all of it, and the gap before it). With the listed
+// tasks and their gaps this makes up the group's CPU time.
+struct UnlistedTask {
+    std::atomic<uintptr_t> vt{0};
+    char name[48] = "";
+    std::atomic<uint64_t> own{0}, gap{0}, calls{0};
+};
+constexpr int kUnlisted = 48;
+UnlistedTask g_unlisted[4][kUnlisted];
+thread_local int t_profGroup = -1;  // the eye group running on this thread (with the profile on)
 int64_t g_qpcFreq = 0;
 
 const ProfTask* ProfFind(uint8_t* task) {
@@ -636,8 +667,27 @@ const ProfTask* ProfFind(uint8_t* task) {
     return &p->entries[p->entry[it - p->tasks.begin()]];
 }
 
-void EarlyFocus(int eye);
-void EarlyMap(int eye);
+void EarlyFocus(int eye, int group);
+void EarlyRight();
+void EarlyMap(int eye, int group);
+bool TaskClassName(void* task, char* out, size_t n);
+
+void NoteUnlisted(int group, uint8_t* task, uint64_t own, uint64_t gap) {
+    uintptr_t vt = 0;
+    if (group < 0 || group >= 4 || !hooks::TryRead(task, &vt, 8) || !vt) return;
+    for (UnlistedTask& u : g_unlisted[group]) {
+        uintptr_t have = u.vt.load(std::memory_order_acquire);
+        if (!have) {
+            if (!TaskClassName(task, u.name, sizeof(u.name))) snprintf(u.name, sizeof(u.name), "vtable %llX", (unsigned long long)vt);
+            u.vt.store(have = vt, std::memory_order_release);
+        }
+        if (have != vt) continue;
+        u.own.fetch_add(own, std::memory_order_relaxed);
+        u.gap.fetch_add(gap, std::memory_order_relaxed);
+        u.calls.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+}
 
 // GPU spans of an eye group's render task (gpu.h): its begin and end span, -1 for none.
 struct TaskSpans {
@@ -646,6 +696,7 @@ struct TaskSpans {
 TaskSpans SpansOf(uint8_t* task, const ProfTask* prof) {
     if (!prof || prof->group < OuterL || prof->group > FocusR || !gpu::Enabled()) return {};
     const int g = prof->group - OuterL;
+    if (prof->track) return {gpu::LtOuterL + g, gpu::LtOuterL + g};
     switch (mvrpass::KindOf(task)) {
     case mvrpass::Kind::Phase1: return {gpu::P1OuterL + g, gpu::P1OuterL + g};
     case mvrpass::Kind::Ssao: return {gpu::LitOuterL + g, -1};
@@ -659,10 +710,14 @@ TaskSpans SpansOf(uint8_t* task, const ProfTask* prof) {
 // SSAO, lights and forward all come from outer's passes in this frame gets an empty draw queue right before its
 // CForwardBuildCommandThread, so focus's forward and velocity pass record no objects (focus loses its transparent
 // objects: a measurement only). The queue copy clears it the same way (count 0, cursor at begin); the entries stay in
-// memory and the count and the cursor go back at the group's CEndEye, unless the engine refilled the queue by then.
+// memory and the count and the cursor go back before the group's CPostForwardBlurBuildCommandThread (QueueBack), at the
+// latest at its CEndEye, unless the engine refilled the queue by then.
 void EmptyQueueLocked(int group) {
-    if (!g_emptyQueue || group < FocusL || group > FocusR || g_fault.load(std::memory_order_relaxed)) return;
+    if (group < FocusL || group > FocusR || g_fault.load(std::memory_order_relaxed)) return;
     const int eye = group - FocusL;
+    // O3: outer's CForwardRender drew focus's transparent objects into its clones in this frame
+    const bool o3 = !mvrpass::TransparentFromOuterWhy(eye);
+    if (!g_emptyQueue && !o3) return;
     const char* why = mvrpass::FromOuterWhy(eye);
     if (!why && (!g_swap.ctx || g_swap.group != group)) why = "no view swap in the group";
     if (!why && g_eq.ctx) why = "an earlier queue not put back yet";
@@ -690,17 +745,37 @@ void EmptyQueueLocked(int group) {
         }
         return;
     }
-    g_eq = {ctx, group, count, begin, cursor};
-    *(uint32_t*)(ctx + kCtxQueueCount) = 0;
-    *(uint64_t*)(ctx + kCtxQueueCursor) = begin;
+    g_lateCut = latequeue::Cut{};
+    if (o3 && count && mvrpass::GetForwardTransparentLate()) {
+        // Outer's view 1 is in focus's clones already, so a full queue would draw its objects twice: on a failure the
+        // queue goes empty and the next frames with low-resolution objects stay with the focus group.
+        if (bytes != count * sizeof(latequeue::Entry) || !latequeue::CutToLate(begin, count, g_lateCut)) {
+            g_lateCut = latequeue::Cut{};
+            mvrpass::SetForwardTransparentLate(false);
+            if (!g_lateFailLogged) {
+                g_lateFailLogged = true;
+                Log("Quad: WARNING: %s draw queue's late objects not readable (frame %llu, %u entries of %llu B); "
+                    "mvr_forward_transparent_late off",
+                    kGroupNames[group], (unsigned long long)g_frameNo, count, (unsigned long long)(bytes / count));
+            }
+        } else if (g_lateCut.unknown && !g_lateUnknownLogged) {
+            g_lateUnknownLogged = true;
+            Log("Quad: WARNING: %s draw queue has %u of %u objects of an unknown type (not kept for focus)",
+                kGroupNames[group], g_lateCut.unknown, count);
+        }
+    }
+    g_eq = {ctx, group, count, begin, cursor, g_lateCut.kept};
+    *(uint32_t*)(ctx + kCtxQueueCount) = g_lateCut.kept;
+    *(uint64_t*)(ctx + kCtxQueueCursor) = begin + g_lateCut.kept * sizeof(latequeue::Entry);
+    if (o3) mvrpass::TransparentFocus(eye, true, false, g_lateCut.kept, g_lateCut.low);
     ++g_st.eqEmptied[eye];
     g_st.eqEntries[eye] += count;
     if (!g_eqLogged) {
         g_eqLogged = true;
-        Log("Quad: %s draw queue emptied before CForwardBuildCommandThread (frame %llu): %u entries of %llu B (O2 step "
-            "2, mvr_empty_queue: focus draws no transparent objects)",
-            kGroupNames[group], (unsigned long long)g_frameNo, count,
-            (unsigned long long)(count ? bytes / count : 0));
+        Log("Quad: %s draw queue emptied before CForwardBuildCommandThread (frame %llu): %u entries of %llu B (%s)",
+            kGroupNames[group], (unsigned long long)g_frameNo, count, (unsigned long long)(count ? bytes / count : 0),
+            o3 ? "O3: outer's CForwardRender drew focus's transparent objects"
+               : "O2 step 2, mvr_empty_queue: focus draws no transparent objects");
     }
 }
 
@@ -860,20 +935,52 @@ void ForwardBuild(uint8_t* task, int group) {
     VelocityRecordLocked(group);
 }
 
-// At a focus group's CEndEye: the queue EmptyQueueLocked cleared gets its count and cursor back.
+// The queue EmptyQueueLocked cleared gets its count and cursor back (QueueBack; at a focus group's CEndEye at the latest).
 void EmptyQueueRestoreLocked(int group) {
     EmptiedQueue& q = g_eq;
     if (!q.ctx || q.group != group) return;
-    uint32_t count = 1;
+    uint32_t count = ~0u;
     uint64_t begin = 0, cursor = 0;
     if (hooks::TryRead(q.ctx + kCtxQueueCount, &count, 4) && hooks::TryRead(q.ctx + kCtxQueueBegin, &begin, 8) &&
-        hooks::TryRead(q.ctx + kCtxQueueCursor, &cursor, 8) && !count && begin == q.begin && cursor == q.begin) {
+        hooks::TryRead(q.ctx + kCtxQueueCursor, &cursor, 8) && count == q.kept && begin == q.begin &&
+        cursor == q.begin + q.kept * sizeof(latequeue::Entry)) {
+        latequeue::PutBack(q.begin, g_lateCut);
         *(uint64_t*)(q.ctx + kCtxQueueCursor) = q.cursor;
         *(uint32_t*)(q.ctx + kCtxQueueCount) = q.count;
     } else {
         ++g_st.eqRefilled;
     }
     q = EmptiedQueue{};
+}
+
+bool WaitEngineIdle(uint8_t* ctx, const char** why, double* waitedMs);
+
+// Right before a focus group's CPostForwardBlurBuildCommandThread, or (render) its CPostForwardBlurRender. The forward
+// recording is the one that must not see the whole queue; the recording of CPostForwardBlurRender walks the same queue for
+// objects that only this pass draws (flags +0x10 bits 12 and 41: the glow of lights), so the queue comes back between the
+// two, once the workers have read it. Without the engine's command buffers both render tasks walk the queue themselves:
+// it comes back before the second one.
+void QueueBack(int group, bool render) {
+    uint8_t* ctx = nullptr;
+    {
+        std::lock_guard lock(g_m);
+        if (g_eq.ctx && g_eq.group == group) ctx = g_eq.ctx;
+    }
+    uint64_t buf = 0;
+    if (!ctx || !hooks::TryRead(ctx + kCtxForwardBuf, &buf, 8) || (buf == 0) != render) return;
+    const char* why = nullptr;
+    double waited = 0;
+    const bool idle = render || WaitEngineIdle(ctx, &why, &waited);  // not under the lock: the workers' hooks may take it
+    std::lock_guard lock(g_m);
+    const int eye = group - FocusL;
+    g_st.eqWaitMs[eye] += waited;
+    if (idle) {
+        EmptyQueueRestoreLocked(group);
+        ++g_st.eqBack[eye];
+        return;
+    }
+    ++g_st.eqLate;
+    g_eqLateWhy = why ? why : "the engine's workers busy";
 }
 
 void __fastcall RunTask(uint8_t* task) {
@@ -890,7 +997,8 @@ void __fastcall RunTask(uint8_t* task) {
     }
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
-    const ProfTask* prof = profOn || mvr || g_mirrors.On() ? ProfFind(task) : nullptr;
+    const bool eyeProbe = eyeconsts::Probing();
+    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() ? ProfFind(task) : nullptr;
     if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kFinishSlot](task);
@@ -901,17 +1009,23 @@ void __fastcall RunTask(uint8_t* task) {
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
         mvrpass::KindOf(task) == mvrpass::Kind::Phase3) {
         hookprof::Orig o;  // the moved focus tasks (their D3D11 detours count on their own)
-        EarlyFocus(prof->group - OuterL);
+        EarlyFocus(prof->group - OuterL, prof->group);
+        if (prof->group == OuterL && mvrpass::FourLightsWanted()) {  // outer L's forward pass draws the right eye too
+            EarlyFocus(1, OuterL);
+            EarlyRight();
+        }
     }
     // Focus's live track map right before outer's G-buffer pass (EarlyMap).
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
         mvrpass::KindOf(task) == mvrpass::Kind::Phase1) {
         hookprof::Orig o;
-        EarlyMap(prof->group - OuterL);
+        EarlyMap(prof->group - OuterL, prof->group);
+        if (prof->group == OuterL && mvrpass::FourMapOfR()) EarlyMap(1, OuterL);  // outer L's passes draw focus R too
     }
     const TaskSpans spans = mvr ? SpansOf(task, prof) : TaskSpans{};
     if (spans.begin >= 0) gpu::SpanBegin((gpu::Span)spans.begin);
     if (mvr && prof && prof->fwdBuild) ForwardBuild(task, prof->group);
+    if (prof && prof->group >= FocusL && (prof->blurBuild || prof->blurRender)) QueueBack(prof->group, prof->blurRender);
     // MVR gate B8: a focus group's G-buffer tasks are skipped when outer's pass drew its G-buffer (B9a: and its SSAO
     // and lights after an early run).
     if (mvr && mvrpass::BeforeTask(task, prof ? prof->group : -1)) {
@@ -929,10 +1043,14 @@ void __fastcall RunTask(uint8_t* task) {
     const ProfTask* lt = prof ? prof : ProfFind(task);
     const bool liveTrack = lt && lt->liveTrack;
     if (liveTrack) clones::LiveTrackTask(true);
+    const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
+                         GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (eyeTask) eyeconsts::TaskEnd();
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
     if (mvr) mvrpass::AfterTask(task);
@@ -949,6 +1067,12 @@ void __fastcall RunTask(uint8_t* task) {
                 const int64_t gap = t0.QuadPart - t_lastEnd;
                 if (gap > 0 && gap < g_qpcFreq / 50) prof->gapTicks.fetch_add((uint64_t)gap, std::memory_order_relaxed);
             }
+            if (prof->begin) t_profGroup = prof->group;
+            if (prof->end) t_profGroup = -1;
+        } else if (t_profGroup >= 0) {
+            const bool nested = t_lastEnd > t0.QuadPart;  // tasks ran inside it
+            NoteUnlisted(t_profGroup, task, (uint64_t)(t1.QuadPart - (nested ? t_lastEnd : t0.QuadPart)),
+                         nested || t_lastEnd <= 0 ? 0 : (uint64_t)(t0.QuadPart - t_lastEnd));
         }
         t_lastEnd = t1.QuadPart;  // nested tasks first, then their group: the group's end wins
     }
@@ -1060,6 +1184,13 @@ void ClearGroups() {
 
 using TaskNameFn = const char*(__fastcall*)(void*);
 
+void NameTask(ProfTask& e) {
+    e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
+    e.blurBuild = !strcmp(e.name, "CPostForwardBlurBuildCommandThread");
+    e.blurRender = !strcmp(e.name, "CPostForwardBlurRender");
+    e.track = !strcmp(e.name, "CLiveTrackRender");
+    e.liveTrack = e.group >= FocusL && e.track;
+}
 // The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {
     out[0] = 0;
@@ -1146,10 +1277,10 @@ void BuildProfileLocked() {
         e.group = items[i].group;
         e.order = items[i].order;
         e.begin = items[i].task == g_graph.begin[e.group];
+        e.end = items[i].task == g_graph.end[e.group];
         if (!TaskClassName(items[i].task, e.name, sizeof(e.name)))
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
-        e.fwdBuild = !strcmp(e.name, "CForwardBuildCommandThread");
-        e.liveTrack = e.group >= FocusL && !strcmp(e.name, "CLiveTrackRender");
+        NameTask(e);
         e.mirror = mirrors::TaskOf(e.name);
         ++count[e.group];
     }
@@ -1183,6 +1314,15 @@ void BuildProfileLocked() {
     for (int g = 0; g < kGroups; ++g)
         if (ltTwice[g]) g_eyeTasks[g].ltBuild = g_eyeTasks[g].ltRender = nullptr;
     mvrpass::SetLiveTrackVtables(ltRender, ltBuild);
+    // O3: the outer groups' CForwardRender (draws focus's transparent objects as view 1).
+    uintptr_t fwdRender = 0, blurRender = 0;
+    for (size_t i = 0; i < p->n && !(fwdRender && blurRender); ++i) {
+        if (p->entries[i].group > OuterR) continue;
+        if (!fwdRender && !strcmp(p->entries[i].name, "CForwardRender")) hooks::TryRead(items[i].task, &fwdRender, 8);
+        if (!blurRender && p->entries[i].blurRender) hooks::TryRead(items[i].task, &blurRender, 8);
+    }
+    mvrpass::SetForwardRenderVtable(fwdRender);
+    mvrpass::SetPostForwardVtable(blurRender);
     std::vector<uint32_t> idx(p->n);
     for (uint32_t i = 0; i < p->n; ++i) idx[i] = i;
     std::sort(idx.begin(), idx.end(), [&](uint32_t a, uint32_t b) { return items[a].task < items[b].task; });
@@ -1216,6 +1356,17 @@ void LogProfileLocked(const Stats& s) {
         gaps[i] = p->entries[i].gapTicks.exchange(0, std::memory_order_relaxed);
         off[i] = p->entries[i].offThread.exchange(0, std::memory_order_relaxed);
     }
+    struct UnlistedTime {
+        const char* name;
+        double own, gap, calls;
+    };
+    std::vector<UnlistedTime> unlisted[kGroups];
+    for (int g = 0; g < kGroups; ++g)
+        for (UnlistedTask& u : g_unlisted[g]) {
+            if (!u.vt.load(std::memory_order_acquire)) break;
+            const double own = (double)u.own.exchange(0, std::memory_order_relaxed), gap = (double)u.gap.exchange(0, std::memory_order_relaxed);
+            unlisted[g].push_back({u.name, own * 1000.0 / freq, gap * 1000.0 / freq, (double)u.calls.exchange(0, std::memory_order_relaxed)});
+        }
     if (!g_profOn) return;
     for (int g = 0; g < kGroups; ++g) {
         uint64_t frames = 0;
@@ -1245,6 +1396,19 @@ void LogProfileLocked(const Stats& s) {
         Log("Quad task CPU per frame (%s, %llu frames; group %.3f ms = tasks %.3f + rest %.3f; gaps inside %.3f, tasks on "
             "other threads %.3f): %s", kGroupNames[g], (unsigned long long)frames, group, sum, group - sum, gapSum,
             offSum, line.c_str());
+        std::sort(unlisted[g].begin(), unlisted[g].end(),
+                  [](const UnlistedTime& a, const UnlistedTime& b) { return a.own + a.gap > b.own + b.gap; });
+        std::string more;
+        double all = 0;
+        for (const UnlistedTime& u : unlisted[g]) {
+            all += (u.own + u.gap) / frames;
+            if ((u.own + u.gap) / frames < 0.0005) continue;
+            char item[128];
+            snprintf(item, sizeof(item), "%s%s %.3f+%.3f x%.2f", more.empty() ? "" : ", ", u.name, u.own / frames, u.gap / frames, u.calls / frames);
+            more += item;
+        }
+        if (!more.empty())
+            Log("Quad task CPU per frame (%s), tasks not listed above and the ends of task groups %.3f ms: %s", kGroupNames[g], all, more.c_str());
     }
 }
 
@@ -1577,6 +1741,11 @@ void CullMissLocked(int group, const char* why) {
 // written. Near and far, the camera (distances and LOD) and the include and exclude flags stay the eye's.
 void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcEye, const uint8_t* focusEye, Run& run) {
     if (!g_cullOn || g_cull.failed || g_cullFault || !focus_cull::Available()) return;
+    // O3: the group's queue goes empty before its forward recording (EmptyQueueLocked), so a culled one is not needed
+    if (!mvrpass::TransparentFromOuterWhy(group - FocusL)) {
+        mvrpass::TransparentFocus(group - FocusL, false, true);
+        return;
+    }
     char why[256] = "";
     if (cam[kCamRotDirty] || cam[kCamPosDirty]) {
         CullMissLocked(group, "camera view matrix not up to date (flags +0x400/+0x401)");
@@ -1709,6 +1878,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
 // focus projection.
 void MvrWindowLocked(int i) {
     if (!mvrpass::On()) return;
+    if (const uint8_t* vr = VrDevice()) mvrpass::SetNearPlane(-((const float*)(vr + g_vrEyeData + i * g_vrEyeSize + kEyeProj))[14]);
     const bool valid = g_focus.on && !g_focus.projFailed;
     const focus::Eye e = ProjectionWindowLocked(i);
     if (!valid || e.fr == e.fl || e.fb == e.ft) {
@@ -1718,6 +1888,33 @@ void MvrWindowLocked(int i) {
     const double sx = (e.r - e.l) / (double)(e.fr - e.fl), ox = ((e.r + e.l) - (e.fr + e.fl)) / (double)(e.fr - e.fl);
     const double sy = (e.b - e.t) / (double)(e.fb - e.ft), oy = ((e.b + e.t) - (e.fb + e.ft)) / (double)(e.fb - e.ft);
     mvrpass::SetWindow(i, true, sx, ox, sy, oy, g_focus.gameW, g_focus.gameH);
+}
+
+// The four views (mvr_pass.h SetFourViews), at outer L's CBeginEye: the engine's cameras and projections of both eyes in
+// this frame, and focus R's window, which outer L's passes need too.
+void FourEyesLocked(const uint8_t* beginTask) {
+    if (!mvrpass::FourViewsWanted()) return;
+    MvrWindowLocked(1);
+    fourviews::Eyes e;
+    const uint8_t* vr = VrDevice();
+    const uint8_t* ctx = *(uint8_t* const*)(beginTask + g_taskCtx);
+    e.why = !vr ? "no VR device of the engine" : !ctx ? "no render context" : nullptr;
+    for (int i = 0; i < 2 && !e.why; ++i) {
+        const uint8_t* cam = *(uint8_t* const*)(ctx + kCtxSlots + (i + 1) * kSlotSize);
+        const uint8_t* eye = vr + g_vrEyeData + i * g_vrEyeSize;
+        if (!cam || !hooks::Matches(Id::CamVtable, *(const uintptr_t*)cam))
+            e.why = "an eye without an engine camera";
+        else if (cam[kCamRotDirty] || cam[kCamPosDirty])
+            e.why = "an eye's camera not up to date";
+        else if (cam[kCamProjDirty] || memcmp(cam + kCamProj, eye + kEyeProj, kMatSize) != 0)
+            e.why = "an eye's camera without the eye's projection";
+        else {
+            memcpy(e.view[i], cam + kCamView, kMatSize);
+            memcpy(e.proj[i], eye + kEyeProj, kMatSize);
+        }
+    }
+    e.valid = !e.why;
+    fourviews::SetEyes(e);
 }
 
 void RestoreLocked() {
@@ -1901,6 +2098,10 @@ void HandleToolsLocked() {
         g_hookProfCfg = c.hookProfile;
         hookprof::SetOn(c.hookProfile);  // logs it
     }
+    if (c.hookFast != g_hookFastCfg) {
+        g_hookFastCfg = c.hookFast;
+        hookprof::SetFast(c.hookFast);  // logs it
+    }
     if (c.focusCull != g_cullCfg) {
         g_cullCfg = c.focusCull;
         g_cullOn = c.focusCull;
@@ -1959,6 +2160,34 @@ void HandleToolsLocked() {
         mvrpass::SetLiveTrackEarly(c.mvrLiveTrackEarly);
         Log("Quad: MVR focus's live track map early in outer's group %s (ini)", c.mvrLiveTrackEarly ? "on" : "off");
     }
+    if (mvrpass::On() && c.mvrLiveTrackMvr != g_mvrLtMvrCfg) {
+        g_mvrLtMvrCfg = c.mvrLiveTrackMvr;
+        mvrpass::SetLiveTrackMvr(c.mvrLiveTrackMvr);
+        Log("Quad: MVR focus's live track map as view 1 of outer's CLiveTrackRender %s (ini)",
+            mvrpass::LiveTrackMvrName(c.mvrLiveTrackMvr));
+    }
+    if (mvrpass::On() && c.mvrFourMvr != g_mvrFourMvrCfg) {
+        g_mvrFourMvrCfg = c.mvrFourMvr;
+        mvrpass::SetFourPairs(c.mvrFourMvr);
+    }
+    if (mvrpass::On() && c.mvrFourViews != g_mvrFourCfg) {
+        g_mvrFourCfg = c.mvrFourViews;
+        mvrpass::SetFourViews(c.mvrFourViews);
+    }
+    if (mvrpass::On() && c.mvrForwardTransparent != g_mvrFwdTCfg) {
+        g_mvrFwdTCfg = c.mvrForwardTransparent;
+        mvrpass::SetForwardTransparent(c.mvrForwardTransparent);
+        Log("Quad: MVR focus's transparent objects from outer's CForwardRender %s (ini)",
+            c.mvrForwardTransparent == 2 ? "on" : c.mvrForwardTransparent ? "on, always copying" : "off");
+    }
+    if (mvrpass::On() && c.mvrForwardTransparentLate != g_mvrFwdTLateCfg) {
+        g_mvrFwdTLateCfg = c.mvrForwardTransparentLate;
+        mvrpass::SetForwardTransparentLate(c.mvrForwardTransparentLate);
+        Log("Quad: MVR focus keeps its late objects with O3 %s (ini)", c.mvrForwardTransparentLate ? "on" : "off");
+    }
+    // O3: the game's TAA (not DLSS) reads a mask of the objects the forward pass draws, which view 1 does not draw.
+    if (mvrpass::On())
+        mvrpass::SetTransparentDlssWhy(dlaa::DlssNow() ? nullptr : "DLSS does not stand in for the game's TAA");
     if (mvrpass::On() && Pressed(c.mvrKeyMod, c.mvrLiveTrackSkipKey, g_mvrLiveTrackKeyDown)) {
         mvrpass::SetLiveTrackSkip(!mvrpass::GetLiveTrackSkip());
         Log("Quad: MVR focus skips its own live track map %s (hotkey)", mvrpass::GetLiveTrackSkip() ? "on" : "off");
@@ -2582,6 +2811,14 @@ void ReadFixation(FixationRequest& f) {
 }
 
 void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
+    if (const GroupsSink sink = g_groupsSink.load(std::memory_order_relaxed)) {
+        bool first = false;
+        Safe("CBeginEye (first)", [&] {
+            std::lock_guard lock(g_m);
+            first = g_graph.ok && Find(g_graph.begin, task) == OuterL;
+        });
+        if (first) sink();
+    }
     Safe("CBeginEye", [&] {
         std::lock_guard lock(g_m);
         int g = Find(g_graph.begin, task);
@@ -2608,6 +2845,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         const unsigned before = (1u << g) - 1;
         if ((g_ended & before) != before) return;
         if (g < FocusL) MvrWindowLocked(g);
+        if (g == OuterL) FourEyesLocked((const uint8_t*)task);
         if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) {
             {
                 std::lock_guard fixLock(g_fixM);
@@ -2621,6 +2859,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         }
         if (g < FocusL) {
             clones::BeginGroup(gpu::Context(), clones::Outer);
+            if (g == OuterR) mvrpass::OuterRBegin();
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
             windscreen::BeginGroup();
@@ -2673,6 +2912,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         EmptyQueueRestoreLocked(g);
         VelocityRecordEndLocked(g);
         if (g_swap.ctx && g_swap.group == g) RestoreLocked();
+        if (g == OuterR) mvrpass::OuterREnd();
         clones::EndGroup(gpu::Context());  // no-op without its BeginGroup
         taaviews::EndGroup();              // no-op without its BeginGroup
         if (g_fault.load(std::memory_order_relaxed)) return;
@@ -2753,13 +2993,18 @@ constexpr size_t kQueueA = 0x2, kQueueB = 0xa, kQueueMask = 0x24;
 constexpr size_t kCmdBufBusy = 0x98;
 constexpr size_t kCtxBufFirst = 0x7e0, kCtxBufEnd = 0x8b8;  // the render context's command buffers (0x7d96f0)
 constexpr double kWorkerWaitMs = 2.0;
+uint8_t* g_testDevice = nullptr;  // TestFocusTasks: the engine's device and its command buffers' vtable
+uintptr_t g_testBufVt = 0;
 
 // True when no recording is queued or running; `why` gets the reason when the state cannot be read.
 bool EngineIdle(uint8_t* ctx, const char** why) {
     uint8_t* dev = nullptr;
     uint32_t n = 0, idle = 0;
-    if (!hooks::TryRead((void*)hooks::Address(Id::EngineDevice), &dev, 8) || !dev ||
-        !hooks::TryRead(dev + kDevWorkers, &n, 4) || n < 1 || n > 32 || !hooks::TryRead(dev + kDevIdle, &idle, 4)) {
+    if (g_testDevice)
+        dev = g_testDevice;
+    else if (!hooks::TryRead((void*)hooks::Address(Id::EngineDevice), &dev, 8))
+        dev = nullptr;
+    if (!dev || !hooks::TryRead(dev + kDevWorkers, &n, 4) || n < 1 || n > 32) {
         *why = "the engine's worker state is unreadable";
         return false;
     }
@@ -2773,9 +3018,15 @@ bool EngineIdle(uint8_t* ctx, const char** why) {
             return false;
         }
         if (((uint32_t)a - (uint32_t)b) & mask) return false;  // queued
-        if (k && !(idle & (1u << k))) return false;            // worker k busy
     }
-    const uintptr_t vt = hooks::Address(Id::CmdBufVtable);
+    // After the queues: a worker clears its bit before it takes a job, so with the queues empty a set bit means done.
+    if (!hooks::TryRead(dev + kDevIdle, &idle, 4)) {
+        *why = "the engine's worker state is unreadable";
+        return false;
+    }
+    for (uint32_t k = 1; k < n; ++k)
+        if (!(idle & (1u << k))) return false;  // worker k busy
+    const uintptr_t vt = g_testDevice ? g_testBufVt : hooks::Address(Id::CmdBufVtable);
     for (size_t off = kCtxBufFirst; off < kCtxBufEnd; off += 8) {
         uint8_t* buf = nullptr;
         uintptr_t bvt = 0;
@@ -2816,9 +3067,10 @@ bool WaitEngineIdle(uint8_t* ctx, const char** why, double* waitedMs) {
 // in as its CBeginEye detour does (without the focus culling: the G-buffer pass it culls is skipped), focus's clones go
 // in, the stash goes into them, then the focus group's CBeginEye, CSSAORender and CPhase2Render run without Finish;
 // afterwards outer's clones state, view and CBeginEye (view number, eye target, global slot 0x13) come back.
-void EarlyFocus(int eye) {
+// `og`: the outer group running now, the eye's own or outer L's (for focus R when outer L's forward pass draws its view).
+void EarlyFocus(int eye, int og) {
     if (!mvrpass::EarlyWanted(eye)) return;
-    const int og = OuterL + eye, fg = FocusL + eye;
+    const int fg = FocusL + eye;
     uint8_t *fBegin = nullptr, *oBegin = nullptr, *ssao = nullptr, *phase2 = nullptr;
     const char* why = nullptr;
     Run run{};
@@ -2895,6 +3147,8 @@ void EarlyFocus(int eye) {
     // Outer's set out (its clones in the corner layout, B20 K3; its scene clones with DLSS SR), focus's in (its clones,
     // its scene clones, or none at the game's size: the engine's textures); BeginGroup(Outer) below puts outer's back.
     clones::EndGroup(imm);
+    const bool other = eye != og - OuterL;
+    if (other) clones::SetFocusEye(eye);
     clones::BeginGroup(imm, clones::Focus);
     samplers::BeginFocusPart(false, imm);
     bool ran = false, ok = true;
@@ -2908,6 +3162,7 @@ void EarlyFocus(int eye) {
     }
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
+    if (other) clones::SetFocusEye(og - OuterL);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early focus (restore)", [&] {
         std::lock_guard lock(g_m);
@@ -2921,6 +3176,52 @@ void EarlyFocus(int eye) {
     if (!ok) {
         mvrpass::SetEarly(0);
         Log("Quad: MVR early SSAO and lights: ENGINE FAULT in an early task (frame %llu); the step is off",
+            (unsigned long long)g_frameNo);
+    }
+}
+
+// Outer R's SSAO and lights in outer L's group, right before its CPhase3Render, whose four views read them (mvr_pass.h). The
+// tasks take the view number, its camera slot and targets from the context when they run (CBeginEye sets the number), so
+// outer R's own CBeginEye before them and outer L's again after them is all the state they need: no view swap, both outers
+// have one size. Outer R's own copies of the shared targets go in at the D3D11 calls (clones::SetRight).
+void EarlyRight() {
+    uint8_t *rBegin = nullptr, *lBegin = nullptr, *ssao = nullptr, *phase2 = nullptr, *ctx = nullptr;
+    const char* why = nullptr;
+    Safe("early lights of outer R", [&] {
+        std::lock_guard lock(g_m);
+        rBegin = (uint8_t*)g_graph.begin[OuterR];
+        lBegin = (uint8_t*)g_graph.begin[OuterL];
+        ssao = g_eyeTasks[OuterR].ssao;
+        phase2 = g_eyeTasks[OuterR].phase2;
+        if (!g_graph.ok || !rBegin || !lBegin) {
+            why = "no eye groups";
+            return;
+        }
+        ctx = *(uint8_t**)(rBegin + g_taskCtx);
+        why = !ssao || !phase2 ? "outer R's group has no single CSSAORender and CPhase2Render"
+              : !(g_began & (1u << OuterL)) || (g_began & (1u << OuterR)) ? "outer L's group not running or outer R's already begun"
+              : g_swap.ctx                                                ? "a view swap is active"
+              : !clones::IsReady(true)                                    ? "the clones are not ready"
+              : !ctx || ctx != *(uint8_t**)(lBegin + g_taskCtx) || *(int*)(rBegin + g_taskView) != kSourceView[FocusR]
+                  ? "outer R's CBeginEye has another context or view"
+                  : nullptr;
+    });
+    if (g_fault.load(std::memory_order_relaxed)) why = "proxy fault";
+    double waited = 0;  // a recording must not see outer R's view number
+    if (!why && !WaitEngineIdle(ctx, &why, &waited) && !why) why = "the engine's workers busy";
+    if (why) return mvrpass::RightLightsRefused(why);
+    LARGE_INTEGER t0{}, t1{};
+    QueryPerformanceCounter(&t0);
+    if (!mvrpass::RightLightsBegin()) return;
+    gpu::SpanBegin(gpu::LitOuterR);
+    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) && ExecuteOnly(phase2, nullptr);
+    gpu::SpanEnd(gpu::LitOuterR);
+    ok &= ExecuteOnly(lBegin, o_beginExec);
+    QueryPerformanceCounter(&t1);
+    mvrpass::RightLightsEnd(g_qpcFreq ? (t1.QuadPart - t0.QuadPart) * 1000.0 / g_qpcFreq : 0, ok);
+    if (!ok) {
+        mvrpass::SetFourViews(mvrpass::GetFourViews() - 2);
+        Log("Quad: MVR four views: ENGINE FAULT in outer R's early SSAO and lights (frame %llu); the forward pass of four views is off",
             (unsigned long long)g_frameNo);
     }
 }
@@ -2980,9 +3281,10 @@ bool RecordOnly(uint8_t* build) {
     return true;
 }
 
-void EarlyMap(int eye) {
+// `og`: the outer group running now, the eye's own or outer L's (for focus R when outer L's passes draw its view).
+void EarlyMap(int eye, int og) {
     if (!mvrpass::EarlyMapWanted(eye)) return;
-    const int og = OuterL + eye, fg = FocusL + eye;
+    const int fg = FocusL + eye;
     uint8_t *fBegin = nullptr, *oBegin = nullptr, *build = nullptr, *render = nullptr;
     const char* why = nullptr;
     Run run{};
@@ -3068,11 +3370,17 @@ void EarlyMap(int eye) {
     // BeginGroup(Outer) below puts outer's back. With DLSS SR not the scene clones: view 1 reads the map by UV, and at
     // the render size the thin parts of its track mask come out of the upscale as white blocks.
     clones::EndGroup(imm);
+    const bool other = eye != og - OuterL;
+    if (other) clones::SetFocusEye(eye);
     clones::BeginGroup(imm, clones::Focus, true);
     samplers::BeginFocusPart(false, imm);
+    const gpu::Span span = eye ? gpu::EarlyMapR : gpu::EarlyMapL;
+    gpu::SpanBegin(span);
     bool ok = ExecuteOnly(fBegin, o_beginExec) && RecordOnly(build) && ExecuteOnly(render, nullptr);
+    gpu::SpanEnd(span);
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
+    if (other) clones::SetFocusEye(og - OuterL);
     clones::BeginGroup(imm, clones::Outer);
     Guard("early map (restore)", [&] {
         std::lock_guard lock(g_m);
@@ -3230,11 +3538,17 @@ void LogStatsLocked(const Stats& s, const char* what) {
     if (g_emptyQueue || s.eqEmptied[0] || s.eqEmptied[1] || s.eqOwn[0] || s.eqOwn[1]) {
         Log("Quad empty focus queue%s (O2 step 2, mvr_empty_queue %s): focus groups emptied before "
             "CForwardBuildCommandThread L %llu / R %llu (entries %.0f / %.0f per group), kept their queue L %llu / R "
-            "%llu (latest reason: %s), refilled before CEndEye %llu",
+            "%llu (latest reason: %s), refilled before CEndEye %llu; the whole queue back before "
+            "CPostForwardBlurBuildCommandThread L %llu / R %llu (waited %.3f / %.3f ms per group), only at CEndEye %llu (latest "
+            "reason: %s)",
             what, g_emptyQueue ? "on" : "off", (unsigned long long)s.eqEmptied[0], (unsigned long long)s.eqEmptied[1],
             s.eqEntries[0] / (double)std::max<uint64_t>(1, s.eqEmptied[0]),
             s.eqEntries[1] / (double)std::max<uint64_t>(1, s.eqEmptied[1]), (unsigned long long)s.eqOwn[0],
-            (unsigned long long)s.eqOwn[1], *g_eqWhy ? g_eqWhy : "none", (unsigned long long)s.eqRefilled);
+            (unsigned long long)s.eqOwn[1], *g_eqWhy ? g_eqWhy : "none", (unsigned long long)s.eqRefilled,
+            (unsigned long long)s.eqBack[0], (unsigned long long)s.eqBack[1],
+            s.eqWaitMs[0] / (double)std::max<uint64_t>(1, s.eqEmptied[0]),
+            s.eqWaitMs[1] / (double)std::max<uint64_t>(1, s.eqEmptied[1]), (unsigned long long)s.eqLate,
+            *g_eqLateWhy ? g_eqLateWhy : "none");
     }
     if (g_vrOn || s.vrArmed[0] || s.vrArmed[1]) {
         const double armed = (double)std::max<uint64_t>(1, s.vrArmed[0] + s.vrArmed[1]);
@@ -3278,10 +3592,13 @@ void AddStats(Stats& a, const Stats& b) {
         a.setFocus[i] += b.setFocus[i];
         a.queueFocus[i] += b.queueFocus[i];
         a.eqEmptied[i] += b.eqEmptied[i];
+        a.eqBack[i] += b.eqBack[i];
+        a.eqWaitMs[i] += b.eqWaitMs[i];
         a.eqEntries[i] += b.eqEntries[i];
         a.eqOwn[i] += b.eqOwn[i];
     }
     a.eqRefilled += b.eqRefilled;
+    a.eqLate += b.eqLate;
     for (int i = 0; i < 2; ++i) {
         a.vrArmed[i] += b.vrArmed[i];
         a.vrSeen[i] += b.vrSeen[i];
@@ -3623,6 +3940,13 @@ InstallResult Install(const Composer& composer) {
             g_mvrMsColorSkipCfg = Cfg().mvrMsColorSkip;
             g_mvrLiveTrackCfg = Cfg().mvrLiveTrackSkip;
             g_mvrLtEarlyCfg = Cfg().mvrLiveTrackEarly;
+            g_mvrLtMvrCfg = Cfg().mvrLiveTrackMvr;
+            g_mvrFourCfg = Cfg().mvrFourViews;
+            mvrpass::SetFourViews(g_mvrFourCfg);
+            g_mvrFourMvrCfg = Cfg().mvrFourMvr;
+            mvrpass::SetFourPairs(g_mvrFourMvrCfg);
+            g_mvrFwdTCfg = Cfg().mvrForwardTransparent;
+            g_mvrFwdTLateCfg = Cfg().mvrForwardTransparentLate;
             mvrpass::SetVelocityFill(&FillFocusMotion);
         }
         else if (Cfg().mvrGbuffer && mvrReady)
@@ -3659,6 +3983,42 @@ InstallResult Install(const Composer& composer) {
     return res;
 }
 
+void TestFocusTasks(int eye, void* ctx, void* device, uintptr_t bufVtable, void* const* tasks, int n) {
+    const int group = FocusL + eye;
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    if (!g_qpcFreq) g_qpcFreq = f.QuadPart;
+    auto p = std::make_unique<Profile>();
+    p->n = (size_t)n;
+    p->entries = std::make_unique<ProfTask[]>(p->n);
+    std::map<uintptr_t, uint32_t> sorted;
+    for (int i = 0; i < n; ++i) {
+        ProfTask& e = p->entries[i];
+        e.group = group;
+        TaskClassName(tasks[i], e.name, sizeof(e.name));
+        NameTask(e);
+        sorted[(uintptr_t)tasks[i]] = (uint32_t)i;
+    }
+    for (const auto& [task, i] : sorted) {
+        p->tasks.push_back(task);
+        p->entry.push_back(i);
+    }
+    g_testDevice = (uint8_t*)device;
+    g_testBufVt = bufVtable;
+    g_swap.ctx = (uint8_t*)ctx;
+    g_swap.group = group;
+    PublishProfile(p.release());
+    for (int i = 0; i < n; ++i) RunTask((uint8_t*)tasks[i]);
+    {
+        std::lock_guard lock(g_m);
+        EmptyQueueRestoreLocked(group);
+    }
+    PublishProfile(nullptr);
+    g_swap = Swap{};
+    g_testDevice = nullptr;
+    g_testBufVt = 0;
+}
+
 void OnFrameStart(const FrameInputs& in) {
     if (!g_on) return;
     g_in = in;
@@ -3688,6 +4048,7 @@ void OnFrameStart(const FrameInputs& in) {
         HandleShotLocked();
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
+        eyeconsts::OnFrameStart(gpu::Context());
         srcb::OnFrameStart();
         TurnSrOnLocked();
         if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
@@ -3784,9 +4145,13 @@ FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benc
             g_fovY[i] = std::fabs(std::atan(e.b) - std::atan(e.t));
             g_fovY[2 + i] = std::fabs(std::atan(e.fb) - std::atan(e.ft));
         }
+        if (g_graph.ok) {
+            // Placed again in this frame: counted once (not at all when the stats started over in between).
+            if (g_window.frame == g_frameNo && g_st.bySource[g_window.src]) --g_st.bySource[g_window.src];
+            ++g_st.bySource[src];
+        }
         g_window.frame = g_frameNo;
         g_window.src = src;
-        if (g_graph.ok) ++g_st.bySource[src];
         if (g_shotFrame) ShotRectsLocked(g_window.eye);
         fw.src = src;
         fw.x0 = g_window.eye[0].x0;
@@ -4135,6 +4500,8 @@ void LogStats(bool totals) {
 
 void SetFixationSink(FixationSink sink) { g_fixSink.store(sink, std::memory_order_relaxed); }
 
+void SetGroupsSink(GroupsSink sink) { g_groupsSink.store(sink, std::memory_order_relaxed); }
+
 void SetFixationAim(bool valid, float tanX, float tanY) {
     std::lock_guard lock(g_fixM);
     g_fixAimValid = valid;
@@ -4184,12 +4551,12 @@ const Switch kSwitches[] = {
     {"follow_gaze", false, 0, 1, [] { return (int)g_follow; }, [](int v) { g_follow = v != 0; }},
     {"gaze_overlay", false, 0, 1, [] { return (int)g_overlay; }, [](int v) { g_overlay = v != 0; }},
     {"task_profile", false, 0, 1, [] { return (int)g_profOn.load(); }, [](int v) { g_profOn = v != 0; }},
-    {"clones_map_cache", false, 0, 1, [] { return (int)clones::GetMapCache(); },
-     [](int v) { clones::SetMapCache(v != 0); }},
+    {"clones_map_cache", false, 0, 3, [] { return clones::GetMapCache(); }, [](int v) { clones::SetMapCache(v); }},
     {"clones_lt_full", false, 0, 1, [] { return (int)clones::GetLiveTrackFull(); },
      [](int v) { clones::SetLiveTrackFull(v != 0); }},
     {"ms_dims", false, 0, 1, [] { return (int)clones::GetMsDims(); }, [](int v) { clones::SetMsDims(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
+    {"hook_fast", false, 0, 1, [] { return (int)hookprof::Fast(); }, [](int v) { hookprof::SetFast(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},
     {"mvr_mode", true, 0, (int)mvrpass::Mode::Overwrite, [] { return (int)mvrpass::GetMode(); },
@@ -4201,6 +4568,8 @@ const Switch kSwitches[] = {
      [](int v) { mvrpass::SetMsColorSkip(v != 0); }},
     {"mvr_livetrack_skip", true, 0, 1, [] { return (int)mvrpass::GetLiveTrackSkip(); },
      [](int v) { mvrpass::SetLiveTrackSkip(v != 0); }},
+    {"mvr_livetrack_mvr", true, 0, 2, [] { return mvrpass::GetLiveTrackMvr(); },
+     [](int v) { mvrpass::SetLiveTrackMvr(v); }},
     {"mvr_velocity", true, 0, 1, [] { return (int)mvrmotion::Enabled(); }, [](int v) { mvrmotion::SetEnabled(v != 0); }},
     {"mvr_velocity_skip", true, 0, 1, [] { return (int)mvrpass::GetVelocitySkip(); },
      [](int v) { mvrpass::SetVelocitySkip(v != 0); }},
@@ -4215,6 +4584,21 @@ const Switch kSwitches[] = {
     {"mvr_native_targets", true, 0, 1, [] { return (int)mvrpass::GetNativeTargets(); },
      [](int v) { mvrpass::SetNativeTargets(v != 0); }},
     {"mvr_empty_queue", true, 0, 1, [] { return (int)g_emptyQueue; }, [](int v) { g_emptyQueue = v != 0; }},
+    {"mvr_forward_transparent", true, 0, 2, [] { return mvrpass::GetForwardTransparent(); },
+     [](int v) { mvrpass::SetForwardTransparent(v); }},
+    {"mvr_forward_transparent_late", true, 0, 1, [] { return (int)mvrpass::GetForwardTransparentLate(); },
+     [](int v) { mvrpass::SetForwardTransparentLate(v != 0); }},
+    // 1: a task map with PS resources (and CForwardRender's binds, MVR forward map) in the next frame, once.
+    {"mvr_map", true, 0, 1, [] { return 0; }, [](int v) {
+         if (!v) return;
+         g_mapNext = true;
+         Log("Quad: MVR task map with PS resources in the next frame (switch)");
+     }},
+    {"mvr_four_views", true, 0, mvrpass::kFourModes - 1, [] { return mvrpass::GetFourViews(); }, [](int v) { mvrpass::SetFourViews(v); }},
+    {"mvr_four_mvr", true, 0, 1, [] { return (int)mvrpass::GetFourPairs(); }, [](int v) { mvrpass::SetFourPairs(v != 0); }},
+    // Diagnosis: the frame without outer R's G-buffer and forward passes (the right eye's picture is wrong).
+    {"mvr_outer_r_skip", true, 0, 1, [] { return (int)mvrpass::GetOuterRSkip(); },
+     [](int v) { mvrpass::SetOuterRSkip(v != 0); }},
     {"mvr_velocity_record_skip", true, 0, 1, [] { return (int)g_vrOn; }, [](int v) {
          g_vrOn = v != 0;
          if (g_vrOn) {
@@ -4439,6 +4823,7 @@ void Shutdown() {
     if (!g_installed) return;
     g_on = false;
     srprobe::Shutdown();
+    eyeconsts::Shutdown();
     srcb::Shutdown();
     // The patch goes first: a builder call without the ctor hooks must not see the patched loop.
     Guard("Shutdown", [&] {

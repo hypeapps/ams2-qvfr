@@ -15,16 +15,16 @@ struct Sample {
     float gpuMs = -1;       // GPU span of the frame (gpu.h)
 };
 
-// The last second, the totals since the overlay opened and the last frames (graphs). Negative values: unknown or not
-// measured, and the overlay shows "--" or leaves the row out.
+// The last second, the totals on track since the overlay opened (no menus, no loading) and the last frames (graphs).
+// Negative values: unknown or not measured, and the overlay shows "--" or leaves the row out.
 struct Snapshot {
     bool measuring = true;  // no full second since the overlay opened
     double hz = 0;          // the headset's refresh rate
     double shownFps = -1;        // with frame generation: the refreshes that showed something new
     int framesPerGameFrame = 1;  // 2 with frame generation: the game's budget is that many refreshes
     double fps = 0;         // the last second
-    double avgFps = -1;     // since the overlay opened
-    int64_t dropped = -1;   // frames the runtime showed again since the overlay opened
+    double avgFps = -1;     // on track since the overlay opened
+    int64_t dropped = -1;   // frames the runtime showed again on track since the overlay opened
     double gpuMs = -1, cpuMs = -1;
     bool gpuTimingOff = false;  // [timing] gpu=0
     // NVIDIA GPU (NVAPI) and the adapter's video memory (Windows' GPU counters); under Wine, what those leave unknown

@@ -1,6 +1,6 @@
 // Hook CPU profile (mvr_optimizations O1 step 0, [debug] hook_profile): the proxy's own time in its D3D11 detours and in
 // the task hook, without the original call, per eye group and kind, measured with the TSC. Off by default: then every
-// scope is one relaxed load.
+// scope, Orig and Count is one inline relaxed load and predicted-not-taken branch (no call, no TLS lookup, no zeroing).
 //
 // Scope: the whole detour (the outermost one on the thread counts; a detour called by the proxy inside it is the
 // outer one's work). Orig: the original call inside a detour; its time is taken out, and detours the original calls
@@ -8,9 +8,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
-
-#include <intrin.h>
 
 namespace qvfr::hookprof {
 
@@ -53,94 +52,89 @@ enum Counter : uint8_t {
 };
 
 extern std::atomic<bool> g_on;
-inline bool On() { return g_on.load(std::memory_order_relaxed); }
-
-struct Scope;
-struct ThreadState {
-    int depth = 0;
-    Scope* top = nullptr;
-    unsigned aux = 0;  // Tsc's TSC_AUX output
-};
-extern thread_local ThreadState t_state;
-
-// RDTSCP into the thread's state: the store keeps the reads in program order (the compiler reorders plain __rdtsc
-// calls that do not depend on each other), and the CPU waits for the instructions before it.
-inline uint64_t Tsc() { return __rdtscp(&t_state.aux); }
-
-void Record(const Scope& s, uint64_t end);
-void RecordSub(Sub s, uint64_t cycles);
+__forceinline bool On() noexcept { return g_on.load(std::memory_order_relaxed); }
+// [debug] hook_fast (live): the shader memos (MemoSlot) spread addresses by a Fibonacci hash.
+extern std::atomic<bool> g_fast;
+inline bool Fast() { return g_fast.load(std::memory_order_relaxed); }
+void SetFast(bool on);
+// A memo slot of 2^bits for an object address: by its bits from 4 up, or (Fast) Fibonacci-hashed.
+inline size_t MemoSlot(const void* p, unsigned bits) {
+    if (Fast()) return (size_t)(((uintptr_t)p * 0x9E3779B97F4A7C15ull) >> (64 - bits));
+    return ((uintptr_t)p >> 4) & ((size_t(1) << bits) - 1);
+}
 
 struct Scope {
-    uint64_t t0 = 0;
-    uint64_t orig = 0;   // cycles in the original call
-    uint32_t subs = 0;   // Sub scopes inside (their own overhead is taken out)
+    uint64_t t0;
+    uint64_t orig;   // cycles in the original call
+    uint32_t subs;   // Sub scopes inside (their own overhead is taken out)
     Kind kind;
-    bool active = false;
-    bool top = false;
-    explicit Scope(Kind k) : kind(k) {
-        if (!On()) return;
-        active = true;
-        ThreadState& t = t_state;
-        if (t.depth++ == 0) {
-            top = true;
-            t.top = this;
-            t0 = Tsc();
+    bool active;
+    bool top;
+
+    __declspec(noinline) void Enter(Kind k) noexcept;
+    __declspec(noinline) void Exit() noexcept;
+
+    __forceinline explicit Scope(Kind k) noexcept {
+        if (!On()) [[likely]] {
+            active = false;
+            return;
         }
+        Enter(k);
     }
-    ~Scope() {
-        if (!active) return;
-        ThreadState& t = t_state;
-        if (top) {
-            Record(*this, Tsc());
-            t.top = nullptr;
-        }
-        --t.depth;
+    __forceinline ~Scope() noexcept {
+        if (active) [[unlikely]] Exit();
     }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 };
 
 struct Orig {
-    Scope* owner = nullptr;
-    uint64_t t0 = 0;
-    Orig() {
-        ThreadState& t = t_state;
-        if (!t.top || t.depth != 1) return;  // nested: the original call is part of the outer detour's work
-        owner = t.top;
-        t.top = nullptr;
-        t.depth = 0;
-        t0 = Tsc();
+    Scope* owner;
+    uint64_t t0;
+
+    __declspec(noinline) void Enter() noexcept;
+    __declspec(noinline) void Exit() noexcept;
+
+    __forceinline Orig() noexcept {
+        if (!On()) [[likely]] {
+            owner = nullptr;
+            return;
+        }
+        Enter();
     }
-    ~Orig() {
-        if (!owner) return;
-        const uint64_t t1 = Tsc();
-        owner->orig += t1 - t0;
-        ThreadState& t = t_state;
-        t.top = owner;
-        t.depth = 1;
+    __forceinline ~Orig() noexcept {
+        if (owner) [[unlikely]] Exit();
     }
     Orig(const Orig&) = delete;
     Orig& operator=(const Orig&) = delete;
 };
 
 struct SubScope {
-    uint64_t t0 = 0;
+    uint64_t t0;
     Sub sub;
-    bool active = false;
-    explicit SubScope(Sub s) : sub(s) {
-        if (!On()) return;
-        active = true;
-        if (Scope* top = t_state.top) ++top->subs;
-        t0 = Tsc();
+    bool active;
+
+    __declspec(noinline) void Enter(Sub s) noexcept;
+    __declspec(noinline) void Exit() noexcept;
+
+    __forceinline explicit SubScope(Sub s) noexcept {
+        if (!On()) [[likely]] {
+            active = false;
+            return;
+        }
+        Enter(s);
     }
-    ~SubScope() {
-        if (active) RecordSub(sub, Tsc() - t0);
+    __forceinline ~SubScope() noexcept {
+        if (active) [[unlikely]] Exit();
     }
     SubScope(const SubScope&) = delete;
     SubScope& operator=(const SubScope&) = delete;
 };
 
-void Count(Counter c, uint32_t n = 1);
+__declspec(noinline) void CountSlow(Counter c, uint32_t n) noexcept;
+__forceinline void Count(Counter c, uint32_t n = 1) noexcept {
+    if (On()) [[unlikely]] CountSlow(c, n);
+}
 
 // Render thread: an eye group begins (0..3: outer L, outer R, focus L, focus R) or ends (-1).
 void SetGroup(int group);

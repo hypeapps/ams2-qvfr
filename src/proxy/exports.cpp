@@ -251,6 +251,7 @@ IVRSystem* VR_CALLTYPE VR_Init(EVRInitError* peError, EVRApplicationType eApplic
     });
     Guarded("LogModules", [] { sysinfo::LogModules("after VR_Init"); });
     render::Install(quad::Composer{&compose::Draw, &compose::Release});
+    if (runtime::OpenXrPath()) quad::SetGroupsSink(&frame::OnEyeGroups);
     return Wrap() ? wrap::System(real) : real;
 }
 

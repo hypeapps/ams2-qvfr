@@ -11,6 +11,8 @@
 #include "context_hooks.h"
 #include "mvr_vs.h"
 
+extern const char* g_smokePart;  // --part: which part of a test ("": all)
+extern bool g_smokeFourInstances;  // --four-instances: --four-views with mvr_four_mvr off
 extern bool g_smokeInstancing;  // --instancing nvidia|amd: the views by instancing
 extern UINT g_smokeVendor;      // ... on this vendor's card (0: the default adapter)
 

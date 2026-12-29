@@ -4,8 +4,10 @@
 //   sub-pixel snapping (tens to hundreds of float steps on sloped surfaces, another surface on some silhouette pixels),
 //   and the game's later passes (forward, velocity) draw focus's own geometry with LESS_EQUAL against this depth. So it
 //   can be made conservative: dilate = the farthest of the 3 x 3 neighbourhood, plus slopeScale pixels' worth of the
-//   local slope, plus biasUlps float steps (never past 1, the far plane). The forward pass writes depth, so the exact
-//   depth of focus's geometry is back after it.
+//   local slope, plus biasUlps float steps (never past 1, the far plane), or plus `metres` where that is more: the engine
+//   rounds each eye's matrices from world positions far from the origin, which moves an object by tenths of a millimetre, at
+//   a cockpit's distances many more float steps than biasUlps. The forward pass writes depth, so the exact depth of focus's
+//   geometry is back after it.
 // - PSMask: a sun mask of outer (1/4 size, drawn at the end of the G-buffer pass) read in the focus window into the
 //   focus group's mask target: outer UV = origin + focus UV * scale.
 // - PSDepthIn (gate B9c): a focus-size depth (focus's clone) as it is into the top-left corner of slice 1 of a
@@ -24,7 +26,8 @@ cbuffer DepthParams : register(b1) {
     uint2 cornerSize;  // focus's corner of slice 1 (neighbours are read inside it)
     uint dilate;       // 1: the farthest depth of the 3 x 3 neighbourhood first
     uint slice;        // PSDepth's slice: 1 (view 1's corner), 0 (outer's corner in the corner layout, B20 K2)
-    uint2 pad1;
+    float metres;      // at least this much farther from the camera; needs nearPlane
+    float nearPlane;   // the engine's depth is 1 - nearPlane / z (the far plane too far to count); 0: not known
 };
 
 Texture2DArray<float> depthArr : register(t0);
@@ -39,6 +42,12 @@ float4 VSMain(uint id : SV_VertexID) : SV_Position {
 
 float DepthAt(int2 p) {
     return depthArr.Load(int4(clamp(p, int2(0, 0), int2(cornerSize) - 1), slice, 0));
+}
+
+float Farther(float d) {
+    const float w = 1 - d;  // nearPlane / z
+    const float by = nearPlane > 0 ? metres * w * w / (nearPlane + metres * w) : 0;
+    return min(max(asfloat(asuint(d) + biasUlps), d + by), 1.0);
 }
 
 // The smaller one-sided difference per axis: a surface's slope without the jump at a silhouette.
@@ -62,7 +71,7 @@ float PSDepth(float4 pos : SV_Position) : SV_Depth {
         const float slope = max(Slope(p, d, int2(1, 0)), Slope(p, d, int2(0, 1)));
         moved += slopeScale * (slope < 1.0 ? slope : 0.0);
     }
-    return min(asfloat(asuint(moved) + biasUlps), 1.0);
+    return Farther(moved);
 }
 
 float PSMask(float4 pos : SV_Position) : SV_Target {
@@ -126,7 +135,7 @@ float PSDepthMs(float4 pos : SV_Position, uint s : SV_SampleIndex) : SV_Depth {
         const float slope = max(SlopeMs(p, s, d, int2(1, 0)), SlopeMs(p, s, d, int2(0, 1)));
         moved += slopeScale * (slope < 1.0 ? slope : 0.0);
     }
-    return min(asfloat(asuint(moved) + biasUlps), 1.0);
+    return Farther(moved);
 }
 
 // In place of the game's PS that lays a texture over the pass's targets (its clouds, drawn at a lower resolution, over
@@ -154,4 +163,16 @@ float4 PSComposite(float4 pos : SV_Position, float2 uv : TEXCOORD0, uint view : 
         return overlayCopy.SampleLevel(overlaySampler, float3(min(at * viewUv[v].xy, viewUv[v].zw), v ? viewSlice : 0), 0);
     }
     return overlay.Sample(overlaySampler, min(uv, screenSpaceDimensions.xy - 1.0 / viewportPixelDimensions.xy));
+}
+
+// The same with the four views (four_views.h) in one draw: each reads its own slice of the copy. The view number comes from
+// the vertex shader (dxbc::ViewFromVertexShader).
+cbuffer CompositeFour : register(b3) {
+    float4 fourUv[4];      // per view: the image's size in the copy's UV, the largest UV
+    float4 fourTarget[4];  // per view: 1 / the bound target's image size, the slice
+};
+float4 PSCompositeFour(float4 pos : SV_Position, float2 uv : TEXCOORD0, uint view : SV_RenderTargetArrayIndex) : SV_Target {
+    const uint v = view & 3;
+    const float2 at = pos.xy * fourTarget[v].xy;
+    return overlayCopy.SampleLevel(overlaySampler, float3(min(at * fourUv[v].xy, fourUv[v].zw), fourTarget[v].z), 0);
 }

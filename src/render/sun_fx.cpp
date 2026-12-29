@@ -14,6 +14,7 @@
 #include "common.h"
 #include "context_hooks.h"
 #include "display_redraw.h"
+#include "draw_probe.h"
 #include "dxbc.h"
 #include "far_plane.h"
 #include "gpu.h"
@@ -22,7 +23,6 @@
 #include "mvr_pass.h"
 #include "sky_dither.h"
 #include "sr_cb.h"
-#include "sr_probe.h"
 #include "sun_fx_ps.h"  // kSunFxPS (fxc from shaders/sun_fx.hlsl)
 #include "sun_fx_vs.h"  // kSunFxVS
 #include "taa_views.h"
@@ -255,6 +255,7 @@ uint8_t g_curArg = 0;  // KindBonnet: the shader's motionBlurMap_tex slot
 // O1 step 3 (CurrentPs): g_curPs's epoch (the latest NewPsEpoch when the hook saw it set) and the epoch now.
 uint32_t g_curPsEpoch = 0, g_psEpoch = 1;
 uint64_t g_psReads = 0;
+uint32_t g_psSets = 0;  // PsSets
 ID3D11RenderTargetView* g_curRt0 = nullptr;
 // Anchor learning in outer: after an effect draw, the first draw into another target is the anchor's pixel shader.
 ID3D11RenderTargetView* g_sunRtv = nullptr;
@@ -581,6 +582,7 @@ bool Pass(ID3D11DeviceContext* c, int e) {
     c->OMSetBlendState(g_p.blend, one, 0xFFFFFFFF);
     c->OMSetDepthStencilState(g_p.dss, 0);
     c->RSSetState(g_p.rs);
+    mvrpass::OneViewNow(c);
     o_draw(c, 3, 0);
 
     c->IASetInputLayout(s.il);
@@ -928,8 +930,10 @@ void STDMETHODCALLTYPE D_PSSetShader(ID3D11DeviceContext* c, ID3D11PixelShader* 
         hookprof::Orig o;
         o_psSet(c, ps, ci, n);
     }
-    if (c != g_imm.load(std::memory_order_relaxed)) return;
+    if (c != g_imm.load(std::memory_order_relaxed) || mvrpass::OwnWork()) return;
+    ps = mvrpass::GamePs(ps);
     windscreen::OnPixelShaderSet(ps);
+    ++g_psSets;
     g_curPs = ps;
     g_curKind = Lookup(ps, &g_curArg);
     g_curPsEpoch = g_psEpoch;
@@ -944,14 +948,15 @@ void DrawIndexedTail(void* p);
 
 void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
     hookprof::Scope prof(hookprof::KDraw);
-    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); inside && inside()) {
+    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
+        mvrpass::OneViewNow(c);
         o_drawIndexed(c, count, start, base);
         return;
     }
     if (count == 6 && mvrpass::TaskMapOn()) mvrpass::TaskMapDraw6(c, _ReturnAddress());  // S1 probe
     srcb::OnDraw(c);  // S2.1: after the TAA resolve of a DLSS SR group, the constants at the view size
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed");  // S2.1 probe frame only
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start, start, base);  // probed frame only
     if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
     IndexedArgs args{c, count, start, base};
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
@@ -989,7 +994,12 @@ void DrawIndexedTail(void* p) {
         hookprof::SubScope sp(hookprof::STaaDraw);
         taaFix = taaviews::OnDraw(c, true, count);
     }
-    const bool mvr = mvrpass::BeforeDraw(c);
+    mvrpass::DrawCall call;
+    call.kind = mvrpass::DrawCall::DrawIndexed;
+    call.count = count;
+    call.start = start;
+    call.base = base;
+    const bool mvr = mvrpass::BeforeDraw(c, &call);
     if (const uint32_t slot = displayredraw::MeshSlot(count, start, base); displayredraw::Look(slot))
         displayredraw::OnDraw(c, slot, DrawIndexedAgain, p);
     int g = -1;
@@ -1023,14 +1033,15 @@ void DrawTail(void* p);
 
 void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     hookprof::Scope prof(hookprof::KDraw);
-    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); inside && inside()) {
+    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
+        mvrpass::OneViewNow(c);
         o_draw(c, count, start);
         return;
     }
     if (mvrpass::SkipDraw(c)) return;  // B11
     srcb::OnDraw(c);  // S2.1
-    if (srprobe::Armed()) srprobe::OnDraw(c, _ReturnAddress(), "Draw");  // S2.1 probe frame only
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
     PlainArgs args{c, count, start};
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::OnDraw(c, DrawTail, &args)) return;
@@ -1048,7 +1059,11 @@ void DrawTail(void* p) {
         hookprof::SubScope sp(hookprof::STaaDraw);
         taaFix = taaviews::OnDraw(c, false, count);
     }
-    const bool mvr = mvrpass::BeforeDraw(c);
+    mvrpass::DrawCall call;
+    call.kind = mvrpass::DrawCall::Draw;
+    call.count = count;
+    call.start = start;
+    const bool mvr = mvrpass::BeforeDraw(c, &call);
     int g = -1;
     Action a = Forward;
     if (Active(c, g)) {
@@ -1071,6 +1086,23 @@ void DrawTail(void* p) {
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
 }
+
+}  // namespace
+
+void DrawRaw(ID3D11DeviceContext* c, UINT count, UINT start) {
+    if (o_draw)
+        o_draw(c, count, start);
+    else
+        c->Draw(count, start);
+}
+void DrawIndexedRaw(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
+    if (o_drawIndexed)
+        o_drawIndexed(c, count, start, base);
+    else
+        c->DrawIndexed(count, start, base);
+}
+
+namespace {
 
 bool HookAll(ID3D11Device* dev, ID3D11DeviceContext* ctx) {
     void** dv = *(void***)dev;
@@ -1264,6 +1296,15 @@ void OnSetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const*
     g_curRt0 = n && rtv ? rtv[0] : nullptr;
 }
 
+bool BonnetForViews(ID3D11ShaderResourceView*& right, bool& one) {
+    right = g_bonnetSrv[1];
+    one = g_bonnetOne;
+    return g_bonnetOn;
+}
+void KeepBonnet() {
+    if (g_bonnetSrv[1]) g_bonnetFrame[1] = g_frameNo;
+}
+
 std::string Describe() {
     char buf[160];
     snprintf(buf, sizeof(buf), "sun effects from outer %s (shaders made: rays %llu, flare %llu)",
@@ -1292,6 +1333,20 @@ void Shutdown() {
 }
 
 void NewPsEpoch() { ++g_psEpoch; }
+bool TracksPs(ID3D11DeviceContext* c) {
+    return g_installed && g_ctxHooked && c == g_imm.load(std::memory_order_relaxed);
+}
+uint32_t PsSets() { return g_psSets; }
+void SetPsRaw(ID3D11DeviceContext* c, ID3D11PixelShader* ps) {
+    if (o_psSet)
+        o_psSet(c, ps, nullptr, 0);
+    else
+        c->PSSetShader(ps, nullptr, 0);
+}
+Kind ScreenEffect(int& group) {
+    group = g_group.load(std::memory_order_relaxed);
+    return g_curKind == KindRays || g_curKind == KindFlare || g_curKind == KindDirt ? g_curKind : KindNone;
+}
 ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c) {
     // The hook sees the game's calls only when its device uses the hooked functions (CheckContext). A fault that stops
     // the sun effects (g_dead) does not stop the hook.
@@ -1300,6 +1355,7 @@ ID3D11PixelShader* CurrentPs(ID3D11DeviceContext* c) {
     ID3D11PixelShader* ps = nullptr;
     c->PSGetShader(&ps, nullptr, nullptr);
     if (ps) ps->Release();  // the context keeps it bound
+    ps = mvrpass::GamePs(ps);
     ++g_psReads;
     hookprof::Count(hookprof::CPsGet);
     if (tracked) {

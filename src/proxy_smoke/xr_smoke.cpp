@@ -47,6 +47,11 @@ struct Fake {
     uint32_t attachSets = 0;
     bool attachHadOurs = false;
     int syncs = 0, syncsWithOurs = 0;
+    bool noGaze = false;  // no eye tracking extension
+    // A gaze that moves (degrees right), read at the lookup or as of the last sync.
+    bool moving = false, latched = false;
+    double gazeDeg = 0, latchedDeg = 0;
+    std::vector<XrSessionState> events;
     bool lastSyncHadOurs = false;
     int locates = 0, waits = 0, beginFrames = 0, endFrames = 0, spaces = 0;
     XrActionSet ourSet = XR_NULL_HANDLE;  // the set named "ams2qvfr-gaze"
@@ -58,10 +63,10 @@ struct Fake {
 
 XrResult XRAPI_CALL FEnumerateExt(const char*, uint32_t cap, uint32_t* count, XrExtensionProperties* props) {
     static const char* exts[] = {"XR_KHR_D3D11_enable", XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME};
-    *count = 2;
+    *count = g_f.noGaze ? 1 : 2;
     if (cap == 0) return XR_SUCCESS;
-    if (cap < 2) return XR_ERROR_SIZE_INSUFFICIENT;
-    for (int i = 0; i < 2; ++i) {
+    if (cap < *count) return XR_ERROR_SIZE_INSUFFICIENT;
+    for (uint32_t i = 0; i < *count; ++i) {
         strcpy_s(props[i].extensionName, exts[i]);
         props[i].extensionVersion = 1;
     }
@@ -162,6 +167,7 @@ XrResult XRAPI_CALL FAttach(XrSession, const XrSessionActionSetsAttachInfo* i) {
 XrResult XRAPI_CALL FSync(XrSession, const XrActionsSyncInfo* i) {
     if (!g_f.attached) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
     ++g_f.syncs;
+    g_f.latchedDeg = g_f.gazeDeg;
     g_f.lastSyncHadOurs = false;
     for (uint32_t k = 0; k < i->countActiveActionSets; ++k)
         g_f.lastSyncHadOurs |= i->activeActionSets[k].actionSet == g_f.ourSet;
@@ -200,6 +206,7 @@ XrResult XRAPI_CALL FGetActionStatePose(XrSession, const XrActionStateGetInfo*, 
 XrResult XRAPI_CALL FLocateSpace(XrSpace space, XrSpace base, XrTime, XrSpaceLocation* loc) {
     ++g_f.locates;
     double degrees = g_f.reversedAxis ? -170.0 : -10.0;
+    if (g_f.moving) degrees = -(g_f.latched ? g_f.latchedDeg : g_f.gazeDeg);
     if (g_f.localOnly) {
         if (base != g_f.localSpace) {
             loc->locationFlags = 0;
@@ -232,7 +239,17 @@ XrResult XRAPI_CALL FEndFrame(XrSession, const XrFrameEndInfo*) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL FPollEvent(XrInstance, XrEventDataBuffer*) { return XR_EVENT_UNAVAILABLE; }
+XrResult XRAPI_CALL FPollEvent(XrInstance, XrEventDataBuffer* ev) {
+    if (g_f.events.empty()) return XR_EVENT_UNAVAILABLE;
+    XrEventDataSessionStateChanged e{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED};
+    e.session = g_f.session;
+    e.state = g_f.events.front();
+    g_f.events.erase(g_f.events.begin());
+    memcpy(ev, &e, sizeof(e));
+    return XR_SUCCESS;
+}
+
+XrResult XRAPI_CALL FDestroyActionSet(XrActionSet) { return XR_SUCCESS; }
 
 XrResult XRAPI_CALL FGipa(XrInstance, const char* name, PFN_xrVoidFunction* fn) {
     static const std::map<std::string, PFN_xrVoidFunction> table = {
@@ -249,6 +266,7 @@ XrResult XRAPI_CALL FGipa(XrInstance, const char* name, PFN_xrVoidFunction* fn) 
         {"xrStringToPath", (PFN_xrVoidFunction)FStringToPath},
         {"xrPathToString", (PFN_xrVoidFunction)FPathToString},
         {"xrCreateActionSet", (PFN_xrVoidFunction)FCreateActionSet},
+        {"xrDestroyActionSet", (PFN_xrVoidFunction)FDestroyActionSet},
         {"xrCreateAction", (PFN_xrVoidFunction)FCreateAction},
         {"xrSuggestInteractionProfileBindings", (PFN_xrVoidFunction)FSuggest},
         {"xrAttachSessionActionSets", (PFN_xrVoidFunction)FAttach},
@@ -318,6 +336,98 @@ std::wstring Env(const wchar_t* name) {
     wchar_t buf[4096];
     DWORD n = GetEnvironmentVariableW(name, buf, 4096);
     return n > 0 && n < 4096 ? std::wstring(buf, n) : std::wstring();
+}
+
+// OpenComposite as in AMS2: it reads no input, only syncs its query for controllers twice a frame.
+struct QueryRun {
+    PFN_xrGetInstanceProcAddr gipa;
+    XrInstance inst;
+    XrActiveActionSet active[2] = {};
+    XrActionsSyncInfo info{XR_TYPE_ACTIONS_SYNC_INFO};
+    XrSession s = XR_NULL_HANDLE;
+    int frames = 0, badAnswers = 0;
+    ULONGLONG t0 = GetTickCount64();
+
+    QueryRun(PFN_xrGetInstanceProcAddr g, XrInstance i, XrActionSet querySet) : gipa(g), inst(i) {
+        active[0] = {querySet, 101};
+        active[1] = {querySet, 102};
+        info.countActiveActionSets = 2;
+        info.activeActionSets = active;
+        XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
+        Fn<PFN_xrCreateSession>(gipa, inst, "xrCreateSession")(inst, &sci, &s);
+        XrSessionActionSetsAttachInfo ai{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+        ai.countActionSets = 1;
+        ai.actionSets = &querySet;
+        Fn<PFN_xrAttachSessionActionSets>(gipa, inst, "xrAttachSessionActionSets")(s, &ai);
+        Query();
+    }
+    ~QueryRun() { Fn<PFN_xrDestroySession>(gipa, inst, "xrDestroySession")(s); }
+
+    void Query() { badAnswers += Fn<PFN_xrSyncActions>(gipa, inst, "xrSyncActions")(s, &info) != XR_SUCCESS; }
+    void State(XrSessionState state) {
+        g_f.events = {state};
+        XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
+        Fn<PFN_xrPollEvent>(gipa, inst, "xrPollEvent")(inst, &ev);
+    }
+    // The eyes jump every 330 ms.
+    void Frames(int ms) {
+        static const double kDeg[] = {0, 12, -9, 5, 21, -15, 8};
+        auto wait = Fn<PFN_xrWaitFrame>(gipa, inst, "xrWaitFrame");
+        for (const ULONGLONG until = GetTickCount64() + ms; GetTickCount64() < until; ++frames) {
+            g_f.gazeDeg = kDeg[(GetTickCount64() - t0) / 330 % 7];
+            XrFrameState st{XR_TYPE_FRAME_STATE};
+            wait(s, nullptr, &st);
+            Query();
+            Query();
+            Sleep(8);
+        }
+    }
+};
+
+void RunQueries(PFN_xrGetInstanceProcAddr gipa, XrInstance inst, XrActionSet querySet, const fs::path& home) {
+    auto log = [&] { return ReadNewestLog(home / L"logs"); };
+    g_f.reversedAxis = g_f.localOnly = false;
+    g_f.moving = true;
+    {
+        printf(" OpenComposite only looks for controllers, a runtime with a fresh gaze\n");
+        g_f.latched = false;
+        int syncs = g_f.syncs;
+        QueryRun run(gipa, inst, querySet);
+        Check(g_f.syncs - syncs == 1 && g_f.lastSyncHadOurs, "the first query reaches the runtime, with the gaze set");
+        syncs = g_f.syncs;
+        run.Frames(1000);
+        Check(g_f.syncs - syncs == run.frames, "then one sync a frame, the layer's, for OpenComposite's two");
+        run.Frames(7500);
+        Check(log().find("the runtime's gaze is fresh without xrSyncActions") != std::string::npos,
+              "the layer finds the gaze fresh");
+        syncs = g_f.syncs;
+        run.Frames(3000);
+        printf("  %d syncs in 3 s\n", g_f.syncs - syncs);
+        Check(g_f.syncs - syncs >= 2 && g_f.syncs - syncs <= 4 && g_f.lastSyncHadOurs, "then one a second");
+        syncs = g_f.syncs;
+        run.State(XR_SESSION_STATE_FOCUSED);
+        run.Frames(1);
+        Check(g_f.syncs - syncs == 1, "a change of the session's state: synced in the next frame");
+        g_f.latched = true;
+        run.Frames(5000);
+        Check(log().find("the gaze jumped at the last syncs") != std::string::npos,
+              "the runtime's gaze latches from then on: noticed");
+        syncs = g_f.syncs;
+        const int frames = run.frames;
+        run.Frames(300);
+        Check(g_f.syncs - syncs == run.frames - frames, "... and every frame syncs again");
+        Check(run.badAnswers == 0, "every query was answered with XR_SUCCESS");
+    }
+    {
+        printf(" the same on a runtime that latches the gaze\n");
+        const int syncs = g_f.syncs;
+        QueryRun run(gipa, inst, querySet);
+        run.Frames(8500);
+        Check(log().find("the runtime's gaze is the one of the last xrSyncActions") != std::string::npos,
+              "the layer finds the gaze latched");
+        Check(g_f.syncs - syncs == run.frames + 1, "one sync in every frame, after its xrWaitFrame");
+    }
+    g_f.moving = g_f.latched = false;
 }
 
 }  // namespace
@@ -404,6 +514,9 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
     strcpy_s(asi.localizedActionSetName, "OC");
     XrActionSet appSet = XR_NULL_HANDLE;
     createActionSet(inst, &asi, &appSet);
+    XrActionSet inputSet = XR_NULL_HANDLE;  // a game with input of its own
+    strcpy_s(asi.actionSetName, "game-input");
+    createActionSet(inst, &asi, &inputSet);
     auto suggest = Fn<PFN_xrSuggestInteractionProfileBindings>(gipa, inst, "xrSuggestInteractionProfileBindings");
     XrPath hpProfile = XR_NULL_PATH, xClick = XR_NULL_PATH;
     FStringToPath(inst, "/interaction_profiles/hp/mixed_reality_controller", &hpProfile);
@@ -430,15 +543,15 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
         r = attach(s, &ai);
         Check(r == XR_SUCCESS && g_f.attachSets == 2 && g_f.attachHadOurs, "attach: the runtime got the gaze set as well");
         if (sessionNo == 1)
-            Check(g_f.actionSets.size() == 2 && g_f.actions.size() == 1 && g_f.suggestedProfiles.size() == 2 &&
+            Check(g_f.actionSets.size() == 3 && g_f.actions.size() == 1 && g_f.suggestedProfiles.size() == 2 &&
                       g_f.suggestedProfiles[1] == "/interaction_profiles/ext/eye_gaze_interaction",
                   "gaze set, action and eye gaze binding created in the first attach, after the application's");
         else
-            Check(g_f.actionSets.size() == 2 && g_f.suggestedProfiles.size() == 2,
+            Check(g_f.actionSets.size() == 3 && g_f.suggestedProfiles.size() == 2,
                   "the second session reuses the instance's gaze set and binding");
 
         const int syncs0 = g_f.syncs, withOurs0 = g_f.syncsWithOurs, locates0 = g_f.locates;
-        XrActiveActionSet active{appSet, XR_NULL_PATH};
+        XrActiveActionSet active{inputSet, XR_NULL_PATH};
         XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
         si.countActiveActionSets = 1;
         si.activeActionSets = &active;
@@ -484,7 +597,30 @@ int RunXrLayer(const fs::path& dll, const fs::path& home) {
         destroySession(s);
         Check(g_f.spaces == 0, "all spaces of the session destroyed with it");
     }
+    RunQueries(gipa, inst, appSet, home);
     destroyInstance(inst);
+
+    {
+        printf(" a runtime without eye tracking\n");
+        g_f.noGaze = true;
+        g_f.attached = false;
+        XrInstance plain = XR_NULL_HANDLE;
+        lci.nextInfo = &next;
+        req.createApiLayerInstance(&ci, &lci, &plain);
+        XrActionSet querySet = XR_NULL_HANDLE;
+        strcpy_s(asi.actionSetName, "opencomposite-internal-info-set");
+        Fn<PFN_xrCreateActionSet>(gipa, plain, "xrCreateActionSet")(plain, &asi, &querySet);
+        int syncs = g_f.syncs;
+        QueryRun run(gipa, plain, querySet);
+        run.Frames(2500);
+        printf("  %d syncs in 2.5 s\n", g_f.syncs - syncs);
+        Check(g_f.syncs - syncs >= 2 && g_f.syncs - syncs <= 4 && !g_f.lastSyncHadOurs && run.badAnswers == 0,
+              "OpenComposite's query goes through once a second, as it is");
+        syncs = g_f.syncs;
+        run.State(XR_SESSION_STATE_FOCUSED);
+        run.Frames(1);
+        Check(g_f.syncs - syncs == 1, "... and at once after a change of the session's state");
+    }
 
     const std::string log = ReadNewestLog(home / L"logs");
     Check(log.find("session 1: first gaze, direction (0.1736, 0.0000, -0.9848)") != std::string::npos,

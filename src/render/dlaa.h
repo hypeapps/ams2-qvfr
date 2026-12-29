@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <string>
 
+struct ID3D11DeviceContext;
+
 namespace qvfr::dlaa {
 
 // All functions guard themselves (SEH); call them outside Guarded.
@@ -69,5 +71,8 @@ uint64_t Fallbacks();
 void LogStats(bool totals);
 std::string Describe();  // one line for summary.txt
 void Shutdown();         // VR_Shutdown: DLSS features and NGX released
+// qvfr_proxy_smoke --clones: DLSS SR's carry of the running group, as at the TAA resolve; the pairs of textures it keeps
+// (-1: a build without DLSS). Null releases all of it.
+int TestCarry(ID3D11DeviceContext* c);
 
 }  // namespace qvfr::dlaa

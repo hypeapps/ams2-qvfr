@@ -5,6 +5,8 @@
 // - screen inputs: an input the shader divides by its own w (div r.xy, vN.xy, vN.w) is the screen UV times w of
 //   view 0's position. The patch replaces each such input by a temp computed at the start:
 //   v.xy = v.xy * S + v.w * O, where (S, O) is the identity in view 0 and row 0 of a new constant buffer otherwise;
+//   Soft sprites (the game's light glows, smoke, sparks) get the screen UV divided in the vertex shader and only scale it:
+//   mul r.xy, vN, screenSpaceDimensions.xy. The product becomes r.xy * S + O;
 // - screen textures (by resource name, e.g. globalTexture0..4: G-buffer color, normals, linear depth, deferred
 //   lights): in an extra view every instruction that reads one reads the extra view's texture in slot texBase + i
 //   instead, and coordinates in UV (sample, gather, lod) are multiplied by row 1 first. Texel coordinates (ld) stay.
@@ -27,6 +29,11 @@
 //   row 1 = (W / fw, H / fh, 1, 1), so a UV of the corner of the outer-size slice addresses the focus-size texture;
 //   row 2 = (kMvrPsMagic as uint bits, 0, 0, 0): the view number counts;
 //   rows 3, 4 = the extra view's screen constants (B20 K4, MvrPsPatchOptions::screenConstants).
+//
+// With eyes the shader draws the four views of mvr_eyes.h (viewInput is required): view v (1..3) has its rows at 4 * v
+// ((S, O), the UV scale, two screen constants) and its screen textures at texBase + (v - 1) * the number of screen textures.
+// The key is in row 0, and the constants of the camera get the right eye's value in views 1 and 3 from row
+// kMvrPsEyesCameraRow on.
 #pragma once
 
 #include <cstddef>
@@ -49,10 +56,15 @@ struct MvrPsPatchOptions {
     uint32_t texBase = 21;  // the extra view's screen texture i goes to slot texBase + i; must be unused
     std::vector<std::string> screenTextures = {"globalTexture0", "globalTexture1", "globalTexture2", "globalTexture3",
                                                "globalTexture4"};
+    uint32_t unscaled = 0;  // bit i: screen texture i is not read at the screen's UV, its coordinates stay as they are
     uint32_t viewReg = 0;  // input register of SV_RenderTargetArrayIndex; 0 = the one after the last input
     // With vertex shaders patched for MvrApi::Instanced: the view number is their output kViewSemantic in kViewReg
     // (viewReg does not count) instead of SV_RenderTargetArrayIndex. Row 2.x turns it on as well.
     bool viewInput = false;
+    bool eyes = false;  // four views, outer and focus of both eyes, see above
+    // With eyes, behind vertex shaders patched with pairs: the view from SV_RenderTargetArrayIndex in kSliceReg, whose
+    // slices 0..3 are outer L, focus L, outer R, focus R (viewInput off).
+    bool pairs = false;
     // B20 K4: screen size constants (cbuffer variables by name from the reflection chunk, each a float4 at a register
     // start): in the extra view constant i comes from row 3 + i (the extra view's own screen size, so a clamp of a
     // texel to the size - 1 does not cut the focus image in the corner layout). viewportPixelDimensions is the size
@@ -64,6 +76,10 @@ struct MvrPsPatchOptions {
 struct MvrPsPatchInfo {
     uint32_t screenInputs = 0;     // inputs transformed
     uint32_t screenInputMask = 0;  // bit per input register
+    struct DividedInput {
+        uint32_t reg, x, y;  // the input's components that hold the UV
+    };
+    std::vector<DividedInput> dividedInputs;  // the screen UVs divided in the vertex shader (each product got S and O)
     uint32_t textureMask = 0;      // bit i: screen texture i is read
     uint32_t wrapped = 0;          // instructions that read a screen texture (each got a branch for the extra view)
     uint32_t scaled = 0;           // of them with UV coordinates (scaled by row 1)
@@ -76,12 +92,14 @@ struct MvrPsPatchInfo {
     std::vector<uint32_t> textureRegs;
     uint32_t constantMask = 0;   // bit i: screen constant i is read (and replaced in the extra view)
     uint32_t constantReads = 0;  // operands that read one (rewritten)
+    uint32_t eyeConstants = 0;   // with eyes: constant registers that get the right eye's value
     uint32_t constantsDynamic = 0;  // screen constants in a dynamically indexed constant buffer (left as they are)
 };
 
 enum class MvrPsPatchResult {
     Patched,    // `out` holds the patched shader
-    NotNeeded,  // no screen input and no screen texture: the original shader is right for every view
+    NotNeeded,  // no screen input and no screen texture, with eyes also no constant of the eye or the screen: the original
+                // shader is right for every view
     Refused,    // `err` says why
 };
 
@@ -90,6 +108,11 @@ enum class MvrPsPatchResult {
 constexpr uint32_t kMvrPsRows = 5;
 constexpr uint32_t kMvrPsConstRow = 3;
 constexpr uint32_t kMvrPsMagic = 0x52465651;
+// The constant buffer with eyes.
+constexpr uint32_t kMvrPsEyesKeyRow = 0;
+constexpr uint32_t MvrPsEyesViewRow(uint32_t view) { return 4 * view; }
+constexpr uint32_t kMvrPsEyesCameraRow = 4 * kEyeViews;
+constexpr uint32_t kMvrPsEyesRows = kMvrPsEyesCameraRow + kEyeCameraRows;
 
 // The refusal reason of a shader that declares one of the extra view's texture slots itself (kSlotUsed: the constant
 // buffer slot).

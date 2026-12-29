@@ -91,6 +91,9 @@ struct FrameInputs {
     const char* testSwitches = "";   // its quad switches ("name=value,...", names of the [benchmark] sequence switches)
 };
 void OnFrameStart(const FrameInputs& in);
+// The smoke's: tasks of eye `eye`'s focus group (their classes by GetName) through the executor's filter, on a fake
+// engine: the render context, the device with its workers, the command buffers' vtable. Then the group's end.
+void TestFocusTasks(int eye, void* ctx, void* device, uintptr_t bufVtable, void* const* tasks, int n);
 // M5 (DFR): where the frame's focus window comes from and the left eye's window position in the 1:1 grid.
 enum WindowSource { SrcNone = -1, SrcLive, SrcHeld, SrcFixed, SrcFrozen };
 struct FrameWindow {
@@ -102,6 +105,10 @@ const char* SourceName(int src);  // "live", "held", "fixed", "frozen", "" for S
 // while frozen) places this frame's focus window, used by the focus groups and the composition. `benchmark`: a
 // benchmark counts down or records, so the window stays at the fixed center unless the gaze is frozen.
 FrameWindow SetGaze(bool ok, const float ndcL[2], const float ndcR[2], bool benchmark);
+// Called when the frame's first eye group begins (render thread, outside this module's lock), before anything of the frame
+// uses the focus window: the last moment for another SetGaze. Null: none.
+using GroupsSink = void (*)();
+void SetGroupsSink(GroupsSink sink);
 // Submit of eye 0 (left) or 1 (right): `tex` is the game's D3D11 texture, null when it is not one. The first gives the
 // D3D11 device.
 void OnSubmitBegin(int eye, void* tex);

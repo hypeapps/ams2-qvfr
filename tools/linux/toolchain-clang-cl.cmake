@@ -48,8 +48,11 @@ endforeach()
 # clang-cl's MSVC version follows the STL in the splat (toolset 14.44 -> compiler 19.44, _MSC_VER 1944).
 get_filename_component(_msvc_toolset "${_msvc}" NAME)
 string(REGEX REPLACE "^14\\.([0-9]+).*" "19.\\1" _msvc_ver "${_msvc_toolset}")
-set(CMAKE_C_FLAGS_INIT "${_cl_inc} -fms-compatibility-version=${_msvc_ver}")
-set(CMAKE_CXX_FLAGS_INIT "${_cl_inc} -fms-compatibility-version=${_msvc_ver}")
+# -mcx16: under clang the STL's <atomic> gives each of its functions [[gnu::target("cx16")]], and clang does not
+# inline a function into a caller with fewer target features, so without it every std::atomic load, store and
+# fetch_add is an out-of-line call. Every x64 CPU that runs Windows 8.1 or later has CMPXCHG16B.
+set(CMAKE_C_FLAGS_INIT "${_cl_inc} -fms-compatibility-version=${_msvc_ver} -mcx16")
+set(CMAKE_CXX_FLAGS_INIT "${_cl_inc} -fms-compatibility-version=${_msvc_ver} -mcx16")
 set(CMAKE_RC_FLAGS_INIT "${_rc_inc}")
 set(CMAKE_ASM_MASM_FLAGS_INIT "")
 

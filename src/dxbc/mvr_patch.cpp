@@ -17,6 +17,7 @@ enum : uint32_t {
     kOpMov = 0x36,
     kOpMovc = 0x37,
     kOpIeq = 0x20,
+    kOpIshl = 0x29,
     kOpUshr = 0x55,
     kOpRet = 0x3E,
     kOpRetc = 0x3F,
@@ -33,8 +34,8 @@ enum : uint32_t { kOperandTemp = 0, kOperandInput = 1, kOperandOutput = 2, kOper
 constexpr uint32_t kVertexShader = 1;
 constexpr uint32_t kNameUndefined = 0, kNamePosition = 1, kNameClipDistance = 2, kNameCullDistance = 3;
 constexpr uint32_t kNameRenderTargetArrayIndex = 4, kNameViewportArrayIndex = 5, kNameInstanceId = 8;  // D3D_NAME
-// MvrApi::Instanced: the output registers of the slice and the viewport, below kViewReg.
-constexpr uint32_t kSliceReg = kViewReg - 2, kViewportReg = kViewReg - 1;
+// MvrApi::Instanced: the output register of the viewport, below kViewReg.
+constexpr uint32_t kViewportReg = kViewReg - 1;
 // The SFI0 chunk's flag of a vertex shader that writes the slice or the viewport.
 constexpr uint32_t kFeatureSliceFromAnyShader = 0x2000;
 constexpr uint32_t kTypeUint32 = 1, kTypeFloat32 = 3;
@@ -44,6 +45,8 @@ constexpr uint32_t kFloatOne = 0x3F800000;
 constexpr uint32_t kDstOutputXyzw = 0x001020F2;  // o#.xyzw, 1D immediate index
 constexpr uint32_t kSrcTempXyzw = 0x00100E46;    // r#.xyzw
 constexpr uint32_t kSrcCbXyzw = 0x00208E46;      // cb#[#].xyzw, 2D immediate index
+constexpr uint32_t kSrcCbRelXyzw = kSrcCbXyzw | (3u << 25);  // cb#[r#.c + #].xyzw: slot, immediate, SrcTempSel(c), temp
+constexpr uint32_t kDynamicIndexed = 0x800;      // dcl_constantbuffer
 constexpr uint32_t kSrcImm4 = 0x00004002;        // l(a, b, c, d), followed by 4 values
 constexpr uint32_t kSrcImm1 = 0x00004001;        // l(a), followed by 1 value
 constexpr uint32_t kSrcCbX = 0x0020800A;         // cb#[#].x
@@ -145,8 +148,11 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     if (opt.extraViews < 1 || opt.extraViews > 3) return SetErr(err, "extraViews must be 1..3"), false;
     if (opt.cbSlot > 13) return SetErr(err, "cbSlot must be 0..13"), false;
     const bool instanced = opt.api == MvrApi::Instanced;
-    if (instanced && (opt.clip || opt.view0))
+    if (instanced && (opt.clip || (opt.view0 && !opt.pairs)))
         return SetErr(err, "Instanced takes no clip distances and no view 0 transform"), false;
+    if (opt.eyes && (!instanced || opt.extraViews != kEyeViews - 1))
+        return SetErr(err, "eyes takes Instanced with 3 extra views"), false;
+    if (opt.pairs && !opt.eyes) return SetErr(err, "pairs takes eyes"), false;
     if (instanced && opt.extraViews == 2) return SetErr(err, "Instanced takes 1 or 3 extra views"), false;
     std::vector<Chunk> chunks;
     if (!Parse(code, size, chunks, err)) return false;
@@ -171,7 +177,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             inf.positionReg = e.reg;
         }
         if (e.name.rfind("NV_", 0) == 0) return SetErr(err, "shader already has NV outputs"), false;
-        if (opt.clip && (e.systemValue == kNameClipDistance || e.systemValue == kNameCullDistance))
+        if ((opt.clip || opt.pairs) && (e.systemValue == kNameClipDistance || e.systemValue == kNameCullDistance))
             return SetErr(err, "shader already has clip or cull distance outputs"), false;
         if (instanced && (e.systemValue == kNameRenderTargetArrayIndex || e.systemValue == kNameViewportArrayIndex))
             return SetErr(err, "shader already writes the render target array or viewport index"), false;
@@ -184,8 +190,13 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     inf.viewPositionReg = instanced ? 0 : inf.firstNewOutputReg + (opt.clip ? 1 : 0);
     inf.viewClipReg = opt.clip ? inf.viewPositionReg + opt.extraViews : 0;
     const uint32_t newRegs = opt.extraViews * (opt.clip ? 2 : 1) + (opt.clip ? 1 : 0);
-    if (instanced ? maxReg >= kSliceReg : inf.firstNewOutputReg + newRegs > 32)
+    if (instanced ? maxReg + (opt.pairs ? 3 : 0) >= kSliceReg : inf.firstNewOutputReg + newRegs > 32)
         return SetErr(err, "no free output registers"), false;
+    if (opt.pairs) {
+        inf.clipReg = inf.firstNewOutputReg;
+        inf.viewPositionReg = inf.clipReg + 1;
+        inf.viewClipReg = inf.clipReg + 2;
+    }
     auto addElement = [&](const std::string& name, uint32_t sv, uint32_t reg) {
         SigElement e;
         e.name = name;
@@ -196,7 +207,11 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
         e.rwMask = 0;
         sig.push_back(e);
     };
-    if (opt.clip) addElement("SV_ClipDistance", kNameClipDistance, inf.clipReg);
+    if (opt.clip || opt.pairs) addElement("SV_ClipDistance", kNameClipDistance, inf.clipReg);
+    if (opt.pairs) {  // the signature goes by register: before the slice's
+        addElement(MvrPositionSemantic(1), kNameUndefined, inf.viewPositionReg);
+        addElement(MvrClipSemantic(1), kNameUndefined, inf.viewClipReg);
+    }
     std::vector<SigElement> inputs;
     uint32_t instanceReg = 0;
     bool ownInstance = false;  // the shader has SV_InstanceID already
@@ -208,8 +223,10 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             sig.back().rwMask = 0xE;
         };
         addUint("SV_RenderTargetArrayIndex", kNameRenderTargetArrayIndex, kSliceReg);
-        addUint("SV_ViewportArrayIndex", kNameViewportArrayIndex, kViewportReg);
-        addUint(kViewSemantic, kNameUndefined, kViewReg);
+        if (!opt.pairs) {
+            addUint("SV_ViewportArrayIndex", kNameViewportArrayIndex, kViewportReg);
+            addUint(kViewSemantic, kNameUndefined, kViewReg);
+        }
         if (!ReadSignature(*isgn, inputs, err)) return false;
         for (const auto& e : inputs) {
             if (e.systemValue == kNameInstanceId) {
@@ -280,21 +297,47 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
     if (!lastOutput) return SetErr(err, "no output declarations"), false;
     if (!haveTemps) inf.tempReg = 0;
     inf.scratchReg = opt.view0 || instanced ? inf.tempReg + 1 : 0;
-    const uint32_t newTemps = instanced ? (ownInstance ? 5 : 4) : opt.view0 ? 3 : 1;
+    uint32_t newTemps = instanced ? (ownInstance ? 5 : 4) : opt.view0 ? 3 : 1;
+    EyeConstants eyes;
+    std::vector<uint32_t> eyePrologue;
+    if (opt.eyes) {
+        EyeConstants::Options eo;
+        eo.cbSlot = opt.cbSlot;
+        eo.cameraRow = opt.EyeCameraRow();
+        eo.object = true;
+        eo.clipRow = opt.EyeClipRow();
+        eo.clipOffsetRow = opt.EyeClipOffsetRow();
+        eo.viewRow = opt.EyeViewRow();
+        if (!eyes.Scan(chunks, in, firstInstr, eo, err)) return false;
+        inf.eyeConstants = eyes.Count();
+        if (eyes.Count()) {
+            // ieq e.y, cb[K].x, l(magic); and e.x, v_instance.x, l(1); and e.x, e.x, e.y
+            const uint32_t e = inf.tempReg + newTemps;
+            newTemps += 1 + eyes.Count();
+            eyePrologue = {kOpIeq | (8u << 24), DstTempComp(1), e, kSrcCbX, opt.cbSlot, opt.ViewKeyRow(), kSrcImm1, kMvrVsMagic,
+                           kOpAnd | (7u << 24), kDstTempX, e, kSrcInputX, instanceReg, kSrcImm1, 1,
+                           kOpAnd | (7u << 24), kDstTempX, e, SrcTempSel(0), e, SrcTempSel(1), e};
+            eyes.Prologue(e + 1, e, eyePrologue);
+        }
+    }
     const size_t cbInsert = lastCb ? lastCb : globalFlagsEnd;
     // The instance number the shader itself gets: i.y = the key; i.x = i.y ? v_instance.x / views : v_instance.x.
     const uint32_t ownTemp = ownInstance ? inf.tempReg + 4 : 0;
     const std::vector<uint32_t> prologue = {
         kOpIeq | (8u << 24), DstTempComp(1), ownTemp, kSrcCbX, opt.cbSlot, opt.ViewKeyRow(), kSrcImm1, kMvrVsMagic,
-        kOpUshr | (7u << 24), kDstTempX, ownTemp, kSrcInputX, instanceReg, kSrcImm1, opt.extraViews > 1 ? 2u : 1u,
+        kOpUshr | (7u << 24), kDstTempX, ownTemp, kSrcInputX, instanceReg, kSrcImm1, opt.extraViews > 1 && !opt.pairs ? 2u : 1u,
         kOpMovc | (9u << 24), kDstTempX, ownTemp, SrcTempSel(1), ownTemp, SrcTempSel(0), ownTemp, kSrcInputX, instanceReg};
 
     const uint32_t rows = MvrVsPatchOptions::RowsPerView(opt.clip);
-    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, opt.cbSlot, opt.Rows()};
+    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (opt.pairs ? kDynamicIndexed : 0u) | (4u << 24), kSrcCbXyzw, opt.cbSlot, opt.Rows()};
     std::vector<uint32_t> outDecls;
-    if (opt.clip)  // dcl_output_siv o#.xyzw, clip_distance
+    if (opt.clip || opt.pairs)  // dcl_output_siv o#.xyzw, clip_distance
         outDecls.insert(outDecls.end(), {kOpDclOutputSiv | (4u << 24), kDstOutputXyzw, inf.clipReg, kNameClipDistance});
-    if (instanced)
+    if (opt.pairs)
+        outDecls.insert(outDecls.end(), {kOpDclOutput | (3u << 24), kDstOutputXyzw, inf.viewPositionReg,
+                                         kOpDclOutput | (3u << 24), kDstOutputXyzw, inf.viewClipReg,
+                                         kOpDclOutputSiv | (4u << 24), DstOutputComp(0), kSliceReg, kNameRenderTargetArrayIndex});
+    else if (instanced)
         outDecls.insert(outDecls.end(),
                         {kOpDclOutputSiv | (4u << 24), DstOutputComp(0), kSliceReg, kNameRenderTargetArrayIndex,
                          kOpDclOutputSiv | (4u << 24), DstOutputComp(0), kViewportReg, kNameViewportArrayIndex,
@@ -310,7 +353,30 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             epilogue.insert(epilogue.end(), {kOpDp4 | (8u << 24), temp ? DstTempComp(c) : DstOutputComp(c), dstReg,
                                              kSrcCbXyzw, opt.cbSlot, firstRow + c, kSrcTempXyzw, inf.tempReg});
     };
-    if (instanced) {
+    if (opt.pairs) {
+        // g: the eye (.x), the key (.y), the eye's first row (.z), the slice (.w)
+        const uint32_t g = inf.scratchReg + 1, key = opt.ViewKeyRow();
+        auto add = [&](std::initializer_list<uint32_t> t) { epilogue.insert(epilogue.end(), t); };
+        // ieq g.y, cb[K].x, l(magic); and g.x, v_instance.x, l(1); and g.x, g.x, g.y; ishl g.z, g.x, l(3);
+        // movc g.w, g.x, cb[K].y, l(0)
+        add({kOpIeq | (8u << 24), DstTempComp(1), g, kSrcCbX, opt.cbSlot, key, kSrcImm1, kMvrVsMagic});
+        add({kOpAnd | (7u << 24), kDstTempX, g, kSrcInputX, instanceReg, kSrcImm1, 1});
+        add({kOpAnd | (7u << 24), kDstTempX, g, SrcTempSel(0), g, SrcTempSel(1), g});
+        add({kOpIshl | (7u << 24), DstTempComp(2), g, SrcTempSel(0), g, kSrcImm1, 3});
+        add({kOpMovc | (10u << 24), DstTempComp(3), g, SrcTempSel(0), g, SrcCbSel(1), opt.cbSlot, key, kSrcImm1, 0});
+        if (opt.view0) {  // dp4 o_pos.c, cb[M_0 + c], t; dp4 o_clip.c, cb[C_0 + c], t
+            dp4Rows(inf.positionReg, opt.PairRow(2));
+            dp4Rows(inf.clipReg, opt.PairRow(2) + 4);
+        } else {
+            add({kOpMov | (5u << 24), kDstOutputXyzw, inf.positionReg, kSrcTempXyzw, inf.tempReg});
+            add({kOpMov | (8u << 24), kDstOutputXyzw, inf.clipReg, kSrcImm4, kFloatOne, kFloatOne, kFloatOne, kFloatOne});
+        }
+        // dp4 o_view1.c, cb[g.z + M + c], t; dp4 o_clip1.c, cb[g.z + C + c], t
+        for (uint32_t c = 0; c < 8; ++c)
+            add({kOpDp4 | (10u << 24), DstOutputComp(c & 3), c < 4 ? inf.viewPositionReg : inf.viewClipReg, kSrcCbRelXyzw,
+                 opt.cbSlot, opt.PairRow(0) + c, SrcTempSel(2), g, kSrcTempXyzw, inf.tempReg});
+        add({kOpMov | (5u << 24), DstOutputComp(0), kSliceReg, SrcTempSel(3), g});
+    } else if (instanced) {
         // s: scratch, g: the view (.x), the key (.y), whether it is view v (.z) and the slice (.w), p: the view's position.
         const uint32_t s = inf.scratchReg, g = s + 1, p = s + 2, key = opt.ViewKeyRow();
         auto add = [&](std::initializer_list<uint32_t> t) { epilogue.insert(epilogue.end(), t); };
@@ -326,6 +392,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             // movc g.w, g.gate, cb[K].yzw[v], g.w; dp4 s.c, cb[M_v + c], t; movc p, g.gate, s, p
             add({kOpMovc | (10u << 24), DstTempComp(3), g, SrcTempSel(gate), g, SrcCbSel(v + 1), opt.cbSlot, key,
                  SrcTempSel(3), g});
+            if (opt.eyes && !FocusView(v + 1)) continue;  // outer R: the position is the right eye's already
             dp4Rows(s, rows * v, true);
             add({kOpMovc | (9u << 24), kDstTempXyzw, p, SrcTempRep(gate), g, kSrcTempXyzw, s, kSrcTempXyzw, p});
         }
@@ -375,6 +442,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
             if (!haveTemps) res.insert(res.end(), {kOpDclTemps | (2u << 24), newTemps});
         }
         if (pc == firstInstr && ownTemp) res.insert(res.end(), prologue.begin(), prologue.end());
+        if (pc == firstInstr) res.insert(res.end(), eyePrologue.begin(), eyePrologue.end());
         const uint32_t op = Opcode(in[pc]);
         const uint32_t len = InstrLength(&in[pc], in.size() - pc);
         if (len == 0 || pc + len > in.size()) return SetErr(err, "bad instruction length"), false;
@@ -389,6 +457,7 @@ bool PatchVsForMvr(const void* code, size_t size, const MvrVsPatchOptions& opt, 
                 return SetErr(err, "cannot parse the operands of opcode " + std::to_string(op) + " at token " +
                                        std::to_string(pc)),
                        false;
+            if (eyes.Count() && !eyes.Rewrite(ins, err)) return false;
             if (op == kOpRet || op == kOpRetc) {
                 res.insert(res.end(), epilogue.begin(), epilogue.end());
                 ++inf.returns;

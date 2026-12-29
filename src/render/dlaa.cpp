@@ -5,6 +5,7 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -750,11 +751,14 @@ PendingTaa g_pend;
 
 bool ShotWanted(int view) { return g_shot.load(std::memory_order_relaxed) && !(g_shotViews & (1u << view)); }
 
-ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src) {
+// Mip 0 of slice `slice`, as a single texture.
+ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src, UINT slice = 0) {
     if (!src) return nullptr;
     D3D11_TEXTURE2D_DESC d;
     src->GetDesc(&d);
-    if (d.SampleDesc.Count != 1) return nullptr;
+    if (d.SampleDesc.Count != 1 || slice >= d.ArraySize) return nullptr;
+    const UINT sub = D3D11CalcSubresource(0, slice, d.MipLevels);
+    d.MipLevels = d.ArraySize = 1;
     d.Usage = D3D11_USAGE_STAGING;
     d.BindFlags = 0;
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -764,7 +768,7 @@ ID3D11Texture2D* StagingCopy(ID3D11DeviceContext* c, ID3D11Texture2D* src) {
     ID3D11Texture2D* s = nullptr;
     if (!dev || FAILED(dev->CreateTexture2D(&d, nullptr, &s))) s = nullptr;
     SafeRelease(dev);
-    if (s) c->CopyResource(s, src);
+    if (s) c->CopySubresourceRegion(s, 0, 0, 0, 0, src, sub, nullptr);
     return s;
 }
 
@@ -987,7 +991,9 @@ void ReleasePending() {
 // A texture the passes after the TAA resolve need (clones::CarryList) is stretched from its clone at the render size
 // into the original at the eye size (shaders/sr.hlsl): colors linear, 16-bit one-channel color targets through a cubic
 // B-spline, other one-channel data and depth from the nearest texel, depth through SV_Depth (no stencil: the scene's
-// depth has none). Views per pair, made once per clone generation.
+// depth has none). Views per pair, made once per generation of the clones and of outer R's own copies: they keep both
+// textures alive, so a dropped clone's pairs must go with it.
+constexpr size_t kMaxCarry = 64;
 struct CarryViews {
     ID3D11Resource* src = nullptr;  // clone (only compared)
     ID3D11Resource* dst = nullptr;  // original (only compared)
@@ -1001,7 +1007,7 @@ struct CarryViews {
     UINT w = 0, h = 0;
 };
 std::vector<CarryViews> g_carry;
-uint32_t g_carryGen = 0;
+std::array<uint32_t, 3> g_carryGen{};  // clones::Generation, clones::RightGeneration, gpu::Generation
 ID3D11VertexShader* g_carryVs = nullptr;
 ID3D11PixelShader* g_carryColorPs = nullptr;
 ID3D11PixelShader* g_carryDepthPs = nullptr;
@@ -1014,6 +1020,7 @@ ID3D11DepthStencilState* g_carryNoDepth = nullptr;
 bool g_carryFailed = false;
 uint64_t g_carried = 0, g_carryFrames = 0, g_lastCarried = 0, g_lastCarryFrames = 0;
 bool g_carryListLogged = false;
+bool g_carryFullLogged = false;
 
 void DropCarryViews() {
     for (CarryViews& v : g_carry) {
@@ -1037,6 +1044,7 @@ void DropCarry() {
     SafeRelease(g_carryNoDepth);
     g_carryFailed = false;
     g_carryListLogged = false;
+    g_carryFullLogged = false;
 }
 
 bool EnsureCarry() {
@@ -1169,7 +1177,14 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
                           DXGI_FORMAT exactFmt) {
     for (CarryViews& v : g_carry)
         if (v.src == src && v.dst == dstRes && v.srcSlice == srcSlice && v.dstSlice == dstSlice) return &v;
-    if (g_carry.size() >= 64) return nullptr;
+    if (g_carry.size() >= kMaxCarry) {
+        if (!g_carryFullLogged)
+            Log("DLAA: WARNING: DLSS SR: the list of carried textures is full (%zu); the passes after TAA see stale "
+                "contents in the rest",
+                g_carry.size());
+        g_carryFullLogged = true;
+        return nullptr;
+    }
     g_carry.push_back(CarryViews{});
     CarryViews& v = g_carry.back();
     v.src = src;
@@ -1263,6 +1278,11 @@ CarryViews* CarryViewsFor(ID3D11Texture2D* src, ID3D11Resource* dstRes, UINT src
 
 // In DLSS's context state (the engine's state stays untouched).
 void Carry(ID3D11DeviceContext* c) {
+    const std::array<uint32_t, 3> gen{clones::Generation(), clones::RightGeneration(), gpu::Generation()};
+    if (gen != g_carryGen) {
+        DropCarryViews();
+        g_carryGen = gen;
+    }
     ID3D11Texture2D* clone[24] = {};
     ID3D11Resource* orig[24] = {};
     UINT srcSlice[24] = {}, dstSlice[24] = {};
@@ -1282,11 +1302,6 @@ void Carry(ID3D11DeviceContext* c) {
             if (ns) ns->Release();
             v->Release();
         }
-    }
-    const uint32_t gen = clones::Generation() * 977u + gpu::Generation();
-    if (gen != g_carryGen) {
-        DropCarryViews();
-        g_carryGen = gen;
     }
     ++g_carryFrames;
     ID3DDeviceContextState* prev = nullptr;
@@ -1581,6 +1596,13 @@ bool IsTaaResolve(ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* const* 
 
 // The game's TAA resolve in a shot frame while the hotkey gives the game's TAA: input and stencil now, the target after
 // the draw (FinishTaaShot at the next draw).
+// The array slice a view reads first (0 for a view without slices).
+UINT SliceOf(ID3D11ShaderResourceView* v) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+    if (v) v->GetDesc(&d);
+    return d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY ? d.Texture2DArray.FirstArraySlice : 0;
+}
+
 void StartTaaShot(ID3D11DeviceContext* c) {
     const int view = g_group.load(std::memory_order_relaxed) + 1;
     if (!ShotWanted(view) || g_pend.target) return;
@@ -1591,8 +1613,8 @@ void StartTaaShot(ID3D11DeviceContext* c) {
     if (IsTaaResolve(rtv, srv)) {
         ID3D11Texture2D* color = TexOf(srv[1]);
         ID3D11Texture2D* st = TexOf(srv[4]);
-        g_pend.in = StagingCopy(c, color);
-        g_pend.stencil = StagingCopy(c, st);
+        g_pend.in = StagingCopy(c, color, SliceOf(srv[1]));
+        g_pend.stencil = StagingCopy(c, st, SliceOf(srv[4]));
         g_pend.target = TexOf(rtv);
         g_pend.view = view;
         g_shotViews |= 1u << view;
@@ -1948,7 +1970,7 @@ int Evaluate(ID3D11DeviceContext* c, bool countEarly = false) {
         if (ShotWanted(view)) {
             g_shotViews |= 1u << view;
             ID3D11Texture2D* sIn = StagingCopy(c, (ID3D11Texture2D*)in[1]);
-            ID3D11Texture2D* sSt = StagingCopy(c, stencil);
+            ID3D11Texture2D* sSt = StagingCopy(c, stencil, stencilSlice);
             ID3D11Texture2D* sOut = StagingCopy(c, out);
             char mode[224];
             snprintf(mode, sizeof(mode), "%s, %s, bias mask %.2f, displays pass: %s, displays drawn again: %s",
@@ -2618,6 +2640,22 @@ void EndGroup() {
 std::string Describe() {
     std::lock_guard lock(g_sm);
     return "DLAA: " + g_state;
+}
+
+int TestCarry(ID3D11DeviceContext* c) {
+#ifdef QVFR_HAVE_DLSS
+    if (!c) {
+        DropNgxLocked();
+        return 0;
+    }
+    if (!g_ctx1 && !InitDevice(c)) return 0;
+    clones::RawScope raw;
+    Carry(c);
+    return (int)g_carry.size();
+#else
+    (void)c;
+    return -1;
+#endif
 }
 
 void Shutdown() {

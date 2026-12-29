@@ -16,6 +16,9 @@
 
 #include "common.h"
 #include "dxbc.h"
+#include "eye_consts.h"
+#include "four_views.h"
+#include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass_composite_ps.h"  // kMvrPassCompositePS (fxc from shaders/mvr_pass.hlsl)
 #include "mvr_ps_patch.h"
@@ -73,7 +76,8 @@ struct Memo {
     uint32_t gen = 0;
     Info info;
 };
-constexpr size_t kMemo = 2048;
+constexpr unsigned kMemoBits = 11;
+constexpr size_t kMemo = size_t(1) << kMemoBits;
 Memo g_memo[kMemo];
 
 void Fail(const char* where, unsigned long code) {
@@ -280,7 +284,7 @@ ID3D11PixelShader* MakePatched(ID3D11Device* dev, const void* code, SIZE_T len, 
 // In the sun effects module's CreatePixelShader hook.
 HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D11ClassLinkage* link,
                           ID3D11PixelShader** out, sunfx::CreatePsFn create, uintptr_t caller) {
-    if (!g_on.load(std::memory_order_relaxed)) return create(dev, code, len, link, out);
+    if (!g_on.load(std::memory_order_relaxed) || fourviews::Making()) return create(dev, code, len, link, out);
     if (Cfg().mvrPsDump && !g_testing && code && len) Protect("DumpOriginal", [&] { DumpOriginal(code, len); });
     ID3D11PixelShader* ps = nullptr;
     Info made;
@@ -290,10 +294,14 @@ HRESULT CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len, ID3D1
         *out = ps;
     else
         hr = create(dev, code, len, link, out);
+    if (SUCCEEDED(hr) && out) eyeconsts::NoteShader(*out, code, len);
     if (SUCCEEDED(hr) && out && *out && made.kind != Kind::Unknown) {
+        fourviews::NotePs(*out, code, len);
         std::unique_lock lock(g_sm);
         g_shaders[*out] = made;
         g_gen.fetch_add(1, std::memory_order_acq_rel);  // the render thread's memo (InfoOfRt) looks again
+    } else if (SUCCEEDED(hr) && out) {
+        fourviews::Forget(*out);
     }
     return hr;
 }
@@ -429,7 +437,7 @@ Info InfoOf(ID3D11PixelShader* ps) {
 
 Info InfoOfRt(ID3D11PixelShader* ps) {
     if (!ps) return Info{};
-    Memo& m = g_memo[((uintptr_t)ps >> 4) & (kMemo - 1)];
+    Memo& m = g_memo[hookprof::MemoSlot(ps, kMemoBits)];
     const uint32_t gen = g_gen.load(std::memory_order_acquire);  // before the lookup: a shader made meanwhile misses next
     if (m.ps == ps && m.gen == gen) return m.info;
     const Info info = InfoOf(ps);

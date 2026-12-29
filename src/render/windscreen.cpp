@@ -49,10 +49,11 @@ int g_logs = 0;
 
 // The glass's depth (shaders/windscreen.hlsl CSDilate): a copy of the scene's depth (D32, no stencil), its depth the
 // farthest within the radius; made once per group at the first glass draw. A compute pass, so none of the game's draw
-// state changes: the copy in `src`, the result in `mid` (unordered access), copied into `dst` (the depth buffer).
+// state changes: the copy in `src`, the result in `mid` (unordered access), copied into `dst` (the depth buffer). One slice
+// each: of a slice array (clones.h) the glass reads one eye's.
 struct DepthScratch {
-    D3D11_TEXTURE2D_DESC desc{};              // the game's texture
-    D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};  // the game's view
+    D3D11_TEXTURE2D_DESC desc{};                // the game's texture
+    DXGI_FORMAT dsvFormat = DXGI_FORMAT_UNKNOWN;  // of the game's view
     ID3D11Texture2D *src = nullptr, *mid = nullptr, *dst = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
     ID3D11UnorderedAccessView* uav = nullptr;
@@ -62,6 +63,7 @@ DepthScratch g_dep[kScratch];
 // Hold the source until the first glass draw so a recycled resource address cannot match.
 ID3D11Texture2D* g_earlyDepth = nullptr;
 DepthScratch* g_earlyScratch = nullptr;
+UINT g_earlySlice = 0;
 bool g_earlyMade = false;  // this group: the depth copied at sharpen (DLSS SR), also with radius 0
 int g_depNext = 0;
 ID3D11ComputeShader* g_dilCs = nullptr;
@@ -192,6 +194,7 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
     } else if (dd.ViewDimension == D3D11_DSV_DIMENSION_TEXTURE2DARRAY) {
         mip = dd.Texture2DArray.MipSlice;
         slice = dd.Texture2DArray.FirstArraySlice;
+        if (dd.Texture2DArray.ArraySize != 1) why = "the view sees several slices";
     } else {
         why = "the view is not of a 2D texture";
     }
@@ -205,11 +208,8 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
     if (!why && (!dev || !EnsureDepthShader(dev))) why = "no shader";
     DepthScratch* s = nullptr;
     if (!why) {
-        dd.Flags = 0;  // ours is written
         for (DepthScratch& d : g_dep)
-            if (d.dsv && d.desc.Width == td.Width && d.desc.Height == td.Height && d.desc.ArraySize == td.ArraySize &&
-                d.desc.MipLevels == td.MipLevels && d.desc.Format == td.Format &&
-                memcmp(&d.dsvDesc, &dd, sizeof(dd)) == 0) {
+            if (d.dsv && d.desc.Width == td.Width && d.desc.Height == td.Height && d.desc.Format == td.Format && d.dsvFormat == dd.Format) {
                 s = &d;
                 break;
             }
@@ -218,6 +218,7 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
             g_depNext = (g_depNext + 1) % kScratch;
             ReleaseDepth(*s);
             D3D11_TEXTURE2D_DESC d = td;
+            d.MipLevels = d.ArraySize = 1;
             d.Format = DXGI_FORMAT_R32_TYPELESS;
             d.Usage = D3D11_USAGE_DEFAULT;
             d.CPUAccessFlags = 0;
@@ -231,53 +232,57 @@ ID3D11DepthStencilView* MakeGlassDepth(ID3D11DeviceContext* c, ID3D11DepthStenci
             sv.Format = DXGI_FORMAT_R32_FLOAT;
             sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
             sv.Texture2DArray.MipLevels = 1;
-            sv.Texture2DArray.ArraySize = td.ArraySize;
+            sv.Texture2DArray.ArraySize = 1;
             D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
             uv.Format = DXGI_FORMAT_R32_FLOAT;
             uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-            uv.Texture2DArray.ArraySize = td.ArraySize;
+            uv.Texture2DArray.ArraySize = 1;
+            const CD3D11_DEPTH_STENCIL_VIEW_DESC wv(D3D11_DSV_DIMENSION_TEXTURE2D, dd.Format);
             const bool ok = SUCCEEDED(dev->CreateTexture2D(&d, nullptr, &s->src)) &&
                             SUCCEEDED(dev->CreateTexture2D(&m, nullptr, &s->mid)) &&
                             SUCCEEDED(dev->CreateTexture2D(&w, nullptr, &s->dst)) &&
                             SUCCEEDED(dev->CreateShaderResourceView(s->src, &sv, &s->srv)) &&
                             SUCCEEDED(dev->CreateUnorderedAccessView(s->mid, &uv, &s->uav)) &&
-                            SUCCEEDED(dev->CreateDepthStencilView(s->dst, &dd, &s->dsv));
+                            SUCCEEDED(dev->CreateDepthStencilView(s->dst, &wv, &s->dsv));
             if (!ok) {
                 ReleaseDepth(*s);
                 s = nullptr;
                 why = "textures not made";
             } else {
                 s->desc = td;
-                s->dsvDesc = dd;
-                Log("Windscreen: glass's depth textures %ux%u x%u format %d (view format %d, slice %u)", td.Width,
-                    td.Height, td.ArraySize, (int)td.Format, (int)dd.Format, slice);
+                s->dsvFormat = dd.Format;
+                Log("Windscreen: glass's depth textures %ux%u format %d (view format %d; first from slice %u of %u)", td.Width,
+                    td.Height, (int)td.Format, (int)dd.Format, slice, td.ArraySize);
             }
         }
     }
     ID3D11DepthStencilView* out = nullptr;
+    clones::RawScope raw;  // the views and textures read back from the context are the ones in use
+    // The slice by its number: a copy of the whole array would be one of slice 0 alone.
+    const UINT sub = D3D11CalcSubresource(0, slice, td.MipLevels);
     if (!why && !vp) {
-        c->CopyResource(s->src, tex);
+        c->CopySubresourceRegion(s->src, 0, 0, 0, 0, tex, sub, nullptr);
         g_earlyScratch = s;
+        g_earlySlice = slice;
         g_earlyDepth = tex;
         g_earlyMade = true;
         tex = nullptr;  // transfer the reference
     } else if (!why) {
         // Only reuse this group's copy for the same texture and view. A different first
         // draw may overwrite the scratch, so consume the snapshot even on a mismatch.
-        const bool early = g_earlyDepth && tex == g_earlyDepth && s == g_earlyScratch;
-        if (!early) c->CopyResource(s->src, tex);
+        const bool early = g_earlyDepth && tex == g_earlyDepth && s == g_earlyScratch && slice == g_earlySlice;
+        if (!early) c->CopySubresourceRegion(s->src, 0, 0, 0, 0, tex, sub, nullptr);
         if (early) g_earlyUsed.fetch_add(1, std::memory_order_relaxed);
         else if (g_earlyDepth) g_earlyMissed.fetch_add(1, std::memory_order_relaxed);
         Rel(g_earlyDepth);
         g_earlyScratch = nullptr;
-        if (td.ArraySize > 1) c->CopyResource(s->mid, tex);  // the other slices as they are
         const UINT l = (UINT)std::max(0.0f, vp->TopLeftX), t = (UINT)std::max(0.0f, vp->TopLeftY);
         const UINT r = std::min(td.Width, (UINT)(vp->TopLeftX + vp->Width));
         const UINT b = std::min(td.Height, (UINT)(vp->TopLeftY + vp->Height));
         struct {
             uint32_t origin[2], size[2], tex[2], slice;
             int32_t radius;
-        } cb{{l, t}, {r > l ? r - l : 1, b > t ? b - t : 1}, {td.Width, td.Height}, slice, OutputRadius(radius)};
+        } cb{{l, t}, {r > l ? r - l : 1, b > t ? b - t : 1}, {td.Width, td.Height}, 0, OutputRadius(radius)};
         static_assert(sizeof(cb) == 32, "DepthParams in shaders/windscreen.hlsl");
         // Compute slot 0 only, the game's put back as it was.
         ID3D11ComputeShader* oCs = nullptr;

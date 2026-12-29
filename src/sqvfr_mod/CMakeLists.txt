@@ -14,7 +14,7 @@ configure_file(${CMAKE_CURRENT_BINARY_DIR}/mod.json.new ${CMAKE_CURRENT_BINARY_D
 # settings.json: the Rendering and Upscaling cards, on Sim-QVFR's own Picture tab (their sections' "tab"; without a
 # layout.json the game keeps the core's Picture and Headset tabs, and the launcher adds the mod's sections to them).
 sqvfr_add_mod(ams2_qvfr
-  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp status.cpp
+  SOURCES mod_entry.cpp checks.cpp views.cpp atlas.cpp settings.cpp status.cpp gpu_times.cpp
   MANIFEST ${CMAKE_CURRENT_BINARY_DIR}/mod.json
   SETTINGS settings.json
   FILES icon.png)
@@ -72,7 +72,7 @@ set_target_properties(qvfr_sqvfr_mod_test_old_proxy PROPERTIES OUTPUT_NAME openv
 # Test without the game: the mod's sizes and atlas layout, then loads the mod DLL and calls sqvfr_mod_entry and
 # qvfr_start with a stand-in host, alone, beside the standalone proxy (rendering, passing through, older) and beside
 # OpenComposite.
-add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp status.cpp
+add_executable(qvfr_sqvfr_mod_test test/main.cpp views.cpp settings.cpp status.cpp gpu_times.cpp
                ${PROJECT_SOURCE_DIR}/src/render/old_logs.cpp)
 target_include_directories(qvfr_sqvfr_mod_test PRIVATE ${SQVFR_SDK_INCLUDE} ${CMAKE_CURRENT_SOURCE_DIR}
                            ${PROJECT_SOURCE_DIR}/src/render)
