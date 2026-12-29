@@ -8664,6 +8664,7 @@ void FourFrameStart(bool clonesNew) {
     FourState& f = g_four;
     const bool pairs = f.on && !PairsWhy();
     fourviews::MakePairsToo(pairs, OuterCloned() && Cfg().mvrCorner);
+    if (f.on && g_enabled && !f.fault) fourviews::MakeAhead(Imm());
     g_pairs.ready = pairs && !g_pairs.pending && g_pairs.hold <= g_frame;
     g_pairs.pending = 0;
     fourviews::CheckFrame(Imm(), f.on && g_enabled);

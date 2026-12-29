@@ -86,6 +86,8 @@ struct Patch {
     Shader made;                    // the worker's result
     Shader seen;                    // the render thread's: Pending until done
     bool queued = false;            // render thread
+    bool ahead = false;             // render thread: queued by MakeAhead, no draw has asked for it
+    std::atomic<bool> taken{false};  // the worker has begun it
     ComPtr<ID3D11DeviceChild> shader;
 };
 struct Code {
@@ -105,6 +107,7 @@ struct LayoutCode {
 
 std::shared_mutex g_m;  // the maps
 std::unordered_map<std::string, std::unique_ptr<Code>> g_codes;  // by kind and checksum; never dropped
+std::vector<Code*> g_all;  // of g_codes, in the order they came
 std::unordered_map<void*, Code*> g_shaders;
 std::unordered_map<void*, std::shared_ptr<LayoutCode>> g_layouts;
 std::atomic<uint32_t> g_gen{1};
@@ -117,6 +120,7 @@ struct Memo {
     Code* code = nullptr;
 };
 constexpr unsigned kMemoBits = 11;
+constexpr size_t kAheadPerFrame = 64;
 Memo g_memo[2][size_t(1) << kMemoBits];
 const Shader g_missing;
 
@@ -126,8 +130,13 @@ struct Job {
     Way way = WayFour;
     ComPtr<ID3D11Device> dev;
 };
-std::deque<Job> g_work;
+std::deque<Job> g_work;   // asked for by a draw: made first
+std::deque<Job> g_ahead;  // MakeAhead's
 bool g_working = false;
+size_t g_aheadAt = 0;     // render thread: the next of g_all to queue
+unsigned g_aheadWays = 0;  // render thread: the ways it is for
+bool g_aheadOn = true;
+std::atomic<uint32_t> g_aheadMade{0};
 std::atomic<uint64_t> g_made[2] = {}, g_refused[2] = {}, g_plain{0}, g_makeUs{0};
 bool g_sync = false;
 std::atomic<bool> g_testMakeFault{false};
@@ -148,6 +157,7 @@ void Note(void* shader, const void* code, size_t len, bool pixel) {
         c->pixel = pixel;
         snprintf(c->sum, sizeof(c->sum), "%s", key + 1);
         g_bytes += len;
+        g_all.push_back(c.get());
     }
     g_shaders[shader] = c.get();
     g_gen.fetch_add(1, std::memory_order_acq_rel);
@@ -273,12 +283,15 @@ void Work() {
         Job job;
         {
             std::lock_guard lock(g_workM);
-            if (g_work.empty()) {
+            std::deque<Job>& from = g_work.empty() ? g_ahead : g_work;
+            if (from.empty()) {
                 g_working = false;
                 return;
             }
-            job = std::move(g_work.front());
-            g_work.pop_front();
+            job = std::move(from.front());
+            from.pop_front();
+            if (job.code->way[job.way].taken.exchange(true)) continue;  // asked for by a draw while it waited in g_ahead
+            if (&from == &g_ahead) g_aheadMade.fetch_add(1, std::memory_order_relaxed);
         }
         if (Guard("a patched shader", [&] { Make(*job.code, job.way, job.dev.Get()); })) continue;
         // This shader is refused and the others are still made: one left Pending would keep the four views off for good.
@@ -292,9 +305,13 @@ void Work() {
     }
 }
 
-void Queue(Code* code, Way way, ID3D11Device* dev) {
+// The way of a shader for an instance per eye (MakePairsToo).
+Way PairsWay(bool pixel) { return g_pairsCorner && !pixel ? WayPairsCorner : WayPairs; }
+
+void Queue(Code* code, Way way, ID3D11Device* dev, bool ahead = false) {
     Patch& t = code->way[way];
     t.queued = true;
+    t.ahead = ahead;
     t.seen.state = State::Pending;
     t.seen.sum = code->sum;
     if (g_sync) {
@@ -303,11 +320,20 @@ void Queue(Code* code, Way way, ID3D11Device* dev) {
         return;
     }
     std::lock_guard lock(g_workM);
-    g_work.push_back({code, way, dev});
+    (ahead ? g_ahead : g_work).push_back({code, way, dev});
     if (!g_working) {
         g_working = true;
         std::thread(Work).detach();
     }
+}
+
+// A draw asks for one that waits in g_ahead.
+void Hurry(Code* code, Way way, ID3D11Device* dev) {
+    Patch& t = code->way[way];
+    if (!t.ahead) return;
+    t.ahead = false;
+    std::lock_guard lock(g_workM);
+    if (!t.taken.load() && g_working) g_work.push_back({code, way, dev});  // it is still in g_ahead, so the worker runs
 }
 
 const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour) {
@@ -316,10 +342,15 @@ const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour
     Patch* const c = &code->way[way];
     if (c->seen.state != State::Missing && c->seen.state != State::Pending) return c->seen;
     if (c->queued) {
-        if (c->done.load(std::memory_order_acquire)) c->seen = c->made;
+        if (c->done.load(std::memory_order_acquire)) {
+            c->seen = c->made;
+        } else if (c->ahead) {
+            if (way == WayFour && g_pairsToo) Hurry(code, PairsWay(pixel), dev);
+            Hurry(code, way, dev);
+        }
         return c->seen;
     }
-    const Way pairs = g_pairsCorner && !pixel ? WayPairsCorner : WayPairs;
+    const Way pairs = PairsWay(pixel);
     if (way == WayFour && g_pairsToo && !code->way[pairs].queued) Queue(code, pairs, dev);  // the worker goes in order
     Queue(code, way, dev);
     return c->seen;
@@ -556,6 +587,39 @@ const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, 
 void MakePairsToo(bool on, bool corner) {
     g_pairsToo = on;
     g_pairsCorner = corner;
+}
+void MakeAhead(ID3D11DeviceContext* c) {
+    if (!c || g_sync || !g_aheadOn) return;
+    Guard("the shaders made ahead", [&] {
+        ComPtr<ID3D11Device> own;
+        c->GetDevice(&own);
+        ID3D11Device* const dev = own.Get();
+        static ID3D11Device* asked = nullptr;  // only compared
+        static bool can = false;
+        if (asked != dev) {
+            asked = dev;
+            D3D11_FEATURE_DATA_D3D11_OPTIONS3 o{};
+            can = SUCCEEDED(dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS3, &o, sizeof(o))) &&
+                  o.VPAndRTArrayIndexFromAnyShaderFeedingRasterizer;
+        }
+        if (!can) return;
+        const unsigned ways = !g_pairsToo ? 1 : g_pairsCorner ? 3 : 2;
+        if (ways != g_aheadWays) {
+            g_aheadWays = ways;
+            g_aheadAt = 0;
+        }
+        Code* now[kAheadPerFrame];
+        size_t n = 0;
+        {
+            std::shared_lock lock(g_m);
+            while (n < kAheadPerFrame && g_aheadAt < g_all.size()) now[n++] = g_all[g_aheadAt++];
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const Way pairs = PairsWay(now[i]->pixel);
+            if (g_pairsToo && !now[i]->way[pairs].queued) Queue(now[i], pairs, dev, true);
+            if (!now[i]->way[WayFour].queued) Queue(now[i], WayFour, dev, true);
+        }
+    });
 }
 bool Making() { return t_making; }
 
@@ -827,12 +891,17 @@ std::string Describe() {
     }
     const CheckState& s = g_checkState;
     const uint64_t made = g_made[0] + g_made[1] + g_plain + g_refused[0] + g_refused[1];
-    char b[600];
+    size_t waiting;
+    {
+        std::lock_guard lock(g_workM);
+        waiting = g_ahead.size();
+    }
+    char b[700];
     snprintf(b, sizeof(b),
-             "shaders kept %zu (%.0f MB), patched for four views VS %llu / PS %llu, PS right as they are %llu, refused VS %llu / "
+             "shaders kept %zu (%.0f MB), made before a draw asked for them %u (%zu waiting), patched for four views VS %llu / PS %llu, PS right as they are %llu, refused VS %llu / "
              "PS %llu (%.2f ms each on the worker); camera checks good %llu, bad %llu, without a result %llu, differences up to "
              "%.1e (rotation), %.1e m, %.1e (projection)",
-             codes, bytes / 1048576.0, (unsigned long long)g_made[0], (unsigned long long)g_made[1], (unsigned long long)g_plain,
+             codes, bytes / 1048576.0, g_aheadMade.load(std::memory_order_relaxed), waiting, (unsigned long long)g_made[0], (unsigned long long)g_made[1], (unsigned long long)g_plain,
              (unsigned long long)g_refused[0], (unsigned long long)g_refused[1], made ? g_makeUs / 1000.0 / made : 0.0,
              (unsigned long long)s.good, (unsigned long long)s.bad, (unsigned long long)s.lost, s.viewMax, s.moveMax, s.projMax);
     return b;
@@ -848,7 +917,9 @@ void Release() {
     {
         std::lock_guard lock(g_workM);
         g_work.clear();
+        g_ahead.clear();
     }
+    g_aheadAt = 0;
     for (int i = 0; i < 200; ++i) {  // a shader the worker makes now
         {
             std::lock_guard lock(g_workM);
@@ -862,7 +933,8 @@ void Release() {
             for (Patch& t : c->way) {
                 t.shader.Reset();
                 t.made = t.seen = Shader{};
-                t.queued = false;
+                t.queued = t.ahead = false;
+                t.taken = false;
                 t.done = false;
             }
         for (auto& [il, l] : g_layouts)
@@ -878,6 +950,12 @@ void Release() {
 }
 
 void TestSync(bool on) { g_sync = on; }
+void TestAhead(bool on) { g_aheadOn = on; }
+size_t TestAheadLeft() {
+    std::shared_lock all(g_m);
+    std::lock_guard lock(g_workM);
+    return g_all.size() - g_aheadAt + g_ahead.size() + g_work.size() + g_working;
+}
 void TestMakeFault() { g_testMakeFault = true; }
 
 }  // namespace qvfr::fourviews

@@ -2066,6 +2066,7 @@ void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
         mp::SetFourViews(true);
         check(WarmUp() > 0, "the four views start");
         fv::TestSync(false);
+        fv::TestAhead(false);  // as in a frame that draws a shader the game has just made
         g_extra.newShader = true;
         const Shot first = RunFrame();
         printf("  reason: %s\n", mp::TestFourGet().why.c_str());
@@ -2079,6 +2080,59 @@ void RunStops(Check&& check, std::vector<std::unique_ptr<World>>& worlds, double
         printf("  after %d frames\n", n + 1);
         g_extra.newShader = false;
         fv::TestSync(true);
+        fv::TestAhead(true);
+    }
+
+    printf("A shader made ahead of its first draw\n");
+    {
+        Shaders& k = g_s;
+        const ComPtr<ID3D11PixelShader> keep = k.gNew;
+        ComPtr<ID3DBlob> b;  // other bytecode of the same shader: one the module has not seen
+        D3DCompile(kHlsl, sizeof(kHlsl) - 1, "ahead", nullptr, nullptr, "PSNew", "ps_5_0", D3DCOMPILE_SKIP_OPTIMIZATION, 0, &b, nullptr);
+        k.gNew.Reset();
+        check(b && SUCCEEDED(g_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &k.gNew)), "a new shader");
+        MakeFrame(arrays, 0);
+        mp::SetFourViews(false);
+        g_extra.newShader = true;
+        RunFrame();
+        const Shot old = RunFrame();
+        g_extra.newShader = false;
+        mp::SetFourViews(true);
+        check(WarmUp() > 0, "the four views start");
+        fv::TestSync(false);
+        int n = 0;
+        do {
+            RunFrame();
+            Sleep(1);
+        } while (fv::TestAheadLeft() && ++n < 2000);
+        printf("  every shader made after %d frames\n", n + 1);
+        check(!fv::TestAheadLeft(), "the worker makes them all while nothing asks for them");
+        g_extra.newShader = true;
+        const Shot first = RunFrame();
+        check(Drawn(first, 0) && Same(old, first, kLimit, false), "the first frame that draws it has the four views, the image as before");
+        g_extra.newShader = false;
+
+        std::vector<ComPtr<ID3D11PixelShader>> many;
+        for (int i = 0; i < 150; ++i) {
+            const std::string src = "cbuffer COMMON_BUFFER2 : register(b12) { row_major float4x4 view; };"
+                                    "float4 main(float4 p : SV_Position) : SV_Target { return view[1] * " + std::to_string(i + 2) + ".5; }";
+            ComPtr<ID3DBlob> c;
+            ComPtr<ID3D11PixelShader> ps;
+            if (SUCCEEDED(D3DCompile(src.data(), src.size(), "many", nullptr, nullptr, "main", "ps_5_0", 0, 0, &c, nullptr)))
+                g_dev->CreatePixelShader(c->GetBufferPointer(), c->GetBufferSize(), nullptr, &ps);
+            many.push_back(ps);
+        }
+        const auto state = [&](size_t i) { return fv::Ps(many[i].Get(), g_dev.Get()).state; };
+        for (int i = 0; i < 4; ++i) fv::MakeAhead(g_ctx.Get());
+        for (n = 0; n < 4000 && state(149) == fv::State::Pending; ++n) Sleep(0);
+        printf("  the last of 150 asked for by a draw: ready with %zu still to be made\n", fv::TestAheadLeft());
+        check(state(149) == fv::State::Ready, "one a draw asks for while it waits is made");
+        for (n = 0; n < 2000 && fv::TestAheadLeft(); ++n) Sleep(1);
+        size_t ready = 0;
+        for (size_t i = 0; i < many.size(); ++i) ready += state(i) == fv::State::Ready;
+        check(ready == many.size() && !fv::TestAheadLeft(), "and all the others");
+        fv::TestSync(true);
+        k.gNew = keep;
     }
 
     printf("Other sizes while they run\n");

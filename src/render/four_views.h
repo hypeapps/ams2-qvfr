@@ -2,8 +2,8 @@
 // constants they need. mvr_pass draws with them ([debug] mvr_four_views).
 //
 // Shaders: the hooks of mvr_vs and mvr_ps give this module the bytecode of every shader the game makes (kept once per
-// checksum). A patched one is made when a pass first asks for it, on a worker thread: the pass draws the old way until all
-// of its shaders are ready, so nothing stalls a frame.
+// checksum). The patched ones are made on a worker thread, ahead of their first use (MakeAhead); one a draw asks for goes
+// first. A pass draws the old way until all of its shaders are ready, so nothing stalls a frame, but such a frame costs more.
 //
 // Constants: a compute shader makes the right eye's camera and object matrices from the left eye's window of VS and PS
 // constant buffer 12 as the draw binds it, into the patch's two buffers. One pair per window, so a camera that changes
@@ -70,6 +70,9 @@ const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev);
 // Render thread: whether a shader asked for by Vs or Ps for the first time gets the one for an instance per eye in the same
 // go, before its own is Ready; corner as for PairVs.
 void MakePairsToo(bool on, bool corner);
+// Render thread, once per frame with the four views on, after MakePairsToo: the shaders the game has made so far go to the
+// worker, a part of them per call.
+void MakeAhead(ID3D11DeviceContext* c);
 // Render thread: the layout to bind for a draw with `views` times its instances; null: `il` needs none. `failed`: it needs
 // one that could not be made.
 bool HasLayouts();  // some layout has per-instance data (cheap)
@@ -142,6 +145,8 @@ void Release();          // the device's objects go (a new device, VR_Shutdown)
 
 // The smoke test: whether shaders are made at once instead of by the worker.
 void TestSync(bool on);
+void TestAhead(bool on);  // MakeAhead does nothing (nor with TestSync)
+size_t TestAheadLeft();   // shaders not queued or not made yet
 void TestMakeFault();  // an exception in the next shader that is made
 
 }  // namespace qvfr::fourviews
