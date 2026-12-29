@@ -805,17 +805,17 @@ int RunSettings() {
     Rendering r = ReadRendering(get);
     Check(r == Rendering{} && r.mvr && !r.mvrInstancing && r.focusCull && r.sunEffects && r.bonnetFromOuter &&
               r.bonnetOneImage && r.liveTrackFix && r.taaViews && r.taaMotionFix && !r.gpuSpans &&
-              r.fourViews == 0 && RenderingChanged(r).empty(),
-          "rendering: nothing set: MVR and every effect on, gpu_spans and the four views off, nothing named");
+              r.fourViews == 3 && RenderingChanged(r).empty(),
+          "rendering: nothing set: MVR, the four views and every effect on, gpu_spans off, nothing named");
     v = {{"mvr", "0"},          {"mvr_instancing", "1"}, {"focus_cull", "0"},     {"sun_effects", "0"},
          {"bonnet_from_outer", "0"}, {"bonnet_one_image", "0"}, {"live_track_fix", "0"}, {"taa_views", "0"},
-         {"taa_motion_fix", "0"}, {"gpu_spans", "1"}, {"mvr_four_views", "3"}};
+         {"taa_motion_fix", "0"}, {"gpu_spans", "1"}, {"mvr_four_views", "0"}};
     r = ReadRendering(get);
     Check(!r.mvr && r.mvrInstancing && !r.focusCull && !r.sunEffects && !r.bonnetFromOuter && !r.bonnetOneImage &&
-              !r.liveTrackFix && !r.taaViews && !r.taaMotionFix && r.gpuSpans && r.fourViews == 3,
+              !r.liveTrackFix && !r.taaViews && !r.taaMotionFix && r.gpuSpans && r.fourViews == 0,
           "rendering: every key changed");
     Check(RenderingChanged(r) == "mvr=0, mvr_instancing=1, focus_cull=0, sun_effects=0, bonnet_from_outer=0, "
-                                 "bonnet_one_image=0, live_track_fix=0, taa_views=0, taa_motion_fix=0, gpu_spans=1, mvr_four_views=3",
+                                 "bonnet_one_image=0, live_track_fix=0, taa_views=0, taa_motion_fix=0, gpu_spans=1, mvr_four_views=0",
           "rendering: the changed keys named in qvfr.ini's names");
     v = {{"mvr", "off"}, {"focus_cull", "false"}, {"sun_effects", ""}, {"mvr_four_views", "5"}};
     Check(ReadRendering(get) == Rendering{}, "rendering: values other than 1 and 0 read as the defaults");

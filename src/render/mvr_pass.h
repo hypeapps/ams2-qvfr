@@ -303,7 +303,7 @@ void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault 
 // G-buffer and forward passes, and the rest of the frame runs as after them. The right eye's picture is wrong meanwhile.
 void SetOuterRSkip(bool on);
 bool GetOuterRSkip();
-// The four views, [debug] mvr_four_views (live, default off; sequence switch of the same name): outer L's CLiveTrackRender
+// The four views, [debug] mvr_four_views (live, default 3; sequence switch of the same name): outer L's CLiveTrackRender
 // and CPhase1Render draw outer R and focus R too, by instancing on any card (four_views.h, mvr_eyes.h). Outer R's group then
 // skips the recording and the rendering of both (CLiveTrackBuildCommandThread, CPhase1BuildCommandThread) and gets its
 // images in the place of CPhase1Render; focus R gets outer's as with outer R's own pass. CPhase3Render stays per eye.

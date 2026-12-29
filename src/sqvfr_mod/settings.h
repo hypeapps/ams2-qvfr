@@ -50,7 +50,7 @@ struct Rendering {
     bool taaViews = true;        // taa_views
     bool taaMotionFix = true;    // taa_motion_fix
     bool gpuSpans = false;       // gpu_spans: GPU times of every view and pass in the log, not only the frame's
-    int fourViews = 0;           // mvr_four_views: 0 to 4 as in qvfr.ini; 3 draws the scene once for all four views
+    int fourViews = 3;           // mvr_four_views: 0 to 4 as in qvfr.ini; 3 draws the scene once for all four views, 0 once per eye
 
     bool operator==(const Rendering&) const = default;
 };
