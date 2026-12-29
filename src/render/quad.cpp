@@ -25,6 +25,7 @@
 #include "fixation_depth.h"
 #include "focus_cull.h"
 #include "focus_geometry.h"
+#include "frame_prof.h"
 #include "framegen_source.h"
 #include "fwd_rec.h"
 #include "gpu.h"
@@ -599,6 +600,7 @@ std::atomic<const Profile*> g_profile{nullptr};
 std::vector<const Profile*> g_profRetired;
 std::atomic<bool> g_profOn{false};
 bool g_hookProfCfg = false;  // [debug] hook_profile as last applied
+bool g_frameProfCfg = false;  // [debug] frame_profile as last applied
 bool g_hookFastCfg = true;   // [debug] hook_fast as last applied
 bool g_profCfg = false;      // [debug] task_profile as last applied
 int g_mapCacheCfg = 2;       // [debug] clones_map_cache as last applied
@@ -941,6 +943,7 @@ void QueueBack(int group, bool render) {
 }
 
 void __fastcall RunTask(uint8_t* task) {
+    frameprof::TaskScope fprof(task);
     hookprof::Scope hprof(hookprof::KTask);
     if (g_skip.load(std::memory_order_relaxed)) {
         if (InSkipSet(task)) {
@@ -1974,6 +1977,10 @@ void HandleToolsLocked() {
         g_hookProfCfg = c.hookProfile;
         hookprof::SetOn(c.hookProfile);  // logs it
     }
+    if (c.frameProfile != g_frameProfCfg) {  // on a change only: a benchmark sequence step may switch it
+        g_frameProfCfg = c.frameProfile;
+        frameprof::SetOn(c.frameProfile);  // logs it
+    }
     if (c.hookFast != g_hookFastCfg) {
         g_hookFastCfg = c.hookFast;
         hookprof::SetFast(c.hookFast);  // logs it
@@ -2678,6 +2685,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         std::lock_guard lock(g_m);
         int g = Find(g_graph.begin, task);
         if (g < 0) return;
+        frameprof::GroupBegin(g);
         g_renderTid.store(GetCurrentThreadId(), std::memory_order_relaxed);
         hookprof::SetGroup(g);
         if (g_swap.ctx) {  // the previous group did not end
@@ -2757,11 +2765,13 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     ID3D11Resource* res = t_endRes;
     t_endRes = nullptr;
     FixationRequest fix;
+    int endGroup = -1;
     // Not gated by the fault flag: without the restore focus R would render with the left eye's data.
     Guard("CEndEye", [&] {
         std::lock_guard lock(g_m);
         int g = Find(g_graph.end, task);
         if (g < 0) return;
+        endGroup = g;
         EmptyQueueRestoreLocked(g);
         VelocityRecordEndLocked(g);
         if (g_swap.ctx && g_swap.group == g) RestoreLocked();
@@ -2803,6 +2813,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     hookprof::SetGroup(-1);
     if (res) res->Release();
     if (fix.on) ReadFixation(fix);
+    frameprof::GroupEnd(endGroup);
     return r;
 }
 
@@ -3757,6 +3768,9 @@ InstallResult Install(const Composer& composer) {
     QueryPerformanceFrequency(&qf);
     g_qpcFreq = qf.QuadPart;
     g_profOn = g_profCfg = Cfg().taskProfile;
+    g_frameProfCfg = Cfg().frameProfile;
+    frameprof::SetTaskNamer(&TaskClassName);
+    if (g_frameProfCfg) frameprof::SetOn(true);
     g_on = g_installed;
     res.on = g_installed && g_patched;
     if (!g_installed)
@@ -4331,6 +4345,7 @@ const Switch kSwitches[] = {
      [](int v) { clones::SetLiveTrackFull(v != 0); }},
     {"ms_dims", false, 0, 1, [] { return (int)clones::GetMsDims(); }, [](int v) { clones::SetMsDims(v != 0); }},
     {"hook_profile", false, 0, 1, [] { return (int)hookprof::On(); }, [](int v) { hookprof::SetOn(v != 0); }},
+    {"frame_profile", false, 0, 1, [] { return (int)frameprof::GetOn(); }, [](int v) { frameprof::SetOn(v != 0); }},
     {"hook_fast", false, 0, 1, [] { return (int)hookprof::Fast(); }, [](int v) { hookprof::SetFast(v != 0); }},
     {"mvr_early", true, 0, mvrpass::kEarlyModes - 1, [] { return mvrpass::GetEarly(); },
      [](int v) { mvrpass::SetEarly(v); }},
