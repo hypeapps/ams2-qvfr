@@ -2,7 +2,6 @@
 
 #include "frame.h"
 #include "fps_hud.h"
-#include "panel.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -985,10 +984,15 @@ void PeriodicStats(const char* forced = nullptr) {
     if (g_gpuSums.frames) {
         const GpuSums& s = g_gpuSums;
         auto avg = [&](int k) { return s.n[k] ? s.phase[k] / s.n[k] : -1.0; };
-        Log("GPU (proxy timestamps, %llu frames): frame %.2f ms; outer L %.2f, outer R %.2f, focus L %.2f, focus R "
-            "%.2f, compose L %.2f, compose R %.2f ms (-1 = did not run)",
-            (unsigned long long)s.frames, s.frame / s.frames, avg(gpu::OuterL), avg(gpu::OuterR), avg(gpu::FocusL),
-            avg(gpu::FocusR), avg(gpu::ComposeL), avg(gpu::ComposeR));
+        if (std::none_of(std::begin(s.n), std::end(s.n), [](uint64_t n) { return n > 0; }))
+            Log("GPU (proxy timestamps, %llu frames): frame %.2f ms (its phases: in a benchmark or with [timing] "
+                "csv_always=1)",
+                (unsigned long long)s.frames, s.frame / s.frames);
+        else
+            Log("GPU (proxy timestamps, %llu frames): frame %.2f ms; outer L %.2f, outer R %.2f, focus L %.2f, focus "
+                "R %.2f, compose L %.2f, compose R %.2f ms (-1 = did not run)",
+                (unsigned long long)s.frames, s.frame / s.frames, avg(gpu::OuterL), avg(gpu::OuterR), avg(gpu::FocusL),
+                avg(gpu::FocusR), avg(gpu::ComposeL), avg(gpu::ComposeR));
         std::string spans;
         for (int k = 0; k < gpu::kSpans; ++k) {
             if (!s.spanN[k]) continue;
@@ -1126,9 +1130,9 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         ++g_statsFrames;
         g_cur.no = g_proxyFrames;
         g_cur.wgpExit = NowMs();
-        const bool fullGpu = g_bench != Bench::Idle || Cfg().csvAlways;
-        const bool lightGpu = hud::Shown().enabled || panel::IsOpen() || Cfg().framegenMode == FramegenMode::Auto;
-        gpu::SetMode(fullGpu ? gpu::Mode::Full : lightGpu ? gpu::Mode::Light : gpu::Mode::Off);
+        // The test scenarios compare the phases in the stats lines, so they need them too.
+        const bool phases = g_bench != Bench::Idle || Cfg().csvAlways || Cfg().testKey;
+        gpu::SetMode(phases ? gpu::Mode::Full : gpu::Mode::Light);
         gpu::FrameStart(g_proxyFrames);
         g_cur.wgpBlockMs = (float)blockMs;
         if (!g_trackingSpaceKnown) {

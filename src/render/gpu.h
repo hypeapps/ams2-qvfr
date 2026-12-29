@@ -70,10 +70,10 @@ struct Result {
 };
 // Frames measured since the last call, oldest first; returns how many were written to out (at most max).
 int Take(Result* out, int max);
-// Off: no queries; Light: whole-frame + DLSS spans only (overlay/panel); Full: all phases and diagnostic spans.
-enum class Mode { Off, Light, Full };
+// Light: the whole frame and the DLSS steps (10 timestamps); Full: every phase and span as well. Set before FrameStart.
+enum class Mode { Light, Full };
 void SetMode(Mode mode);
-bool Enabled();  // [timing] gpu=1, mode != Off, and a device
+bool Enabled();  // [timing] gpu=1 and a device
 
 void Release();  // VR_Shutdown: queries and the context reference
 

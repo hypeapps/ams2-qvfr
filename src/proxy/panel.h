@@ -19,7 +19,6 @@ namespace qvfr::panel {
 // Every Submit, before the real one: the hotkey, keys and mouse, and with the panel open its picture and overlay (once
 // per frame, at the right eye).
 void OnSubmit(vr::EVREye eye);
-bool IsOpen();
 void Shutdown();  // VR_Shutdown: the overlay and the picture go (before gpu::Release)
 
 }  // namespace qvfr::panel
