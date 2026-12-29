@@ -134,15 +134,17 @@ ID3D11Resource* EngineOf(ID3D11Resource* r) {
     if (g_cloneFn) return r;
     return (ID3D11Resource*)clones::Original(r);
 }
-// Focus at the game's size in both axes: it has no clones and draws into the engine's textures (outer smaller).
-bool FocusAtGame() {
-    const Sizes s = Cur();
-    return s.gw && s.fw == s.gw && s.fh == s.gh;
-}
+// Outer and focus both at the game's size: focus has clones of its own at that size (clones::SetFocusOwn, SetSizes).
+bool g_focusOwn = false;
 // Outer smaller than the game's size in an axis: outer draws into its own clones (with DLSS SR its scene clones).
 bool OuterCloned() {
     const Sizes s = Cur();
     return s.gw && (s.ow != s.gw || s.oh != s.gh);
+}
+// Focus at the game's size in both axes with outer smaller: it draws into the engine's textures.
+bool FocusAtGame() {
+    const Sizes s = Cur();
+    return s.gw && s.fw == s.gw && s.fh == s.gh && OuterCloned();
 }
 // What focus's work draws into for the engine target behind `r`: its focus clone, or with focus at the game's size the
 // engine's texture itself (not referenced: the engine holds it).
@@ -1207,7 +1209,16 @@ struct FwdStats {
     std::vector<Reason> reasons;
 };
 FwdStats g_fs, g_ftot;
-std::string g_lastFwdFail;
+// Reasons already in the log: each once, also when several take turns from frame to frame.
+struct LoggedReasons {
+    std::vector<std::string> seen;
+    bool First(const std::string& why) {
+        if (seen.size() >= 32 || std::find(seen.begin(), seen.end(), why) != seen.end()) return false;
+        seen.push_back(why);
+        return true;
+    }
+};
+LoggedReasons g_fwdFails;
 struct TestLive {
     unsigned passes = 0, ok = 0, focusSkipped = 0, buildSkipped = 0, otherClears = 0, otherClearMisses = 0;
     unsigned velBinds = 0, velFilled = 0, velSkippedDraws = 0, velDrawn = 0;
@@ -1226,7 +1237,7 @@ struct TestLive {
 TestLive g_testLive;
 // Outer's live track passes with MVR (smoke): passes, those that wrote focus's clones, the last one's counters.
 TestLtState g_testLt;
-std::string g_lastLtFail;
+LoggedReasons g_ltFails;
 // B11 (mvr_pass.h): the focus velocity pass of the frame per eye, and the eye whose velocity pass is bound now.
 enum VelState { VelUndecided, VelFilled, VelDraws };
 struct VelSkip {
@@ -2403,7 +2414,7 @@ ID3D11Texture2D* FocusViewTarget(ID3D11Resource* r) {
     if (g_cloneFn) return g_cloneFn(r);
     ID3D11Resource* e = EngineOf(r);
     if (ID3D11Texture2D* t = clones::CloneOf(e, clones::Focus)) return t;
-    if (!e || !g_sz.gw || g_sz.fw != g_sz.gw || g_sz.fh != g_sz.gh) return nullptr;
+    if (!e || !g_sz.gw || g_sz.fw != g_sz.gw || g_sz.fh != g_sz.gh || g_focusOwn) return nullptr;
     ComPtr<ID3D11Texture2D> t;
     if (FAILED(e->QueryInterface(IID_PPV_ARGS(&t)))) return nullptr;
     return t.Get();
@@ -4879,8 +4890,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     } else {
         g_testLive.why = p.why;
         FwdReason(e, p.why.c_str());
-        if (p.why != g_lastFwdFail) {
-            g_lastFwdFail = p.why;
+        if (g_fwdFails.First(p.why)) {
             Log("MVR forward: outer %s's pass left focus's forward to the focus group in frame %llu: %s (logged once "
                 "per reason; draws %u, one view %u, paused %u times with %u draws)",
                 kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws, p.pauses, p.pausedDraws);
@@ -5256,8 +5266,7 @@ void LtEnd(ID3D11DeviceContext* c) {
     } else {
         g_testLt.why = p.why;
         LtReason(e, p.why.c_str());
-        if (p.why != g_lastLtFail) {
-            g_lastLtFail = p.why;
+        if (g_ltFails.First(p.why)) {
             Log("MVR live track: outer %s's CLiveTrackRender left focus's map to the early run in frame %llu: %s "
                 "(logged once per reason; draws %u, one view %u)",
                 kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws);
@@ -9597,7 +9606,7 @@ void EarlyRefused(int eye, const char* why) {
 // B20 K4: focus at the game's size has the identity focus set (clones::SetFocusIdentity): the engine's texture behind
 // focus R's first stashed target is a focus clone of its own, so it gets focus R's twin. The smoke's fake clones: yes.
 bool IdentitySet() {
-    if (g_cloneFn) return true;
+    if (g_cloneFn || g_focusOwn) return true;
     const Stash& s = g_stash[1];
     ID3D11Resource* e = s.n ? EngineOf(s.g[0].orig) : nullptr;
     return e && clones::IsClone(e);
@@ -11806,14 +11815,20 @@ void SetSizes(uint32_t gameW, uint32_t gameH, uint32_t outerW, uint32_t outerH, 
     // focus R before focus L's group reads them: an identity focus set gives them focus R's twins.
     const bool identity = g_installed && Cfg().mvrCorner && Cfg().mvrForward && cloned && focusW == gameW &&
                           focusH == gameH;
-    if (!g_cloneFn) clones::SetFocusIdentity(identity);
-    Log("MVR G-buffer: game %u x %u, outer %u x %u, focus %u x %u%s%s", gameW, gameH, outerW, outerH, focusW, focusH,
+    // With outer there too the engine's textures hold outer's images: focus gets clones of its own.
+    g_focusOwn = g_installed && gameW && !cloned && focusW == gameW && focusH == gameH;
+    if (!g_cloneFn) {
+        clones::SetFocusIdentity(identity);
+        clones::SetFocusOwn(g_focusOwn);
+    }
+    Log("MVR G-buffer: game %u x %u, outer %u x %u, focus %u x %u%s%s%s", gameW, gameH, outerW, outerH, focusW, focusH,
         cloned ? "; outer is smaller than the game's size: its G-buffer pass and the forward pass from outer run in the "
                  "corner layout (B20)"
                : "",
         identity ? "; focus at the game's size gets an identity focus set (focus R's twins of the engine's textures, "
                    "B20 K4)"
-                 : "");
+                 : "",
+        g_focusOwn ? "; all at one size: focus gets clones of its own at that size" : "");
 }
 
 void SetSceneSizes(uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t focusH) {

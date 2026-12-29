@@ -3738,7 +3738,7 @@ void SetupLocked(const ReadViews& read, const Sizes* given = nullptr) {
         outerOwn && focusOwn ? "outer and focus render into clones in their own sizes"
         : outerOwn           ? "outer renders into clones in its own size, focus at the game size"
         : focusOwn           ? "focus renders into clones in its own size, outer at the game size"
-                             : "not needed, outer and focus both want the game size",
+                             : "outer and focus both want the game size",
         100.0 * g_focus.outerW / g.gridW, 100.0 * g_focus.outerH / g.gridH, 100.0 * g_focus.focusTexW / g.focusW,
         100.0 * g_focus.focusTexH / g.focusH, 100.0 * g_focus.gameW / g.gridW, 100.0 * g_focus.gameH / g.gridH,
         100.0 * g_focus.gameW / g.focusW, 100.0 * g_focus.gameH / g.focusH);

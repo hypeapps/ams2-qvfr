@@ -48,7 +48,9 @@ bool Install();
 // or the engine's own textures when focus is at the game's size. B20 K3, K4: the early SSAO and lights and the forward
 // pass from outer (B20 K5: multisampled on outer slice arrays) run in that layout too, and so does what stands on them (B11,
 // B13, B19). With focus at the game's size, outer smaller, mvr_corner and mvr_forward, the clones get an identity focus
-// set (clones::SetFocusIdentity) so that focus R has twins of the engine's textures outer R's group writes for it.
+// set (clones::SetFocusIdentity) so that focus R has twins of the engine's textures outer R's group writes for it. With all
+// three sizes the same, focus gets clones of its own at that size (clones::SetFocusOwn): the passes run as with a smaller
+// focus.
 void SetSizes(uint32_t gameW, uint32_t gameH, uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t focusH);
 // DLSS SR in quad views (docs/dlaa-plan.md S2.2): the render sizes of outer's and focus's scene phases, as given to
 // clones::SetSceneSizes (0 = no SR). While SetSrActive says DLSS runs in this frame, the G-buffer pass takes them in

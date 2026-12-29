@@ -3453,6 +3453,37 @@ int RunClones() {
     cl::TestRegister(true, &RS);
     frames(2);
     expect(cl::TestGet().phase == 4, "DLAA with every view at the game size: clones not needed");
+    // The same sizes with MVR (SetFocusOwn): focus gets clones of its own at the game's size, outer's images stay in the
+    // engine's textures, and focus R's twins are third images.
+    cl::SetFocusOwn(true);
+    frames(18);
+    st = cl::TestGet();
+    ID3D11Texture2D* const engineT = T.at<ID3D11Texture2D*>(0x58);
+    ID3D11Texture2D* const ownT = cl::CloneOf(engineT, cl::Focus);
+    expect(st.phase == 2 && st.clones[cl::Focus] == 3 && st.clones[cl::Outer] == 0,
+           "same sizes with MVR: focus's 3 clones, as with a smaller focus");
+    expect(ownT && ownT != engineT && size(ownT) == std::make_pair(64u, 48u),
+           "same sizes with MVR: a texture of its own at the game's size");
+    if (ownT && ownT != engineT) {
+        cl::WantTwin(engineT);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::HasTwin(engineT), "same sizes with MVR: focus R's twin");
+        ctx->ClearRenderTargetView(rtvT, green);  // outer's image
+        for (int eye = 0; eye < 2; ++eye) {
+            cl::SetFocusEye(eye);
+            cl::BeginGroup(ctx, cl::Focus);
+            ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), eye ? red : blue);
+            cl::EndGroup(ctx);
+        }
+        ID3D11Texture2D* const twinT = cl::CloneOf(engineT, cl::Focus);
+        cl::SetFocusEye(0);
+        expect(pixel(engineT) == 0xFF00FF00u, "same sizes with MVR: outer's image stays");
+        expect(pixel(ownT) == 0xFFFF0000u && twinT != ownT && pixel(twinT) == 0xFF0000FFu,
+               "same sizes with MVR: focus L and focus R in images of their own");
+    }
+    cl::SetFocusOwn(false);
+    frames(2);
+    expect(cl::TestGet().phase == 4, "same sizes, MVR off again: clones not needed");
     cl::SetSr(true);
     cl::SetSceneSizes(40, 30, 40, 30);
     frames(17);

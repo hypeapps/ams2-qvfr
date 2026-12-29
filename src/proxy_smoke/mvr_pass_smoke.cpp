@@ -561,7 +561,7 @@ float Bilinear(const std::vector<uint32_t>& img, UINT w, UINT h, float u, float 
 
 // B20 K2 and S2.2: one frame in the corner layout and what it gave.
 struct CornerRun {
-    bool made = false, sr = false, skipBuild = false, skipFocus = false;
+    bool made = false, sr = false, same = false, skipBuild = false, skipFocus = false;
     // B20 K3: focus L's early run after outer L's pass, then outer R's pass, then the focus L group.
     bool early = false, earlyL = false, earlyBegan = false, earlyR = true, skipSsao = false, skipPhase2 = false;
     const char* earlyRWhy = nullptr;
@@ -963,9 +963,12 @@ int RunMvrPass() {
     // B20 K3 (`early`): focus L's early run right after outer L's pass (the stash goes into focus's targets now), then
     // outer R's pass (its focus R into the stash only: it must not touch focus L's targets), focus R's early run
     // refused, and the focus L group skips its G-buffer pass, SSAO and lights without a second fill.
-    auto corner = [&](UINT ow, UINT oh, UINT fw, UINT fh, bool sr, bool early = false) {
+    // `same`: outer, focus and the game at one size (no corner layout): outer draws into the game's targets, focus's are
+    // fake clones of that size.
+    auto corner = [&](UINT ow, UINT oh, UINT fw, UINT fh, bool sr, bool early = false, bool same = false) {
         CornerRun r;
         r.early = early;
+        r.same = same;
         r.ow = ow;
         r.oh = oh;
         r.fw = fw;
@@ -974,7 +977,8 @@ int RunMvrPass() {
         r.sh = std::max(oh, fh);
         r.sr = sr;
         Targets oc, fsc;
-        bool made = MakeTargets(oc, ow, oh) && (!sr || MakeTargets(fsc, fw, fh));
+        if (same) oc = g_s.game;
+        bool made = (same || MakeTargets(oc, ow, oh)) && (!(sr || same) || MakeTargets(fsc, fw, fh));
         ComPtr<ID3D11Buffer> camO, camF;
         float ko[16], kf[16];
         OuterProj(ko);
@@ -984,7 +988,7 @@ int RunMvrPass() {
         made = made && cbuf(ko, camO) && cbuf(kf, camF);
         if (!made) return r;
         r.made = true;
-        const Targets& ft = sr ? fsc : g_s.game;
+        const Targets& ft = sr || same ? fsc : g_s.game;
         BindG(oc);
         DrawG(oc, camO.Get(), ow, oh, true);
         DrawMask(oc, ow / 4, oh / 4);
@@ -1000,8 +1004,8 @@ int RunMvrPass() {
         Spoil(oc);
         Spoil(ft);
         g_oc = oc;
-        g_fsc = sr ? &fsc : nullptr;
-        qvfr::mvrpass::TestSetup(ctx.Get(), g_vtOuter, g_vtBuild, sr ? &SceneCloneOf : &NoClone, &JitterOf);
+        g_fsc = sr || same ? &fsc : nullptr;
+        qvfr::mvrpass::TestSetup(ctx.Get(), g_vtOuter, g_vtBuild, g_fsc ? &SceneCloneOf : &NoClone, &JitterOf);
         qvfr::mvrpass::TestOriginal(&OuterOriginal);
         if (sr) {
             qvfr::mvrpass::SetSizes(kW, kH, kW, kH, kFW, kFH);
@@ -1080,6 +1084,8 @@ int RunMvrPass() {
         corner(kOW, kOH, kW, kH, false, true),  // B20 K3: focus L's early run into the game's targets
         corner(40, 32, 56, 48, true, true),     // B20 K3: ... into focus's scene clones (DLSS SR)
         corner(64, 32, 48, 48, true, true),     // B20 K3: ... mixed sizes
+        corner(kW, kH, kW, kH, false, false, true),  // all at the game's size
+        corner(kW, kH, kW, kH, false, true, true),   // ... with focus L's early run
     };
     // B20 K5b: outer 56 x 40 in the corner layout, focus at the game's size; focus R's window moved to the right.
     struct K5bRun {
@@ -1573,7 +1579,7 @@ int RunMvrPass() {
         }
         const qvfr::mvrpass::TestState& kSt = r.st;
         const int kPx = (int)(r.fw * r.fh), kOPx = (int)(r.ow * r.oh);
-        const bool one = kRead && kSt.corner && kSt.sr == r.sr && kSt.sw == r.sw && kSt.sh == r.sh &&
+        const bool one = kRead && kSt.corner == !r.same && kSt.sr == r.sr && kSt.sw == r.sw && kSt.sh == r.sh &&
                          kSt.stashValid && kSt.stashed == 3 && kSt.masks == 1 && kSt.mapFailures == 0 &&
                          kSt.oddViewports == 0 && kSt.copiedBack == 3 && kSt.plainSets == 2 && kSt.native == 0 &&
                          r.skipBuild && r.skipFocus && r.st2.fills == 1 && r.st2.failures == 0 && kOBig * 200 <= kOPx &&
@@ -1600,7 +1606,7 @@ int RunMvrPass() {
                  "color %d px differ (%d by > 2), linear depth %d px, depth %d px off (max %.2g), mask max %.4f, refused "
                  "VS quad %d px (without MVR %d); focus %s, its targets vs focus's own pass: %d px covered, color %d px "
                  "by > 2, linear depth %d px, depth %d px off; mask vs outer's in the window max %.4f (%s)%s\n",
-                 r.early ? (r.sr ? "B20 K3 + DLSS SR" : "B20 K3") : r.sr ? "S2.2 DLSS SR" : "B20 K2", r.ow, r.oh, r.fw, r.fh,
+                 r.same ? "one size," : r.early ? (r.sr ? "B20 K3 + DLSS SR" : "B20 K3") : r.sr ? "S2.2 DLSS SR" : "B20 K2", r.ow, r.oh, r.fw, r.fh,
                  r.sr ? ", their render sizes" : " = the game's", kSt.corner ? "on" : "OFF", kSt.sw, kSt.sh,
                  kSt.stashValid ? "valid" : "INVALID", kSt.stashed, kSt.masks, kSt.copiedBack, kSt.oddViewports,
                  kSt.plainSets, kOC, kOBig, kOL, kOD, kODMax, kOMMax, kMag, kMagRef,

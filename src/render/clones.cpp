@@ -185,6 +185,8 @@ Set g_cur = Focus;
 // texture or view its twin (focus's views of the twins are also in the back and targets maps of the set whose view they
 // twin: Focus, or FocusScene with DLSS SR).
 int g_eye = 0, g_swapEye = 0;
+// Focus at the game's size with outer there too and clones of its own all the same (SetFocusOwn): not the identity set.
+bool g_ownWanted = false;
 // B20 K4 (SetFocusIdentity): focus at the game's size with outer smaller gets an identity focus set (each texture focus
 // writes is its own focus clone, views of ours on it), so focus R's twins work as with clones of their own.
 bool g_identityWanted = false;
@@ -1204,7 +1206,7 @@ bool BuildSetLocked(ID3D11Device* dev, Set si, int& clones, double& mb) {
     int zeroed = 0, notZeroed = 0, sliced = 0, identical = 0, outerSliced = 0, sceneSliced = 0;
     int sharedN = 0, ltFullN = 0;
     // B20 K4: focus at the game's size (wanted only for focus R's twins, UpdateWantedLocked): the identity set.
-    const bool identity = si == Focus && s.w == g_gameW && s.h == g_gameH;
+    const bool identity = si == Focus && s.w == g_gameW && s.h == g_gameH && !g_ownWanted;
     // Issue #10: without a clone in the game's size the set's size would go to the engine while it draws into the
     // engine's full-size targets (the image offset and scaled, the old contents around it): no clones for it then.
     if (!identity) {
@@ -3701,15 +3703,16 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
     });
 }
 
-// A post set wants clones when its size differs from the game's; a scene set (DLSS SR) when its size differs from its
-// kind's view size (the post set's when that wants clones, else the game's).
+// A post set wants clones when its size differs from the game's, focus's also with SetFocusOwn; a scene set (DLSS SR)
+// when its size differs from its kind's view size (the post set's when that wants clones, else the game's).
 void UpdateWantedLocked() {
     for (int s = 0; s < 2; ++s) {
         SetState& p = g_set[s];
         p.wanted = g_gameW && g_gameH && p.w && p.h && (p.w != g_gameW || p.h != g_gameH);
         // B20 K4: focus at the game's size with outer smaller gets the identity set (BuildSetLocked) for focus R's twins.
         if (s == Focus && !p.wanted && g_identityWanted && !g_stereo && g_set[Outer].wanted && p.w && p.h) p.wanted = true;
-        const bool identity = s == Focus && p.wanted && p.w == g_gameW && p.h == g_gameH;
+        if (s == Focus && !p.wanted && g_ownWanted && !g_stereo && p.w && p.h) p.wanted = true;
+        const bool identity = s == Focus && p.wanted && p.w == g_gameW && p.h == g_gameH && !g_ownWanted;
         SetState& sc = g_set[SceneOf((Set)s)];
         const uint32_t vw = p.wanted && !identity ? p.w : g_gameW, vh = p.wanted && !identity ? p.h : g_gameH;
         sc.wanted = g_sr && vw && vh && sc.w && sc.h && (sc.w != vw || sc.h != vh);
@@ -4500,6 +4503,20 @@ void SetFocusIdentity(bool on) {
         std::lock_guard lock(g_cm);
         if (on == g_identityWanted) return;
         g_identityWanted = on;
+        const bool was = g_set[Focus].wanted;
+        UpdateWantedLocked();
+        if (was != g_set[Focus].wanted) {
+            DropClonesLocked();
+            g_dirty = true;
+        }
+    });
+}
+
+void SetFocusOwn(bool on) {
+    Protect("SetFocusOwn", [&] {
+        std::lock_guard lock(g_cm);
+        if (on == g_ownWanted) return;
+        g_ownWanted = on;
         const bool was = g_set[Focus].wanted;
         UpdateWantedLocked();
         if (was != g_set[Focus].wanted) {

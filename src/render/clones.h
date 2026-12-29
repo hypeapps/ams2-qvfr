@@ -128,6 +128,10 @@ bool HasTwin(ID3D11Resource* original, bool view = false);
 // focus writes is its own focus clone (views of ours on the engine's texture, no memory), so focus R's twins of the
 // textures outer's groups write for it work as with clones of their own. A change drops the clones (learned again).
 void SetFocusIdentity(bool on);
+// Outer and focus both at the game's size: focus gets clones of its own at that size all the same. The MVR passes draw
+// focus in outer's groups, while outer's images are still in the engine's textures. A change drops the clones (learned
+// again).
+void SetFocusOwn(bool on);
 // Render thread: `res` is a clone or twin of any set (an identity focus clone too).
 bool IsClone(ID3D11Resource* res);
 // MVR gate B17 (docs/mvr.md): two-slice arrays in place of the engine's own textures. mvr_pass asks for the targets of

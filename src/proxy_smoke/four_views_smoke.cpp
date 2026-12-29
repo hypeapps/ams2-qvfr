@@ -2275,7 +2275,8 @@ int RunFourViewsSmoke() {
                           {"arrays, the forward pass multisampled", Kind::Arrays, 480, 400, 320, 272, 480, 400, 0, true},
                           {"DLSS SR, outer 60%, focus 80%", Kind::Sr, 480, 400, 384, 320, 288, 240, 0},
                           {"DLSS SR, outer larger than focus", Kind::Sr, 480, 400, 240, 200, 336, 280, 0},
-                          {"DLSS SR, focus's live track maps and scene clones in arrays", Kind::Sr, 480, 400, 384, 320, 288, 240, 0, false, true}};
+                          {"DLSS SR, focus's live track maps and scene clones in arrays", Kind::Sr, 480, 400, 384, 320, 288, 240, 0, false, true},
+                          {"arrays, focus at the game's size too", Kind::Arrays, 480, 400, 480, 400, 480, 400, 0}};
     const bool stops = strstr(g_smokePart, "stops") || !strcmp(g_smokePart, "displays") || !strcmp(g_smokePart, "velocity") || !strcmp(g_smokePart, "pairs");
     std::vector<std::unique_ptr<World>> worlds;
     for (const Case& k : cases) {
