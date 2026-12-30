@@ -1160,6 +1160,7 @@ void BindModel(Rml::Context* ctx) {
     toggle("warning_box", [] { return g.s.warningBox; }, [](bool on) { Set("log", "warning_box", on ? "1" : "0"); });
     // --- Tweaks.
     toggle("four_views", [] { return g.s.fourViews; }, [](bool on) { Set("debug", "mvr_four_views", on ? "3" : "0"); });
+    toggle("mirrors_half", [] { return g.s.mirrorsHalf; }, [](bool on) { Set("quad", "mirrors_every", on ? "2" : "1"); });
     toggle("focus_cull", [] { return g.s.focusCull; }, [](bool on) { Set("debug", "focus_cull", on ? "1" : "0"); });
     toggle("displays_after_dlss", [] { return g.s.displaysAfterDlss; },
            [](bool on) { Set("dlaa", "displays_after_dlss", on ? "1" : "0"); });

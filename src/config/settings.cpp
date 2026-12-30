@@ -168,6 +168,8 @@ Settings Read(const IniFile& ini) {
     const auto on = [&ini](const char* sec, const char* key) { return ParseInt(ini.GetOr(sec, key, ""), 1) != 0; };
     const int four = ParseInt(ini.GetOr("debug", "mvr_four_views", ""), 3);
     s.fourViews = four == 1 || four == 3;
+    const int mirrors = ParseInt(ini.GetOr("quad", "mirrors_every", ""), 1);
+    s.mirrorsHalf = mirrors >= 2 && mirrors <= 4;  // the proxy takes 1 for others
     s.focusCull = on("debug", "focus_cull");
     s.displaysAfterDlss = on("dlaa", "displays_after_dlss");
     s.sunEffects = on("debug", "sun_effects");

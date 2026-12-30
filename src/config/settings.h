@@ -70,6 +70,7 @@ struct Settings {
     bool framegenFlow = true;        // optical_flow
     // The Tweaks card. All live, liveTrackFix from the next track load.
     bool fourViews = true;           // [debug] mvr_four_views: 1 or 3 (2 and 4 only observe); runs with mvr
+    bool mirrorsHalf = false;        // [quad] mirrors_every: 2 or more
     bool focusCull = true;           // [debug] focus_cull
     bool displaysAfterDlss = true;   // [dlaa] displays_after_dlss
     bool sunEffects = true;          // [debug] sun_effects
