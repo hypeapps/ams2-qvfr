@@ -116,7 +116,7 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 - **Displays and mirrors.** DLSS leaves trails behind changing digits. The mod therefore draws the dashboard displays a
   second time at the full output size, after DLSS or FSR, so digits stay sharp at every quality level. Mirrors and warning
   lights take the current frame. This works with and without quad views. In quad views it applies to the focus area; the
-  outer view keeps DLSS there. **Remove trails on displays and mirrors** under **Tweaks** on the **Settings** page turns it off.
+  outer view keeps DLSS there. **Display ghosting fix** under **Tweaks** on the **Settings** page turns it off.
 - **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
