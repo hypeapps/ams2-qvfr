@@ -161,6 +161,7 @@ struct Counters {
     uint64_t twinSwaps = 0;  // focus swaps for eye 1 (with focus R's twins when there are any)
     uint64_t arrFix = 0, arrLazy = 0;  // B17: binds and copies of a replaced texture's own views (made on the array)
     uint64_t learnSkipped = 0;  // learning groups not counted: no listed texture in the game's size written (issue #10)
+    uint64_t afterReads = 0;    // LiveAfter: originals only outer writes, read outside the groups, sent to its clones
     uint64_t relearns = 0;      // lists watched again: a target the learning missed was bound (issue #10)
 };
 
@@ -276,7 +277,10 @@ std::vector<void*> g_callers;
 // Bind fix (M7.4): engine passes that keep their own D3D11 views of a target bypass the swapped fields. While an eye
 // group runs with clones listed, every hooked bind, clear and copy goes through the maps: LiveSwap (a group with clones
 // in) original -> clone, LiveBack (an eye group without them) clone -> original.
-enum Live { LiveOff = 0, LiveSwap = 1, LiveBack = 2 };
+// LiveAfter: outside the eye groups, once an outer group of this frame drew into its clones. The original of a texture
+// only outer writes is stale then, and the game still reads one: the desktop mirror samples the left eye's tonemapped
+// image after the last eye group. A shader resource view of such a texture goes to outer's clone.
+enum Live { LiveOff = 0, LiveSwap = 1, LiveBack = 2, LiveAfter = 3 };
 std::atomic<int> g_live{LiveOff};
 // O1 step 2: binds whose views all map to themselves (nearly all of them) skip the mutex. A direct-mapped cache on the
 // render thread (the immediate context's only user) holds views that mapped to themselves at a generation; every change
@@ -306,6 +310,8 @@ struct SameEntry {
 constexpr size_t kSameCache = 4096;
 SameEntry g_same[kSameCache];
 size_t SameSlot(const void* v) { return ((uintptr_t)v >> 4) & (kSameCache - 1); }
+bool g_outerDrawn = false;       // an outer group of this frame ran with its clones in
+bool g_afterLogged = false;
 std::atomic<uint64_t> g_sameHits{0}, g_sameMiss{0};
 uint64_t g_sameHitsTot = 0, g_sameMissTot = 0;
 // [debug] clones_map_cache (live): kMapLocked every bind through the lock, kMapGen the cache above (one generation for
@@ -811,6 +817,7 @@ void DropClonesLocked() {
     g_lazyFailed.clear();
     for (ID3D11Texture2D* t : g_resolveTmp) g_grave.push_back(t);  // B20 K5
     g_resolveTmp.clear();
+    g_outerDrawn = false;
     SetLive(LiveOff);
 }
 
@@ -2427,6 +2434,38 @@ void NoteFixLocked(bool toClone, const char* method, void* caller, void* item, b
             (int)g_fixCallers.size() == kMaxCallerLogs ? " (further callers only counted)" : "");
 }
 
+// LiveAfter: the view of outer's clone for a shader resource view of a texture only outer writes, else v.
+void* AfterViewLocked(void* v) {
+    const Tex* t = TexOfViewLocked(v);
+    if (!t || !t->clone[Outer] || (ID3D11Resource*)t->clone[Outer] == t->res || t->written[Focus]) return v;
+    ID3D11ShaderResourceView* srv = nullptr;
+    if (FAILED(static_cast<IUnknown*>(v)->QueryInterface(__uuidof(ID3D11ShaderResourceView), (void**)&srv))) return v;
+    srv->Release();
+    SetState& s = g_set[Outer];
+    auto it = s.fwd.find(v);
+    void* cv = it != s.fwd.end() ? it->second : nullptr;
+    if (!cv) {
+        if (g_lazyFailed.count(v)) return v;
+        ID3D11Device* dev = nullptr;
+        g_imm->GetDevice(&dev);
+        cv = dev ? CloneViewLocked(s, dev, v, t->clone[Outer], *t) : nullptr;
+        if (dev) dev->Release();
+        if (!cv) g_lazyFailed.insert(v);
+        static_cast<IUnknown*>(v)->AddRef();  // no other view gets its address while it is listed
+        g_lazyRefs.push_back(static_cast<IUnknown*>(v));
+        if (!cv) return v;
+    }
+    ++g_c.afterReads;
+    if (!g_afterLogged) {
+        g_afterLogged = true;
+        const D3D11_TEXTURE2D_DESC d = DescOf(t->clone[Outer]);
+        Log("Clones: outside the eye groups the game reads %s %u x %u fmt %d, which only outer writes (the desktop "
+            "mirror); outer's clone %u x %u used instead",
+            TexName(*t), t->desc.Width, t->desc.Height, (int)t->desc.Format, d.Width, d.Height);
+    }
+    return cv;
+}
+
 // The view to bind instead of v (v itself when nothing to translate).
 bool IsArrayFast(ID3D11Resource* r);  // below (B17)
 void* MapSharedViewLocked(void* v, const char* method, void* caller) {
@@ -2441,6 +2480,7 @@ void* MapSharedViewLocked(void* v, const char* method, void* caller) {
             }
         return v;
     }
+    if (live == LiveAfter) return AfterViewLocked(v);
     if (live != LiveSwap) return v;
     // DLSS SR after the scene phase (the post set in): a view of a scene clone, held by a pass recorded while the scene
     // set was in, is the original's first, then goes on to the post set's clone below.
@@ -2617,10 +2657,12 @@ ID3D11Resource* MapResLocked(ID3D11Resource* r, const char* method, void* caller
     return it == g_rights.end() ? out : (ID3D11Resource*)it->second.tex;  // a slice: the array itself (GroupSliceLocked)
 }
 
-// kMapViews: the state a view's mapping depends on besides the maps. LiveOff and LiveBack map by the maps alone (the
-// arrays, every set's views back); LiveSwap by the set in, the eye of the swap and the post phase.
+// kMapViews: the state a view's mapping depends on besides the maps. LiveOff, LiveBack and LiveAfter map by the maps
+// alone (the arrays, every set's views back, outer's clones); LiveSwap by the set in, the eye of the swap and the post
+// phase.
 uint32_t StateBit() {
     const int live = g_live.load(std::memory_order_relaxed);
+    if (live == LiveAfter) return 1u << 26;
     if (g_right.load(std::memory_order_relaxed))  // outer groups only
         return live == LiveOff ? 1u << 20 : live == LiveBack ? 1u << 21 : 1u << (22 + ((int)g_cur & 2) + (g_post ? 1 : 0));
     if (live == LiveOff) return 1u;
@@ -3845,6 +3887,7 @@ void OnFrameStart(ID3D11DeviceContext* imm, bool enabled) {
         g_groupNo = 0;
         g_srGroup = false;
         SetLive(LiveOff);
+        g_outerDrawn = false;
         g_inGroup = false;
         if (g_swapped) {
             ++g_c.lateRestores;
@@ -4105,10 +4148,14 @@ void EndGroup(ID3D11DeviceContext* imm) {
             }
         }
         g_groupFull = false;
-        if (!g_swapped) return;
-        const Set was = g_cur;
-        RestoreLocked(imm);
-        ProofGroupLocked(was);
+        if (g_swapped) {
+            const Set was = g_cur;
+            RestoreLocked(imm);
+            ProofGroupLocked(was);
+            // Not the scene set: outer's image after the TAA resolve is in the originals then.
+            if (was == Outer) g_outerDrawn = true;
+        }
+        if (g_outerDrawn && g_phase == Ready && !g_dirty && Cfg().clonesBindFix) SetLive(LiveAfter);
     });
 }
 
@@ -4776,6 +4823,7 @@ void LogStats(bool totals) {
         g_ctot.postSizes += g_c.postSizes;
         g_ctot.fixFwd += g_c.fixFwd;
         g_ctot.fixBack += g_c.fixBack;
+        g_ctot.afterReads += g_c.afterReads;
         g_ctot.lazy += g_c.lazy;
         g_ctot.sizeMismatch += g_c.sizeMismatch;
         g_ctot.twinSwaps += g_c.twinSwaps;
@@ -4817,7 +4865,8 @@ void LogStats(bool totals) {
                 "counted (nothing written in the game's size), %llu changed fields, %llu device sizes and %llu "
                 "postprocess sizes swapped; viewports for an original on its clone %llu (scaled %llu), larger than the "
                 "original %llu; bind fix: originals to clones %llu (views made on clones %llu), clones to originals "
-                "%llu; target size mismatches in proof groups %llu",
+                "%llu, outer's images read outside the groups (the desktop mirror) %llu; target size mismatches in proof "
+                "groups %llu",
                 totals ? " (session total)" : "", kPhaseNames[g_phase], (unsigned long long)c.swaps[0],
                 (unsigned long long)c.swaps[1], (unsigned long long)c.twinSwaps, g_twin.size(),
                 (unsigned long long)c.translated, (unsigned long long)c.lateRestores,
@@ -4826,7 +4875,7 @@ void LogStats(bool totals) {
                 (unsigned long long)c.postSizes,
                 (unsigned long long)c.vpMismatch, (unsigned long long)c.vpFixed, (unsigned long long)c.vpOutside,
                 (unsigned long long)c.fixFwd, (unsigned long long)c.lazy, (unsigned long long)c.fixBack,
-                (unsigned long long)c.sizeMismatch);
+                (unsigned long long)c.afterReads, (unsigned long long)c.sizeMismatch);
         const uint64_t hits = g_sameHits.exchange(0), miss = g_sameMiss.exchange(0);
         auto since = [](const std::atomic<uint64_t>& c, uint64_t& last) {
             const uint64_t now = c.load(std::memory_order_relaxed);
@@ -4933,6 +4982,7 @@ void Shutdown() {
         g_resetLogs = 0;
         g_callers.clear();
         g_fixCallers.clear();
+        g_afterLogged = false;
         g_outsideCallers.clear();
         g_mismatchCallers.clear();
         g_vpN = g_vpSetN = 0;
@@ -4978,6 +5028,7 @@ TestState TestGet() {
     s.viewportMismatches = g_c.vpMismatch + g_ctot.vpMismatch;
     s.bindsToClone = g_c.fixFwd + g_ctot.fixFwd;
     s.bindsToOriginal = g_c.fixBack + g_ctot.fixBack;
+    s.readsAfter = g_c.afterReads + g_ctot.afterReads;
     s.lazyViews = g_c.lazy + g_ctot.lazy;
     int twinTex = 0;  // twins with a texture of their own (in g_twin; a slice clone's twin has none, B12 step 5)
     for (auto& [obj, t] : g_tex) {

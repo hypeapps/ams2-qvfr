@@ -1902,6 +1902,56 @@ int RunClones() {
     cl::BeginGroup(ctx, cl::Focus);
     expect(!cl::TestGet().swapped && P.at<void*>(0x58) == texP, "focus group at the game size: no swap");
     cl::EndGroup(ctx);
+    // The desktop mirror: after the groups the game samples S, which only outer writes, so outer's clone is bound; Q
+    // (kept) and P (focus writes it too) and a target view of S stay the originals, as does S before the outer group.
+    {
+        ID3D11ShaderResourceView *srvS = srv(texS), *srvP = srv(texP);
+        ID3D11ShaderResourceView* nil[3] = {};
+        auto boundTex = [&](ID3D11ShaderResourceView* v) {
+            ctx->PSSetShaderResources(0, 1, &v);
+            ID3D11ShaderResourceView* got = nullptr;
+            ctx->PSGetShaderResources(0, 1, &got);
+            ID3D11Resource* r = nullptr;
+            if (got) got->GetResource(&r);
+            if (r) r->Release();
+            if (got) got->Release();
+            ctx->PSSetShaderResources(0, 1, nil);
+            return r;
+        };
+        const uint64_t reads0 = cl::TestGet().readsAfter;
+        ID3D11Texture2D* cloneS = cl::CloneOf(texS, cl::Outer);
+        for (int f = 0; f < 3; ++f) {
+            cl::OnFrameStart(ctx, true);
+            expect(boundTex(srvS) == texS, "mirror: S is the original before the frame's outer group");
+            cl::BeginGroup(ctx, cl::Outer);
+            ctx->ClearRenderTargetView(rtvS, f & 1 ? green : red);
+            cl::EndGroup(ctx);
+            cl::BeginGroup(ctx, cl::Focus);
+            expect(boundTex(srvS) == texS, "mirror: S is the original in a focus group");
+            cl::EndGroup(ctx);
+            for (int i = 0; i < 2; ++i)
+                expect(cloneS && boundTex(srvS) == cloneS, "mirror: S read after the groups is outer's clone");
+            expect(boundTex(srvP) == texP && boundTex(srvQ) == texQ, "mirror: P and Q read after the groups stay");
+            ctx->OMSetRenderTargets(1, &rtvS, nullptr);
+            ID3D11RenderTargetView* target = nullptr;
+            ctx->OMGetRenderTargets(1, &target, nullptr);
+            expect(target == rtvS, "mirror: a target view of S after the groups stays the original's");
+            if (target) target->Release();
+            ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        }
+        expect(cl::TestGet().readsAfter == reads0 + 6, "mirror: six reads sent to outer's clone");
+        expect(cloneS && pixel(cloneS) == 0xFF0000FFu && pixel(texS) == 0xFF00FF00u,
+               "mirror: the clone has the latest image (red), the original the learning's (green)");
+        // Clones off (menus, hotkey): the original again.
+        cl::OnFrameStart(ctx, false);
+        cl::BeginGroup(ctx, cl::Outer);
+        cl::EndGroup(ctx);
+        expect(boundTex(srvS) == texS, "mirror: S is the original while clones are off");
+        printf("Clones desktop mirror: %llu reads of outer's image sent to its clone\n",
+               (unsigned long long)(cl::TestGet().readsAfter - reads0));
+        srvS->Release();
+        srvP->Release();
+    }
     cl::Shutdown();
     // Scenario 2c (issue #10): outer smaller again, with H (1/2). Loading frames write only H: their groups do not count.
     // Then the learning misses Q (nobody writes it); outer binding Q with clones in starts the learning again, after which
