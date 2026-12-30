@@ -803,7 +803,7 @@ void Redraw(ID3D11DeviceContext* c, int group, int k, ID3D11ShaderResourceView* 
 }  // namespace
 
 void OnDraw(ID3D11DeviceContext* c, uint32_t slot, DrawFn draw, void* arg) {
-    if (g_dead || c != Imm()) return;
+    if (g_dead || g_turn == kTurns || c != Imm()) return;
     const int group = GroupNow();
     if (group > 3 || (group >= 0 && !g_test.c && samplers::AfterTaa())) return;
     const Output& out = g_out[group < 0 ? 0 : 3 + (group & 1)];

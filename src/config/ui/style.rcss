@@ -526,6 +526,9 @@ input.textin:focus, input.numin:focus { border-color: #e2231a; }
 .lline.warn { color: #ff6b5f; }
 .lline.note { color: #ffcf7a; }
 
+/* A heading of a group of rows inside a card. */
+.cgroup { padding: 12dp 0 10dp 0; font-size: 14.5dp; font-weight: 600; color: #ffffff; }
+.cgroup.later { padding-top: 22dp; }
 .cintro { padding: 12dp 0; font-size: 13dp; color: #c4c7ce; line-height: 19dp; }
 
 /* Slider: a rail with the red part up to the handle under an input with an empty track. The handle is a slanted

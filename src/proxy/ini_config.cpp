@@ -446,6 +446,7 @@ Config ReadConfig(const fs::path& ini) {
     c.dlaaJitter = std::clamp(IniInt(ini, L"dlaa", L"jitter", c.dlaaJitter), 0, 2);
     c.dlaaMipBias = IniInt(ini, L"dlaa", L"mip_bias", 1) != 0;
     c.dlaaMipBiasOffset = std::clamp(IniFloat(ini, L"dlaa", L"mip_bias_offset", 0.0f), -1.0f, 1.0f);
+    c.dlaaDisplays = IniInt(ini, L"dlaa", L"displays_after_dlss", 1) != 0;
     c.dlaaSkipLocks = IniInt(ini, L"dlaa", L"skip_locks", 1) != 0;
     c.dlaaExposureScale = IniFloat(ini, L"dlaa", L"exposure_scale", c.dlaaExposureScale);
     if (c.dlaaExposureScale <= 0) c.dlaaExposureScale = 1.0f;
@@ -470,12 +471,12 @@ Config ReadConfig(const fs::path& ini) {
         Log("Settings: [dlaa] mode=%s render_scale=%.3f outer_render_scale=%.3f focus_render_scale=%.3f preset=%s "
             "outer_preset=%s focus_preset=%s jitter_scale=(%.3f, %.3f) mv_jittered=%d jitter=%d "
             "exposure_scale=%.4f bias_mask=%.2f skip_locks=%d modifier=0x%X key=0x%X "
-            "mip_bias=%d mip_bias_offset=%.3f",
+            "mip_bias=%d mip_bias_offset=%.3f displays_after_dlss=%d",
             c.dlaaSr ? "dlss" : "dlaa", c.dlaaRenderScale, c.dlaaOuterRenderScale, c.dlaaFocusRenderScale,
             preset.c_str(), outerPreset.empty() ? "f" : outerPreset.c_str(),
             focusPreset.empty() ? preset.c_str() : focusPreset.c_str(), c.dlaaJitterScaleX, c.dlaaJitterScaleY,
             c.dlaaMvJittered, c.dlaaJitter, c.dlaaExposureScale, c.dlaaBiasMask, c.dlaaSkipLocks, c.dlaaKeyMod,
-            c.dlaaKey, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset);
+            c.dlaaKey, c.dlaaMipBias ? 1 : 0, c.dlaaMipBiasOffset, c.dlaaDisplays);
     const std::string nr = IniString(ini, L"nr", L"mode", L"off");
     c.nrMode = nr == "focus" ? 1 : nr == "final" ? 2 : 0;
     if (nr != "off" && nr != "focus" && nr != "final") Log("Settings: unknown [nr] mode=\"%s\", using off", nr.c_str());
@@ -703,6 +704,7 @@ bool ReloadConfig(bool force) {
     c.dlaaJitter = n.dlaaJitter;
     c.dlaaMipBias = n.dlaaMipBias;
     c.dlaaMipBiasOffset = n.dlaaMipBiasOffset;
+    c.dlaaDisplays = n.dlaaDisplays;
     c.dlaaSkipLocks = n.dlaaSkipLocks;
     c.dlaaBiasMask = n.dlaaBiasMask;
     c.dlaaKeyMod = n.dlaaKeyMod;

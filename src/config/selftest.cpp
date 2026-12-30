@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <tuple>
 
 #include "files.h"
 #include "game_settings.h"
@@ -319,6 +320,36 @@ int RunSelfTest(const fs::path& dir) {
                ini.GetOr("dlaa", "exposure", "") == "",
            "default ini: DLSS off, preset K, the periphery F, no fixed exposure, no DLSS hotkeys");
     Expect(s.mvr, "default ini: Multi-View Rendering on");
+    Expect(s.fourViews && s.focusCull && s.displaysAfterDlss && s.sunEffects && s.steadyReflections &&
+               s.liveTrackFix && s.taaFix && s.mipBias,
+           "tweaks: all on in the default ini");
+    {
+        IniFile old;  // an ini of an older version, without the keys
+        old.LoadText("[quad]\nmode=quad\n");
+        const Settings o = Read(old);
+        Expect(o.fourViews && o.focusCull && o.displaysAfterDlss && o.sunEffects && o.steadyReflections &&
+                   o.liveTrackFix && o.taaFix && o.mipBias,
+               "tweaks: the same without the keys");
+        IniFile d = ini;
+        WriteReflections(d, false);
+        WriteTaaFix(d, false);
+        for (const auto& [sec, key, v] : {std::tuple{"debug", "mvr_four_views", "0"},
+                                          std::tuple{"debug", "focus_cull", "0"}, std::tuple{"dlaa", "displays_after_dlss", "0"},
+                                          std::tuple{"debug", "sun_effects", "0"}, std::tuple{"debug", "live_track_fix", "0"},
+                                          std::tuple{"dlaa", "mip_bias", "0"}})
+            d.Set(sec, key, v);
+        const Settings t = Read(d);
+        Expect(!t.fourViews && !t.focusCull && !t.displaysAfterDlss && !t.sunEffects && !t.steadyReflections &&
+                   !t.liveTrackFix && !t.taaFix && !t.mipBias && ChangedRestartKeys(ini, d).empty(),
+               "tweaks: every one switched, no game restart");
+        WriteReflections(d, true);
+        WriteTaaFix(d, true);
+        Expect(Read(d).steadyReflections && Read(d).taaFix && d.GetOr("debug", "bonnet_one_image", "") == "1" &&
+                   d.GetOr("debug", "taa_motion_fix", "") == "1",
+               "tweaks: both keys of a switch back on");
+        d.Set("debug", "mvr_four_views", "4");
+        Expect(!Read(d).fourViews, "tweaks: four views that only observe are off");
+    }
     {
         IniFile d = ini;
         Expect(Near(s.panelWidthM, kPanelWidthM) && d.GetOr("panel", "width_m", "") == Num(kPanelWidthM),

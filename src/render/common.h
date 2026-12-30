@@ -419,6 +419,9 @@ struct Config {
     float dlaaExposureScale = 1.0f;   // scale of DLSS's auto exposure (below 1 keeps more of the lights' brightness)
     float dlaaBiasMask = 0.0f;        // DLSS bias-current-color mask value on the displays (stencil 0x88; 0 = no mask;
                                       // diagnostic: DLSS 310.9 preset K ignores it)
+    // displays_after_dlss, live: the displays drawn again after DLSS or FSR, mirrors and warning lights from the current
+    // frame (display_redraw.h, CSDisplays); off = all of them as DLSS or FSR made them.
+    bool dlaaDisplays = true;
     bool dlaaSkipLocks = true;        // skip the engine's TAA locks pass while DLAA replaces the resolve
     int dlaaKeyMod = VK_RCONTROL;     // DLAA <-> the game's TAA (A/B comparison)
     int dlaaKey = 0;                  // testers: VK_F6

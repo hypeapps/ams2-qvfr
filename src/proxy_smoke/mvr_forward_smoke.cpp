@@ -3048,6 +3048,7 @@ int RunMvrForward() {
     bool dispEyes = false;  // without quad views: each eye takes its own displays once
     int dispGroup = 2;      // the eye group of a pass without MVR
     qvfr::displayredraw::TestState dst{}, dstFound{}, dstMany{};
+    bool dispOffOk = false;
     if (cornerMade) {
         ComPtr<ID3DBlob> dispCode = Compile("Disp", "ps_5_0");
         constexpr UINT kTW = 256, kTH = 128;
@@ -3104,12 +3105,14 @@ int RunMvrForward() {
                        SUCCEEDED(dev->CreateShaderResourceView(mipTex.Get(), &sv, &mipSrv)) &&
                        SUCCEEDED(dev->CreateRenderTargetView(refTex.Get(), nullptr, &refRtv));
         }
+        bool dispOff = false;  // [dlaa] displays_after_dlss=0
         auto run = [&](bool corner, unsigned frame, std::vector<uint64_t> out[2]) {
             ctx->ClearRenderTargetView(s_oc.rtv.Get(), kOuterColor);
             ctx->ClearDepthStencilView(s_oc.dsv.Get(), D3D11_CLEAR_DEPTH, kDepthLeft, 0);
             Restore();
             if (frame) qvfr::displayredraw::TestSetup(ctx.Get(), corner ? 0 : dispGroup, frame, kJitter);
             if (frame) qvfr::displayredraw::NoteOutput(!corner && dispGroup < 0 ? 0 : 3, kFW, kFH, kDW, kDH);
+            if (frame && dispOff) qvfr::displayredraw::OnFrameStart(false);
             if (corner) {
                 qvfr::mvrpass::TestOriginal([](ID3D11Resource* r) -> ID3D11Resource* {
                     const Set& o = s_oc;
@@ -3294,6 +3297,13 @@ int RunMvrForward() {
             }
             dstMany = qvfr::displayredraw::TestGet();
             dstMany.draws -= before;
+            // Switched off: the meshes known from before are not drawn again either.
+            const unsigned long long beforeOff = qvfr::displayredraw::TestGet().draws;
+            dispOff = true;
+            for (unsigned i = 0; i < qvfr::displayredraw::kTurns; ++i) run(false, 800 + i, nullptr);
+            ID3D11ShaderResourceView* offSrv[2] = {};
+            dispOffOk = qvfr::displayredraw::TestGet().draws == beforeOff && !qvfr::displayredraw::Result(3, kDW, kDH, offSrv);
+            dispOff = false;
             g_dispMesh = -1;
             g_dispDraw = false;
             qvfr::displayredraw::TestSetup(nullptr, -1, 0, nullptr);
@@ -3315,17 +3325,17 @@ int RunMvrForward() {
     bool dispOk = dispWhy.empty() && sizesOk && dispGame == 0 && dispOwn == 0 && dispEye == 0 &&
                   dispEyes && !dst.dead && !dst.all && dst.draws - dstFound.draws == 8 && dst.own - dstFound.own == 6 &&
                   dstFound.draws >= 2 && dstFound.draws <= 16 && dstMany.all && !dstMany.dead &&
-                  dstMany.draws == 2 * qvfr::displayredraw::kTurns;
+                  dstMany.draws == 2 * qvfr::displayredraw::kTurns && dispOffOk;
     for (const DispRun& d : drun)
         dispOk = dispOk && d.result && d.covered > (int)(kDW * kDH) / 10 && d.behind > 300 && d.coverOff * 100 <= d.covered &&
                  d.colorOff * 100 <= d.covered;
     printf("  displays drawn again at the output size %ux%u: draws %llu (without MVR %llu), not drawn %llu%s%s, sizes %s; the "
            "pass's targets with and without it: corner %d, own pass %d, second eye %d px differ; meshes that keep changing "
-           "%s (%llu draws) (%s)\n",
+           "%s (%llu draws); switched off: %s (%s)\n",
            kDW, kDH, dst.draws - dstFound.draws, dst.own - dstFound.own, dst.skips,
            dispWhy.empty() ? "" : ": ", dispWhy.c_str(),
            sizesOk ? "ok" : "WRONG", dispGame, dispOwn, dispEye, dstMany.all ? "all drawn" : "NOT NOTICED", dstMany.draws,
-           dispOk ? "OK" : "WRONG");
+           dispOffOk ? "none" : "STILL DRAWN", dispOk ? "OK" : "WRONG");
     for (int k = 0; k < 3; ++k)
         printf("    %s: %s, %d px covered, %d behind the occluder, coverage %d px off, colour %d px off by > 0.03 (max %.4f)\n",
                k == 0 ? "outer's pass, view 1" : k == 1 ? "focus's own pass" : "without quad views, the second eye",

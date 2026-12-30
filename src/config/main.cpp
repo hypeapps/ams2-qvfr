@@ -1158,6 +1158,22 @@ void BindModel(Rml::Context* ctx) {
     hotkey("shot_hotkey", &Settings::shotKey, "quad", "shot_key", kShotHotkey);
     toggle("gaze_overlay", [] { return g.s.overlay; }, [](bool on) { Set("debug", "overlay", on ? "1" : "0"); });
     toggle("warning_box", [] { return g.s.warningBox; }, [](bool on) { Set("log", "warning_box", on ? "1" : "0"); });
+    // --- Tweaks.
+    toggle("four_views", [] { return g.s.fourViews; }, [](bool on) { Set("debug", "mvr_four_views", on ? "3" : "0"); });
+    toggle("focus_cull", [] { return g.s.focusCull; }, [](bool on) { Set("debug", "focus_cull", on ? "1" : "0"); });
+    toggle("displays_after_dlss", [] { return g.s.displaysAfterDlss; },
+           [](bool on) { Set("dlaa", "displays_after_dlss", on ? "1" : "0"); });
+    toggle("sun_effects", [] { return g.s.sunEffects; }, [](bool on) { Set("debug", "sun_effects", on ? "1" : "0"); });
+    toggle("reflections", [] { return g.s.steadyReflections; }, [](bool on) {
+        WriteReflections(g.ini, on);
+        Changed();
+    });
+    toggle("live_track_fix", [] { return g.s.liveTrackFix; }, [](bool on) { Set("debug", "live_track_fix", on ? "1" : "0"); });
+    toggle("taa_fix", [] { return g.s.taaFix; }, [](bool on) {
+        WriteTaaFix(g.ini, on);
+        Changed();
+    });
+    toggle("mip_bias", [] { return g.s.mipBias; }, [](bool on) { Set("dlaa", "mip_bias", on ? "1" : "0"); });
     toggle("csv", [] { return g.s.csvAlways; }, [](bool on) { Set("timing", "csv_always", on ? "1" : "0"); });
     toggle("cpu_isolate", [] { return g.s.cpuIsolateMain; }, [](bool on) { Set("cpu", "isolate_main_thread", on ? "1" : "0"); });
     c.BindFunc("hold_tenths", [](Rml::Variant& v) { v = (int)std::lround(g.s.gazeHoldS * 10); },

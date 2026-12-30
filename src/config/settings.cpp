@@ -165,6 +165,16 @@ Settings Read(const IniFile& ini) {
     if (s.framegen != "auto" && s.framegen != "2x") s.framegen = "off";
     s.framegenBelow = (int)Clamp((float)ParseInt(ini.GetOr("framegen", "auto_below_percent", ""), 95), 50, 98);
     s.framegenFlow = ParseInt(ini.GetOr("framegen", "optical_flow", ""), 1) != 0;
+    const auto on = [&ini](const char* sec, const char* key) { return ParseInt(ini.GetOr(sec, key, ""), 1) != 0; };
+    const int four = ParseInt(ini.GetOr("debug", "mvr_four_views", ""), 3);
+    s.fourViews = four == 1 || four == 3;
+    s.focusCull = on("debug", "focus_cull");
+    s.displaysAfterDlss = on("dlaa", "displays_after_dlss");
+    s.sunEffects = on("debug", "sun_effects");
+    s.steadyReflections = on("debug", "bonnet_from_outer") && on("debug", "bonnet_one_image");
+    s.liveTrackFix = on("debug", "live_track_fix");
+    s.taaFix = on("debug", "taa_views") && on("debug", "taa_motion_fix");
+    s.mipBias = on("dlaa", "mip_bias");
     s.cpuIsolateMain = ParseInt(ini.GetOr("cpu", "isolate_main_thread", ""), 0) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
@@ -234,6 +244,14 @@ void WriteQuad(IniFile& ini, bool on) {
 void WriteNr(IniFile& ini, bool on) {
     ini.Set("nr", "mode", on ? "final" : "off");
     if (on && !Read(ini).dlss) WriteDlss(ini, true);
+}
+
+void WriteReflections(IniFile& ini, bool on) {
+    for (const char* k : {"bonnet_from_outer", "bonnet_one_image"}) ini.Set("debug", k, on ? "1" : "0");
+}
+
+void WriteTaaFix(IniFile& ini, bool on) {
+    for (const char* k : {"taa_views", "taa_motion_fix"}) ini.Set("debug", k, on ? "1" : "0");
 }
 
 void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk) {

@@ -1745,7 +1745,7 @@ int Evaluate(ID3D11DeviceContext* c, bool countEarly = false) {
         stencil = TexOf(srv[4]);
 
         // Displays pass after DLSS: the current frame there, and the displays drawn again (display_redraw.h).
-        const bool dispOn = DisplaysFor(view);
+        const bool dispOn = Cfg().dlaaDisplays && DisplaysFor(view);
         ID3D11ShaderResourceView* redrawn[2] = {};
         const bool dispRedrawn = dispOn && displayredraw::Result(view, w, h, redrawn);
         displayredraw::NoteOutput(view, iw, ih, w, h);
@@ -2441,7 +2441,7 @@ void OnFrameStart() {
                           Wanted() && (g_fsr || g_upscalerReq.load() == 1 || (!g_dev && c.dlaaUpscaler == 1)));
 #endif
         UpdateJitterNow();
-        displayredraw::OnFrameStart(Wanted());
+        displayredraw::OnFrameStart(Wanted() && c.dlaaDisplays);
         // The game's TAA, from what it does: graphicsconfigopenvrdx11.xml can be stale or written by another build.
         // Only while DLSS is wanted: an entry may keep the hooks with the game's TAA (or MSAA) switched in.
         if (!g_taaChecked && Wanted() && g_resolves.load(std::memory_order_relaxed) == 0 && *quad::RunSuffix()) {

@@ -68,6 +68,15 @@ struct Settings {
     std::string framegen = "off";    // off, auto, 2x (the developers' repeat reads as off)
     int framegenBelow = 95;          // auto_below_percent 50..98
     bool framegenFlow = true;        // optical_flow
+    // The Tweaks card. All live, liveTrackFix from the next track load.
+    bool fourViews = true;           // [debug] mvr_four_views: 1 or 3 (2 and 4 only observe); runs with mvr
+    bool focusCull = true;           // [debug] focus_cull
+    bool displaysAfterDlss = true;   // [dlaa] displays_after_dlss
+    bool sunEffects = true;          // [debug] sun_effects
+    bool steadyReflections = true;   // [debug] bonnet_from_outer and bonnet_one_image
+    bool liveTrackFix = true;        // [debug] live_track_fix
+    bool taaFix = true;              // [debug] taa_views and taa_motion_fix
+    bool mipBias = true;             // [dlaa] mip_bias
     // [cpu]: render-thread core isolation via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;
     // Testers
@@ -108,6 +117,9 @@ void WriteDlssPreset(IniFile& ini, DlssView view, const std::string& preset);
 void WriteQuad(IniFile& ini, bool on);
 // DLSS5 on ([nr] mode=final, and DLSS on when it was off; a DLSS mode already chosen stays) or off ([nr] mode=off).
 void WriteNr(IniFile& ini, bool on);
+// Switches of the Tweaks card that set two keys.
+void WriteReflections(IniFile& ini, bool on);
+void WriteTaaFix(IniFile& ini, bool on);
 // A hotkey of the Debug card on (`vk`) or off (0). A tester key of the ini on the same key is turned off with it.
 void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk);
 

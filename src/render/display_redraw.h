@@ -48,7 +48,7 @@ bool IsViewTexture(UINT w, UINT h, const UINT (*views)[2], int n);
 // The colour and the coverage (.g of a uint2 view, not 0: covered) of the redrawn displays of `view` (0, 3 or 4), each a one-slice array view of w x h, once
 // per evaluation. False: none were drawn. Not referenced, valid until the view's next draw.
 bool Result(int view, UINT w, UINT h, ID3D11ShaderResourceView* srv[2]);
-void OnFrameStart(bool dlss);  // DLSS or FSR runs; else the targets go and no new mesh is looked at
+void OnFrameStart(bool dlss);  // DLSS or FSR runs, with the displays after it; else the targets go and nothing is drawn again
 void LogStats();
 void Shutdown();
 
