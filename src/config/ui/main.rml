@@ -19,6 +19,7 @@
         <div class="nav" data-class-active="page == 0" data-event-click="page = 0"><span class="icon"></span><span class="ntext">Settings</span></div>
         <div class="nav" data-class-active="page == 1" data-event-click="page = 1"><span class="icon"></span><span class="ntext">Resolution</span></div>
         <div class="nav" data-class-active="page == 6" data-event-click="page = 6"><span class="icon"></span><span class="ntext">DLSS and FSR</span></div>
+        <div class="nav" data-class-active="page == 7" data-event-click="page = 7"><span class="icon"></span><span class="ntext">Tweaks</span></div>
         <div class="nav" data-class-active="page == 5" data-event-click="page = 5"><span class="icon"></span><span class="ntext">Overlays</span></div>
         <div class="nav" data-class-active="page == 2" data-event-click="page = 2"><span class="icon"></span><span class="ntext">Status</span></div>
         <div class="nav" data-class-active="page == 3" data-event-click="page = 3"><span class="icon"></span><span class="ntext">Files</span></div>
@@ -73,7 +74,91 @@
             <button class="ghost" data-event-click="upd_dismiss()">OK</button>
         </div>
 
-        <div data-if="page == 5">
+        <div data-if="page == 7">
+            <div class="phead"><h1>Tweaks</h1></div>
+            <div class="card">
+                <div class="chead"><span class="ctitle">Performance</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Single-pass stereo</div>
+                            <div class="desc">Draws both eyes at once to lower CPU load. Needs MVR.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="four_views"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Half-rate mirrors</div>
+                            <div class="desc">Updates the car's mirrors every second frame to lower CPU and GPU load.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="mirrors_half"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="chead"><span class="ctitle">Image fixes</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Display ghosting fix</div>
+                            <div class="desc">Removes DLSS and FSR ghosting on dashboard displays and mirrors.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="displays_after_dlss"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Sun glare fix</div>
+                            <div class="desc">Removes the box around the focus when you look towards the sun.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="sun_effects"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Reflection fix</div>
+                            <div class="desc">Stops reflections on your car from moving with your gaze.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="reflections"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Track surface fix</div>
+                            <div class="desc">Removes straight edges in the rubber and water on hilly tracks.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="live_track_fix"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Focus smearing fix</div>
+                            <div class="desc">Removes smearing in the focus with TAA, DLSS or FSR.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="taa_fix"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Sharper textures</div>
+                            <div class="desc">Makes textures sharper with DLSS or FSR.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>        <div data-if="page == 5">
             <div class="phead"><h1>Overlays</h1></div>
             <div class="card">
                 <div class="chead"><span class="ctitle">Performance overlay</span><span class="icon"></span></div>
@@ -385,85 +470,7 @@
                 </div>
             </div>
 
-            <div class="card">
-                <div class="chead"><span class="ctitle">Tweaks</span><span class="icon"></span></div>
-                <div class="cbody">
-                    <div class="cgroup">Performance</div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Single-pass stereo</div>
-                            <div class="desc">Draws both eyes at once to lower CPU load. Needs MVR.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="four_views"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Half-rate mirrors</div>
-                            <div class="desc">Updates the car's mirrors every second frame to lower CPU and GPU load.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="mirrors_half"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="cgroup later">Image fixes</div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Display ghosting fix</div>
-                            <div class="desc">Removes DLSS and FSR ghosting on dashboard displays and mirrors.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="displays_after_dlss"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Sun glare fix</div>
-                            <div class="desc">Removes the box around the focus when you look towards the sun.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="sun_effects"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Reflection fix</div>
-                            <div class="desc">Stops reflections on your car from moving with your gaze.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="reflections"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Track surface fix</div>
-                            <div class="desc">Removes straight edges in the rubber and water on hilly tracks.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="live_track_fix"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Focus smearing fix</div>
-                            <div class="desc">Removes smearing in the focus with TAA, DLSS or FSR.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="taa_fix"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Sharper textures</div>
-                            <div class="desc">Makes textures sharper with DLSS or FSR.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>
-                        </div>
-                    </div>
-                </div>
-            </div>
+
 
             <div class="card">
                 <div class="chead"><span class="ctitle">Debug</span><span class="icon"></span></div>

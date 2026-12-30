@@ -8,7 +8,7 @@
 //
 //   qvfr_config.exe                   the mod folder is the exe's folder
 //   qvfr_config.exe --home <folder>   another mod folder (tests)
-//   qvfr_config.exe --tab <0..6>      open on that page (screenshots)
+//   qvfr_config.exe --tab <0..7>      open on that page (screenshots)
 //   qvfr_config.exe --ui <folder>     load the .rml and .rcss files from that folder (styling without a rebuild)
 //   qvfr_config.exe --game-settings <file>  another graphicsconfigopenvrdx11.xml than the game's in Documents (tests)
 //   qvfr_config.exe --selftest <dir>  tests of the ini, settings, log, file and update code in <dir> without a window
@@ -207,8 +207,8 @@ struct ProfileRow {
 enum class ProfileMode { Actions, New, Rename, Delete };
 
 constexpr size_t kLogLines = 400;  // the Log page shows the end of the log
-// Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Overlays, 6 DLSS.
-constexpr int kPages = 7;
+// Pages by `page` in main.rml: 0 Settings, 1 Resolution, 2 Status, 3 Files, 4 Log, 5 Overlays, 6 DLSS, 7 Tweaks.
+constexpr int kPages = 8;
 
 // An update check, install or going back on a worker thread (update.h). The worker sets `done` last; Poll takes the
 // outcome on the window's thread.
