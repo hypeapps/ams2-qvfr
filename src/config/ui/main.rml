@@ -456,7 +456,7 @@
                     <div class="row">
                         <div class="label">
                             <div class="name">Sharper textures</div>
-                            <div class="desc">Makes textures sharper with DLSS or FSR. Turn it off if fences and trees shimmer.</div>
+                            <div class="desc">Makes textures sharper with DLSS or FSR.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>
