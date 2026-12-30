@@ -17,9 +17,13 @@
 
 #include <d3d11.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace qvfr::srcb {
+
+extern std::atomic<bool> g_on;
+__forceinline bool Active() noexcept { return g_on.load(std::memory_order_relaxed); }
 
 // Quad views, first frame with a context: keeps the addresses Install hooks, so a late Install (SR turned on while the
 // game runs) hooks the same ones as one right away. Hooks nothing.

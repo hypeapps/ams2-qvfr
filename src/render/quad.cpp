@@ -2569,6 +2569,8 @@ ID3D11Texture2D* ComposeLocked(int e, void* tex, bool fullBounds) {
     l.legacyEdge = c.legacyEdge;
     l.featherPx = (float)c.quadFeatherPx;
     l.overlay = g_overlay;
+    l.filter = c.focusSharpening ? 1 + (int)c.focusSharpeningFilter : 0;
+    l.filterStrength = c.focusSharpeningStrength;
     if (g_gazeOk) {
         // NDC of the full eye projection (x right, y up) to grid pixels (row 0 at the top).
         l.gazeMode = g_gazeFrozen ? 2 : 1;
@@ -2863,7 +2865,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
             if (g == OuterR) mvrpass::OuterRBegin();
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
-            windscreen::BeginGroup();
+            windscreen::BeginGroup(false);
             return;
         }
         if (g_firstFocusMs < 0) {
@@ -2879,7 +2881,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         clones::BeginGroup(gpu::Context(), clones::Focus);
         mvrpass::FocusGroupIn(g - FocusL);
         taaviews::BeginGroup(g);
-        windscreen::BeginGroup();
+        windscreen::BeginGroup(true);
         // The focus window as a part of outer (which covers the whole grid); without the focus projection the
         // group renders outer's view.
         const focus::Geometry& geo = g_focus.geo;
@@ -3766,7 +3768,7 @@ void SetupLocked(const ReadViews& read, const Sizes* given = nullptr) {
         outerOwn && focusOwn ? "outer and focus render into clones in their own sizes"
         : outerOwn           ? "outer renders into clones in its own size, focus at the game size"
         : focusOwn           ? "focus renders into clones in its own size, outer at the game size"
-                             : "not needed, outer and focus both want the game size",
+                             : "outer and focus both want the game size",
         100.0 * g_focus.outerW / g.gridW, 100.0 * g_focus.outerH / g.gridH, 100.0 * g_focus.focusTexW / g.focusW,
         100.0 * g_focus.focusTexH / g.focusH, 100.0 * g_focus.gameW / g.gridW, 100.0 * g_focus.gameH / g.gridH,
         100.0 * g_focus.gameW / g.focusW, 100.0 * g_focus.gameH / g.focusH);

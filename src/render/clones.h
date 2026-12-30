@@ -17,6 +17,8 @@
 // views of a target are caught in D3D11: in a group with clones a bind, clear or copy of a cloned original goes to its
 // clone (a view made on the clone when needed), in the other eye groups a clone goes back to its original ([debug]
 // clones_bind_fix). After the group everything goes back.
+// Outside the groups of a frame outer drew into clones, a shader resource view of a texture only outer writes goes to
+// outer's clone (the desktop mirror reads the left eye's image there; its original is not written any more).
 // In the first groups with clones (proof) the hooks count accesses to the originals of cloned targets that were not
 // translated (none expected) and to the clones.
 #pragma once
@@ -128,6 +130,10 @@ bool HasTwin(ID3D11Resource* original, bool view = false);
 // focus writes is its own focus clone (views of ours on the engine's texture, no memory), so focus R's twins of the
 // textures outer's groups write for it work as with clones of their own. A change drops the clones (learned again).
 void SetFocusIdentity(bool on);
+// Outer and focus both at the game's size: focus gets clones of its own at that size all the same. The MVR passes draw
+// focus in outer's groups, while outer's images are still in the engine's textures. A change drops the clones (learned
+// again).
+void SetFocusOwn(bool on);
 // Render thread: `res` is a clone or twin of any set (an identity focus clone too).
 bool IsClone(ID3D11Resource* res);
 // MVR gate B17 (docs/mvr.md): two-slice arrays in place of the engine's own textures. mvr_pass asks for the targets of
@@ -267,7 +273,7 @@ struct TestState {
     int clones[kSets] = {};
     bool swapped = false;
     uint64_t cloneUses = 0, leaks = 0, translated = 0, viewportsFixed = 0, viewportMismatches = 0;
-    uint64_t bindsToClone = 0, bindsToOriginal = 0, lazyViews = 0;
+    uint64_t bindsToClone = 0, bindsToOriginal = 0, lazyViews = 0, readsAfter = 0;
     int twins = 0, twinViews = 0;
     int targets = 0;  // target views with sizes for the viewport check, all sets
     int arrays = 0;  // B17

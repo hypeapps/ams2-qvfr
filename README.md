@@ -31,9 +31,7 @@ You can support the project by testing and sending logs.**
    [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest).
 2. In Steam, right-click Automobilista 2, then choose **Manage** and **Browse local files**. Steam opens the folder with
    `AMS2.exe`.
-3. Copy `x64\openvr_api.dll` from that folder to a safe place outside the game folder. If you already run AMS2 through
-   your own OpenComposite, that file is your OpenComposite, so keep the copy. See the section
-   [OpenXR or OpenVR](#openxr-or-openvr) below.
+3. Copy `x64\openvr_api.dll` from that folder to a safe place outside the game folder (backup).
 4. Extract the zip into the folder with `AMS2.exe` and confirm overwriting `x64\openvr_api.dll`.
 5. Change the settings in the settings app, `x64\qvfr\qvfr_config.exe`. The mod's files are not code-signed. On the
    first start, Windows SmartScreen may show a warning. Some antivirus programs may flag or quarantine `qvfr_config.exe`
@@ -69,7 +67,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
   [frame generation](#frame-generation) and the debug options. Eye tracking includes the time the focus waits when the
   tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
-- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
+- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
+  and the [sharpening](#sharpening) of the focus.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
 - **Overlays** sets up the [performance overlay](#performance-overlay) in the headset (right Ctrl + F3), the size of
@@ -174,6 +173,25 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
 - **NVIDIA optical flow** finds the motion of what the game gives none for, such as fences and the stickers on the
   windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
 
+## Sharpening
+
+The mod can sharpen the finished focus image, after DLSS, FSR, TAA or MSAA. Turn it on in the **Sharpening**
+card on the **Resolution** page of the settings app or on the **Sharpening** tab in the headset, then choose its filter
+and strength. It is off by default and changes while you drive.
+
+- **LumaSharpen** sharpens brightness only and is the one to start with.
+- **CAS** is AMD's Contrast Adaptive Sharpening. It sharpens less where the contrast is already high. At high strength it
+  can draw a dotted pattern on fine meshes such as fences.
+- **FXAA2** smooths jagged edges. It also softens fine detail and digits, so it helps least with DLSS or FSR on.
+- **FXAA2 CAS** smooths the edges first and sharpens then.
+- **Strength** is 25% by default.
+
+It replaces the game's **TAA sharpening** and FSR's sharpening in the focus, so nothing is sharpened twice and you do not
+have to change anything in the game. In the periphery both work as before. The mod also sharpens raindrops on the
+windscreen, which the game's own sharpening leaves as they are.
+
+It works with quad views only and leaves the outer view as it is. With Sim-QVFR, use its own **Sharpening** slider instead.
+
 ## In the headset overlays
 
 This panel and the performance overlay below open only on track, in the garage or driving. In the game's menus their
@@ -184,6 +202,8 @@ hotkeys do nothing.
 keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Overlays**
 page of the settings app and press them, for example left Ctrl + F2. The arrow keys
 choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
+Drag the panel by its top bar with the mouse to move it. It is back in its place at the next game start. The DLSS and FSR
+options show only with TAA on in the game.
 **Size** under **Settings panel (this panel)** on its **Overlays** tab makes the panel smaller or bigger, from 50% to
 150%. The settings app has the same slider on its **Overlays** page, under **Settings in the headset**.
 
@@ -194,7 +214,7 @@ overlay opened (menus, loading and the first seconds on track do not count), the
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
-## Sim-QVFR mod (0.8.0 beta only)
+## Sim-QVFR mod
 
 The same quad views also come as a mod for [Sim-QVFR](https://github.com/Williem3/Sim-QVFR). Sim-QVFR then does the rest:
 it puts the views together, follows your eyes, and gives you its performance overlay, its headset menu and its settings
@@ -209,14 +229,10 @@ Sim-QVFR 2.0.0 or newer.
 3. Sim-QVFR is OpenXR only, so the game's `x64\openvr_api.dll` has to hand the game over to it. Sim-QVFR 2.0.5 or
    newer checks this file in Launch checks:
    - **With the AMS2-QVFR standalone release 0.8.0-beta1 or newer installed:** nothing to do. Its `openvr_api.dll` hands
-     the game to Sim-QVFR when you start it with **Launch**, and renders on its own when you start the game without
-     Sim-QVFR. Launch checks show it as ready. Do not click **Use the mod's file** in an older Sim-QVFR: it replaces the
-     standalone release's file, and the standalone release stops working until you click **Repair** on the **Files**
-     page of its settings app `x64\qvfr\qvfr_config.exe`.
+     the game to Sim-QVFR when you start it with **Launch**, and renders standalone mod when you start the game without
+     Sim-QVFR.
    - **Without the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. Sim-QVFR
-     copies the mod's `openvr_api.dll` into the game's `x64` folder and keeps the game's own file beside it, and
-     **Remove Mod…** puts it back. In Sim-QVFR older than 2.0.5, do it by hand: in the game's `x64` folder, rename
-     `openvr_api.dll` to `openvr_api.dll.original` and copy `openvr_api.dll` from the zip there.
+     copies the mod's `openvr_api.dll` into the game's `x64` folder and keeps the game's own file beside it.
 4. Start the game with **Launch** in the Sim-QVFR launcher.
 
 **Settings.** The mod's settings are on Sim-QVFR's **Picture** tab. On the first start, the mod takes its upscaler,

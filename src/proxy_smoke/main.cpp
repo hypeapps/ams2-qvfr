@@ -92,6 +92,8 @@
 //                                     constant buffers, on made-up eyes on a D3D11 device (eye_consts_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
 //                                     (CSDilate) against a CPU reference on a D3D11 device (windscreen_smoke.cpp)
+//   --game-sharpen                    without SteamVR and without the proxy DLL: the game does not sharpen the focus while
+//                                     the mod does, on a D3D11 device (game_sharpen_smoke.cpp)
 //   --fixation-depth                  without SteamVR and without the proxy DLL: the scene depth for an entry's
 //                                     convergence (fixation_depth.h) on a WARP device (fixation_smoke.cpp)
 //   --samplers                        without SteamVR and without the proxy DLL: the sampler log's CreateSamplerState
@@ -99,6 +101,8 @@
 //                                     and the mip bias test's PSSetSamplers hook (variants per setting and eye group)
 //   --context-hooks                   without SteamVR: the D3D11 context hooks on a WARP device while its multithread
 //                                     protection goes on and off (each call seen once; context_hooks_smoke.cpp)
+//   --cpu-profile                     without SteamVR and without the proxy DLL: the sampling CPU profiler on threads of
+//                                     known work, one of them loading and freeing a DLL (cpu_profile_smoke.cpp)
 //   --protect                         before --clones, --sun-fx, --taa-fix, --samplers, --mvr-ps, --mvr-pass or
 //                                     --mvr-forward: the test runs with that protection on
 //   --ngx-log                         without SteamVR: the NGX log filter on lines from a game session (ngx_log.h)
@@ -115,6 +119,8 @@
 //                                     made-up runtimes (gaze_sync_smoke.cpp)
 //   --gaze-thread                     without SteamVR and without the proxy DLL: the gaze lookup on its own thread
 //                                     (gaze_thread_smoke.cpp)
+//   --cpu-isolation                   without SteamVR and without the proxy DLL: the render thread's own core, set and
+//                                     taken back on this process (cpu_isolation_smoke.cpp)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
 //   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
@@ -194,12 +200,14 @@ int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
 bool GlassDepthIs(ID3D11Device*, ID3D11DeviceContext*, ID3D11DepthStencilView*, float);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
+int RunGameSharpen();      // game_sharpen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
 int RunNrBridge();   // nr_bridge_smoke.cpp
 int RunSamplers();   // samplers_smoke.cpp
 int RunContextHooks();  // context_hooks_smoke.cpp
 int RunNgxLog();     // samplers_smoke.cpp
+int RunCpuProfile(const std::filesystem::path& home);  // cpu_profile_smoke.cpp
 int RunPanel();      // panel_smoke.cpp
 int RunPerfOverlay();  // perf_overlay_smoke.cpp
 #include "focus_cull.h"
@@ -820,6 +828,100 @@ int RunCompose() {
             staging->Release();
         }
     }
+    // The sharpenings: a flat focus stays flat (black too, where CAS divides by the brightness), the image outside the
+    // focus stays as it is, sharpening 0 of CAS and LumaSharpen changes nothing, sharpening raises the contrast of a soft
+    // edge, FXAA2 lowers the steps of a slanted hard edge, and LumaSharpen does not darken its dark side to black.
+    bool filterOk = true;
+    {
+        auto grey = [](int v) { return (uint32_t)(v | v << 8 | v << 16) | 0xFF000000u; };
+        auto softEdge = [&](uint32_t x, uint32_t) { return grey(x < 255 ? 90 : x > 257 ? 160 : 90 + 70 * ((int)x - 254) / 4); };
+        auto stairs = [&](uint32_t x, uint32_t y) { return grey(x > 200 + y / 4 ? 200 : 40); };
+        auto black = [&](uint32_t, uint32_t) { return grey(0); };
+        ID3D11Texture2D *soft = nullptr, *hard = nullptr, *flatF = nullptr, *blackF = nullptr;
+        filterOk = make(512, 384, softEdge, rtSrv, &soft) && make(512, 384, stairs, rtSrv, &hard) &&
+                   make(512, 384, flat, rtSrv, &flatF) && make(512, 384, black, rtSrv, &blackF);
+        qvfr::compose::Layout lf = l;
+        lf.legacyEdge = false;
+        lf.smoothen = 0;
+        lf.marginPx = 0;
+        auto draw = [&](ID3D11Texture2D* f, int filter, float strength) {
+            lf.filter = filter;
+            lf.filterStrength = strength;
+            std::vector<uint32_t> image;
+            ID3D11Texture2D* o = qvfr::compose::Draw(ctx, 0, outer, f, lf);
+            D3D11_TEXTURE2D_DESC s = od;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.BindFlags = 0;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* staging = nullptr;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (o && SUCCEEDED(dev->CreateTexture2D(&s, nullptr, &staging))) {
+                ctx->CopyResource(staging, o);
+                if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+                    image.resize((size_t)od.Width * od.Height);
+                    for (uint32_t y = 0; y < od.Height; ++y)
+                        memcpy(&image[(size_t)y * od.Width], (const uint8_t*)m.pData + (size_t)y * m.RowPitch, od.Width * 4);
+                    ctx->Unmap(staging, 0);
+                }
+                staging->Release();
+            }
+            if (image.empty()) image.resize((size_t)od.Width * od.Height);
+            return image;
+        };
+        // The largest difference of a channel between two images, inside or outside the focus window.
+        auto differs = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, bool inside) {
+            int most = 0;
+            for (uint32_t y = 0; y < od.Height; ++y)
+                for (uint32_t x = 0; x < od.Width; ++x) {
+                    const bool in = x >= lf.x0 && x < lf.x0 + lf.focusW && y >= lf.y0 && y < lf.y0 + lf.focusH;
+                    if (in != inside) continue;
+                    const uint32_t p = a[(size_t)y * od.Width + x], q = b[(size_t)y * od.Width + x];
+                    for (int c = 0; c < 32; c += 8)
+                        most = std::max(most, std::abs((int)((p >> c) & 255) - (int)((q >> c) & 255)));
+                }
+            return most;
+        };
+        // Red at window pixel (x, y); the darkest-to-brightest range and the largest vertical step around the edges.
+        auto red = [&](const std::vector<uint32_t>& i, uint32_t x, uint32_t y) {
+            return (int)(i[(size_t)(lf.y0 + y) * od.Width + lf.x0 + x] & 255);
+        };
+        auto range = [&](const std::vector<uint32_t>& i) {
+            int lo = 255, hi = 0;
+            for (uint32_t x = 240; x < 272; ++x) lo = std::min(lo, red(i, x, 100)), hi = std::max(hi, red(i, x, 100));
+            return hi - lo;
+        };
+        auto step = [&](const std::vector<uint32_t>& i) {
+            int most = 0;
+            for (uint32_t y = 100; y < 200; ++y)
+                for (uint32_t x = 210; x < 260; ++x) most = std::max(most, std::abs(red(i, x, y) - red(i, x, y + 1)));
+            return most;
+        };
+        auto darkest = [&](const std::vector<uint32_t>& i) {
+            int lo = 255;
+            for (uint32_t y = 100; y < 200; ++y)
+                for (uint32_t x = 210; x < 260; ++x) lo = std::min(lo, red(i, x, y));
+            return lo;
+        };
+        if (filterOk) {
+            const int lo = darkest(draw(hard, 1 + (int)qvfr::SharpeningFilter::LumaSharpen, 1));  // half the brightness of 40 is 17
+            filterOk = lo >= 15 && lo < 40;
+            printf("Sharpening lumasharpen %s: the darkest beside a hard edge %d of 40\n", filterOk ? "ok" : "WRONG", lo);
+            const auto flat0 = draw(flatF, 0, 0), black0 = draw(blackF, 0, 0), soft0 = draw(soft, 0, 0), hard0 = draw(hard, 0, 0);
+            for (int f = 1; f <= 4; ++f) {
+                const auto softF = draw(soft, f, 1), hardF = draw(hard, f, 0);
+                const int flatD = differs(draw(flatF, f, 1), flat0, true), blackD = differs(draw(blackF, f, 1), black0, true);
+                const int outD = differs(softF, soft0, false), offD = f <= 2 ? differs(hardF, hard0, true) : 0;
+                const int gain = range(softF) - range(soft0), steps = step(hardF);
+                const bool ok = flatD <= 1 && !blackD && !outD && offD <= 1 && gain > 0 && (f <= 2 || steps < step(hard0) * 3 / 4);
+                filterOk &= ok;
+                printf("Sharpening %-11s %s: flat +-%d, black +-%d, outside +-%d, sharpening 0 +-%d, soft edge's range "
+                       "%+d, slanted edge's step %d of %d\n",
+                       qvfr::kSharpeningFilterNames[f - 1], ok ? "ok" : "WRONG", flatD, blackD, outD, offD, gain, steps, step(hard0));
+            }
+        }
+        for (ID3D11Texture2D* t : {soft, hard, flatF, blackF})
+            if (t) t->Release();
+    }
     qvfr::compose::Release();
     int warnings = 0;
     if (info) {
@@ -840,7 +942,7 @@ int RunCompose() {
     dev->Release();
     bool ok = readOk && stateOk && od.Width == l.gridW && od.Height == l.gridH &&
               od.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS && inner && outside && band && !innerBad && !outsideBad &&
-              !bandBad && !warnings && overlayOk;
+              !bandBad && !warnings && overlayOk && filterOk;
     printf("Compose check %s: outputs %p/%p (%u x %u fmt %d), state restored %d, %d layouts, pixels wrong: focus %llu of "
            "%llu, outer %llu of %llu, blend band %llu of %llu; overlay %s; debug layer %s, %d warnings\n",
            ok ? "OK" : "FAILED", (void*)out[0], (void*)out[1], od.Width, od.Height, (int)od.Format, stateOk, cases,
@@ -1802,6 +1904,56 @@ int RunClones() {
     cl::BeginGroup(ctx, cl::Focus);
     expect(!cl::TestGet().swapped && P.at<void*>(0x58) == texP, "focus group at the game size: no swap");
     cl::EndGroup(ctx);
+    // The desktop mirror: after the groups the game samples S, which only outer writes, so outer's clone is bound; Q
+    // (kept) and P (focus writes it too) and a target view of S stay the originals, as does S before the outer group.
+    {
+        ID3D11ShaderResourceView *srvS = srv(texS), *srvP = srv(texP);
+        ID3D11ShaderResourceView* nil[3] = {};
+        auto boundTex = [&](ID3D11ShaderResourceView* v) {
+            ctx->PSSetShaderResources(0, 1, &v);
+            ID3D11ShaderResourceView* got = nullptr;
+            ctx->PSGetShaderResources(0, 1, &got);
+            ID3D11Resource* r = nullptr;
+            if (got) got->GetResource(&r);
+            if (r) r->Release();
+            if (got) got->Release();
+            ctx->PSSetShaderResources(0, 1, nil);
+            return r;
+        };
+        const uint64_t reads0 = cl::TestGet().readsAfter;
+        ID3D11Texture2D* cloneS = cl::CloneOf(texS, cl::Outer);
+        for (int f = 0; f < 3; ++f) {
+            cl::OnFrameStart(ctx, true);
+            expect(boundTex(srvS) == texS, "mirror: S is the original before the frame's outer group");
+            cl::BeginGroup(ctx, cl::Outer);
+            ctx->ClearRenderTargetView(rtvS, f & 1 ? green : red);
+            cl::EndGroup(ctx);
+            cl::BeginGroup(ctx, cl::Focus);
+            expect(boundTex(srvS) == texS, "mirror: S is the original in a focus group");
+            cl::EndGroup(ctx);
+            for (int i = 0; i < 2; ++i)
+                expect(cloneS && boundTex(srvS) == cloneS, "mirror: S read after the groups is outer's clone");
+            expect(boundTex(srvP) == texP && boundTex(srvQ) == texQ, "mirror: P and Q read after the groups stay");
+            ctx->OMSetRenderTargets(1, &rtvS, nullptr);
+            ID3D11RenderTargetView* target = nullptr;
+            ctx->OMGetRenderTargets(1, &target, nullptr);
+            expect(target == rtvS, "mirror: a target view of S after the groups stays the original's");
+            if (target) target->Release();
+            ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        }
+        expect(cl::TestGet().readsAfter == reads0 + 6, "mirror: six reads sent to outer's clone");
+        expect(cloneS && pixel(cloneS) == 0xFF0000FFu && pixel(texS) == 0xFF00FF00u,
+               "mirror: the clone has the latest image (red), the original the learning's (green)");
+        // Clones off (menus, hotkey): the original again.
+        cl::OnFrameStart(ctx, false);
+        cl::BeginGroup(ctx, cl::Outer);
+        cl::EndGroup(ctx);
+        expect(boundTex(srvS) == texS, "mirror: S is the original while clones are off");
+        printf("Clones desktop mirror: %llu reads of outer's image sent to its clone\n",
+               (unsigned long long)(cl::TestGet().readsAfter - reads0));
+        srvS->Release();
+        srvP->Release();
+    }
     cl::Shutdown();
     // Scenario 2c (issue #10): outer smaller again, with H (1/2). Loading frames write only H: their groups do not count.
     // Then the learning misses Q (nobody writes it); outer binding Q with clones in starts the learning again, after which
@@ -3455,6 +3607,37 @@ int RunClones() {
     cl::TestRegister(true, &RS);
     frames(2);
     expect(cl::TestGet().phase == 4, "DLAA with every view at the game size: clones not needed");
+    // The same sizes with MVR (SetFocusOwn): focus gets clones of its own at the game's size, outer's images stay in the
+    // engine's textures, and focus R's twins are third images.
+    cl::SetFocusOwn(true);
+    frames(18);
+    st = cl::TestGet();
+    ID3D11Texture2D* const engineT = T.at<ID3D11Texture2D*>(0x58);
+    ID3D11Texture2D* const ownT = cl::CloneOf(engineT, cl::Focus);
+    expect(st.phase == 2 && st.clones[cl::Focus] == 3 && st.clones[cl::Outer] == 0,
+           "same sizes with MVR: focus's 3 clones, as with a smaller focus");
+    expect(ownT && ownT != engineT && size(ownT) == std::make_pair(64u, 48u),
+           "same sizes with MVR: a texture of its own at the game's size");
+    if (ownT && ownT != engineT) {
+        cl::WantTwin(engineT);
+        cl::OnFrameStart(ctx, true);
+        expect(cl::HasTwin(engineT), "same sizes with MVR: focus R's twin");
+        ctx->ClearRenderTargetView(rtvT, green);  // outer's image
+        for (int eye = 0; eye < 2; ++eye) {
+            cl::SetFocusEye(eye);
+            cl::BeginGroup(ctx, cl::Focus);
+            ctx->ClearRenderTargetView(T.at<ID3D11RenderTargetView*>(0x80), eye ? red : blue);
+            cl::EndGroup(ctx);
+        }
+        ID3D11Texture2D* const twinT = cl::CloneOf(engineT, cl::Focus);
+        cl::SetFocusEye(0);
+        expect(pixel(engineT) == 0xFF00FF00u, "same sizes with MVR: outer's image stays");
+        expect(pixel(ownT) == 0xFFFF0000u && twinT != ownT && pixel(twinT) == 0xFF0000FFu,
+               "same sizes with MVR: focus L and focus R in images of their own");
+    }
+    cl::SetFocusOwn(false);
+    frames(2);
+    expect(cl::TestGet().phase == 4, "same sizes, MVR off again: clones not needed");
     cl::SetSr(true);
     cl::SetSceneSizes(40, 30, 40, 30);
     frames(17);
@@ -3623,6 +3806,19 @@ int RunDlssModes(const fs::path& home) {
     qvfr::ReloadConfig(true);
     expect(qvfr::Cfg().dlaaUpscaler == 1 && qvfr::IniCfg().dlaaUpscaler == 1 && !lc::AnySet(),
            "saved: the upscaler and the sharpening in the ini, live");
+    lc::Set(LK::FocusSharpening, 1);
+    lc::Set(LK::FocusSharpeningFilter, (int)qvfr::SharpeningFilter::Fxaa2Cas);
+    lc::Set(LK::FocusSharpeningStrength, 80);
+    expect(qvfr::Cfg().focusSharpening && qvfr::Cfg().focusSharpeningFilter == qvfr::SharpeningFilter::Fxaa2Cas &&
+               fabsf(qvfr::Cfg().focusSharpeningStrength - 0.8f) < 0.001f &&
+               lc::IniText(LK::FocusSharpening, 1) == "1" && lc::IniText(LK::FocusSharpening, 0) == "0" &&
+               lc::IniText(LK::FocusSharpeningFilter, lc::Get(LK::FocusSharpeningFilter)) == "fxaa2cas" &&
+               lc::IniText(LK::FocusSharpeningStrength, 80) == "0.80" &&
+               !strcmp(lc::Section(LK::FocusSharpeningFilter), "quad") &&
+               !strcmp(lc::IniKey(LK::FocusSharpeningFilter), "focus_sharpening_filter"),
+           "the sharpening set in the panel");
+    for (LK k : {LK::FocusSharpening, LK::FocusSharpeningFilter, LK::FocusSharpeningStrength}) lc::Clear(k);
+    expect(!qvfr::Cfg().focusSharpening && !lc::AnySet(), "... and put back to the ini");
     lc::Set(LK::FramegenMode, (int)qvfr::FramegenMode::Auto);
     lc::Set(LK::FramegenFlow, 0);
     expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Auto && !qvfr::Cfg().framegenFlow &&
@@ -3729,6 +3925,7 @@ int main(int argc, char** argv) {
     const char* passthroughCase = "";
     bool xrGazeLayersTest = false;
     bool vectorXrSwitchTest = false;
+    bool cpuProfileTest = false;
     bool openxr = false;
     bool noLayer = false;
     bool hookProfile = false;
@@ -3777,6 +3974,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
+        else if (!strcmp(argv[i], "--game-sharpen")) return RunGameSharpen();
         else if (!strcmp(argv[i], "--fixation-depth")) return RunFixationDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
         else if (!strcmp(argv[i], "--nr-bridge")) return RunNrBridge();
@@ -3817,7 +4015,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--gaze-sync")) return RunGazeSync();
         else if (!strcmp(argv[i], "--gaze-thread")) return RunGazeThread();
+        else if (!strcmp(argv[i], "--cpu-isolation")) return RunCpuIsolation();
         else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
+        else if (!strcmp(argv[i], "--cpu-profile")) cpuProfileTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
         else if (!strcmp(argv[i], "--center") && i + 2 < argc) {
@@ -3836,6 +4036,7 @@ int main(int argc, char** argv) {
     if (composeTest) return RunCompose();
     if (imageCheckTest) return RunImageCheck(home);
     if (vectorXrSwitchTest) return RunVectorXrSwitch(home);
+    if (cpuProfileTest) return RunCpuProfile(home);
     if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.

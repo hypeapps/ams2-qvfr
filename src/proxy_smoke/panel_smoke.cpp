@@ -157,7 +157,7 @@ int RunPanel() {
         auto base = [&](int tab) {
             V v;
             v.title = "Mod settings";
-            v.tabs = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Overlays"};
+            v.tabs = {"Rendering", "Eye tracking", "Sharpening", "DLSS5", "Frame generation", "Overlays"};
             v.tab = tab;
             v.selected = 0;
             v.actions = {"Save to qvfr.ini", "Restore"};
@@ -220,7 +220,7 @@ int RunPanel() {
             views.push_back(v);
             // The same tab with FSR, drawn after the others (index 4).
             fsr = v;
-            fsr.tabs = {"Rendering", "Eye tracking", "Frame generation", "Overlays"};
+            fsr.tabs = {"Rendering", "Eye tracking", "Sharpening", "Frame generation", "Overlays"};
             fsr.selected = 2;
             fsr.rows = {v.rows[0], v.rows[1], v.rows[2],
                         row(R::Value, "FSR sharpening", "20%", 0.2f, false, "On top of the game's own sharpening. 0 is off"),
@@ -254,7 +254,7 @@ int RunPanel() {
             views.push_back(v);
         }
         {
-            V v = base(2);
+            V v = base(3);
             v.rows.push_back(row(R::Toggle, "DLSS5", "ON", -1, true, "Turns DLSS5 off and on again to compare"));
             v.rows.push_back(row(R::Value, "Intensity", "1.00", 1.0f, false, "How much of the model's change reaches the image"));
             v.rows.push_back(choice("Style", {"Default", "1", "Cinematic", "3"}, 2,
@@ -286,8 +286,8 @@ int RunPanel() {
             views.push_back(v);
         }
         {
-            V v = base(3);  // without DLSS5: four tabs
-            v.tabs = {"Rendering", "Eye tracking", "Frame generation", "Overlays"};
+            V v = base(4);  // without DLSS5: five tabs
+            v.tabs = {"Rendering", "Eye tracking", "Sharpening", "Frame generation", "Overlays"};
             v.selected = 1;
             v.rows.push_back(row(R::Head, "Performance overlay", "", -1, false, ""));
             v.rows.push_back(row(R::Toggle, "Show", "OFF", -1, false, ""));
@@ -316,7 +316,7 @@ int RunPanel() {
         }
         views.push_back(fsr);
         {
-            V v = base(3);
+            V v = base(4);
             v.rows.push_back(choice("Generated frames", {"Off", "Automatic", "2x"}, 1,
                                     "A picture of the mod's own between two frames of the game. Automatic: only while the "
                                     "game cannot hold the refresh rate. Needs TAA"));
@@ -328,6 +328,25 @@ int RunPanel() {
             v.sideHead = "Now";
             v.stats = {{"2x", "State"}};
             v.sideNote = "A generated frame follows every frame of the game";
+            views.push_back(v);
+        }
+        {
+            V v = base(2);
+            v.rows.push_back(row(R::Toggle, "Sharpening", "ON", -1, true,
+                                 "It only applies to the focus image and replaces the game's active sharpening (or FSR "
+                                 "sharpening)."));
+            v.rows.push_back(choice("Filter", {"LumaSharpen", "CAS", "FXAA2", "FXAA2 CAS"}, 0,
+                                    "FXAA2 also smooths edges and is softer"));
+            v.rows.push_back(row(R::Value, "Strength", "25%", 0.25f, false, ""));
+            views.push_back(v);
+        }
+        {
+            V v = base(0);  // the game without TAA: nothing of DLSS and FSR
+            v.tabs = {"Rendering", "Eye tracking", "Sharpening", "Frame generation", "Overlays"};
+            v.rows = {views[0].rows[0]};
+            v.sideHead = "This session";
+            v.stats = {{"On, performance", "Quad views"}, {"Need TAA", "DLSS and FSR"}};
+            v.preview = views[0].preview;
             views.push_back(v);
         }
         std::vector<std::vector<uint32_t>> pictures;
@@ -421,9 +440,12 @@ int RunPanel() {
             const H k = ui.HitTest(x, (float)ui.ContentHeight() - 41);
             if (k.kind == H::Action && k.index == 2) ++close;
         }
-        printf("Panel: hits: %d tabs, %d row points, %d option points, bar %s, %d action points, %d Close points\n",
-               tabsFound, rowsFound, options, bars > 0 ? "ok" : "MISSING OR WRONG", actions, close);
-        if (tabsFound != 5 || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
+        // The top bar moves the panel, over its whole width.
+        const bool title = ui.HitTest(30, 40).kind == H::Title && ui.HitTest(700, 40).kind == H::Title &&
+                           ui.HitTest(kW - 60, 40).kind == H::Title;
+        printf("Panel: hits: %d tabs, %d row points, %d option points, bar %s, %d action points, %d Close points, top bar %s\n",
+               tabsFound, rowsFound, options, bars > 0 ? "ok" : "MISSING OR WRONG", actions, close, title ? "ok" : "MISSING");
+        if (tabsFound != 6 || !title || rowsFound < 50 || options < 3 || bars <= 0 || actions < 4 || close < 3) ++fails;
         // The panel is as tall as its tab: the shorter Overlays tab below the Rendering tab, which fits the texture.
         printf("Panel: heights: Rendering %u, Overlays %u of %u px\n", heights[0], heights[3], kH);
         if (!(heights[3] < heights[0]) || heights[0] > kH) ++fails;

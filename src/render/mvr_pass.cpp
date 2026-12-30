@@ -134,15 +134,17 @@ ID3D11Resource* EngineOf(ID3D11Resource* r) {
     if (g_cloneFn) return r;
     return (ID3D11Resource*)clones::Original(r);
 }
-// Focus at the game's size in both axes: it has no clones and draws into the engine's textures (outer smaller).
-bool FocusAtGame() {
-    const Sizes s = Cur();
-    return s.gw && s.fw == s.gw && s.fh == s.gh;
-}
+// Outer and focus both at the game's size: focus has clones of its own at that size (clones::SetFocusOwn, SetSizes).
+bool g_focusOwn = false;
 // Outer smaller than the game's size in an axis: outer draws into its own clones (with DLSS SR its scene clones).
 bool OuterCloned() {
     const Sizes s = Cur();
     return s.gw && (s.ow != s.gw || s.oh != s.gh);
+}
+// Focus at the game's size in both axes with outer smaller: it draws into the engine's textures.
+bool FocusAtGame() {
+    const Sizes s = Cur();
+    return s.gw && s.fw == s.gw && s.fh == s.gh && OuterCloned();
 }
 // What focus's work draws into for the engine target behind `r`: its focus clone, or with focus at the game's size the
 // engine's texture itself (not referenced: the engine holds it).
@@ -1207,7 +1209,16 @@ struct FwdStats {
     std::vector<Reason> reasons;
 };
 FwdStats g_fs, g_ftot;
-std::string g_lastFwdFail;
+// Reasons already in the log: each once, also when several take turns from frame to frame.
+struct LoggedReasons {
+    std::vector<std::string> seen;
+    bool First(const std::string& why) {
+        if (seen.size() >= 32 || std::find(seen.begin(), seen.end(), why) != seen.end()) return false;
+        seen.push_back(why);
+        return true;
+    }
+};
+LoggedReasons g_fwdFails;
 struct TestLive {
     unsigned passes = 0, ok = 0, focusSkipped = 0, buildSkipped = 0, otherClears = 0, otherClearMisses = 0;
     unsigned velBinds = 0, velFilled = 0, velSkippedDraws = 0, velDrawn = 0;
@@ -1226,7 +1237,7 @@ struct TestLive {
 TestLive g_testLive;
 // Outer's live track passes with MVR (smoke): passes, those that wrote focus's clones, the last one's counters.
 TestLtState g_testLt;
-std::string g_lastLtFail;
+LoggedReasons g_ltFails;
 // B11 (mvr_pass.h): the focus velocity pass of the frame per eye, and the eye whose velocity pass is bound now.
 enum VelState { VelUndecided, VelFilled, VelDraws };
 struct VelSkip {
@@ -2403,7 +2414,7 @@ ID3D11Texture2D* FocusViewTarget(ID3D11Resource* r) {
     if (g_cloneFn) return g_cloneFn(r);
     ID3D11Resource* e = EngineOf(r);
     if (ID3D11Texture2D* t = clones::CloneOf(e, clones::Focus)) return t;
-    if (!e || !g_sz.gw || g_sz.fw != g_sz.gw || g_sz.fh != g_sz.gh) return nullptr;
+    if (!e || !g_sz.gw || g_sz.fw != g_sz.gw || g_sz.fh != g_sz.gh || g_focusOwn) return nullptr;
     ComPtr<ID3D11Texture2D> t;
     if (FAILED(e->QueryInterface(IID_PPV_ARGS(&t)))) return nullptr;
     return t.Get();
@@ -4879,8 +4890,7 @@ void LiveEnd(ID3D11DeviceContext* c) {
     } else {
         g_testLive.why = p.why;
         FwdReason(e, p.why.c_str());
-        if (p.why != g_lastFwdFail) {
-            g_lastFwdFail = p.why;
+        if (g_fwdFails.First(p.why)) {
             Log("MVR forward: outer %s's pass left focus's forward to the focus group in frame %llu: %s (logged once "
                 "per reason; draws %u, one view %u, paused %u times with %u draws)",
                 kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws, p.pauses, p.pausedDraws);
@@ -5084,7 +5094,11 @@ struct LtView {
     ComPtr<ID3D11ShaderResourceView> sv;
 };
 std::vector<LtView> g_ltViews;
+// Cleared at a frame start from this number on, not in between: LtLastDraw keeps views it got while it asks for more.
 constexpr size_t kLtViewsMax = 32;
+void TrimLtViews(bool clonesNew) {
+    if (clonesNew || g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
+}
 void ResetLtViews() {
     g_ltViews.clear();
     g_ltDstN = 0;
@@ -5095,7 +5109,6 @@ ID3D11RenderTargetView* LtRtv(const LtDst& t, ID3D11RenderTargetView* like) {
     if (d.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || d.Texture2D.MipSlice != 0) return nullptr;
     for (LtView& v : g_ltViews)
         if (!v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.rtv.Get();
-    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
     v.tex = t.dst;
     v.slice = t.slice;
@@ -5114,7 +5127,6 @@ ID3D11ShaderResourceView* LtSrv(const LtDst& t, ID3D11ShaderResourceView* like) 
     if (d.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || d.Texture2D.MostDetailedMip != 0) return nullptr;
     for (LtView& v : g_ltViews)
         if (v.srv && v.tex.Get() == t.dst && v.slice == t.slice && v.fmt == d.Format) return v.sv.Get();
-    if (g_ltViews.size() >= kLtViewsMax) g_ltViews.clear();
     LtView v;
     v.tex = t.dst;
     v.srv = true;
@@ -5256,8 +5268,7 @@ void LtEnd(ID3D11DeviceContext* c) {
     } else {
         g_testLt.why = p.why;
         LtReason(e, p.why.c_str());
-        if (p.why != g_lastLtFail) {
-            g_lastLtFail = p.why;
+        if (g_ltFails.First(p.why)) {
             Log("MVR live track: outer %s's CLiveTrackRender left focus's map to the early run in frame %llu: %s "
                 "(logged once per reason; draws %u, one view %u)",
                 kEye[e], (unsigned long long)g_frame, p.why.c_str(), p.draws, p.plainDraws);
@@ -6354,6 +6365,8 @@ struct FourDraws {
     ID3D11PixelShader *gamePs = nullptr, *psBound = nullptr;
     uint32_t psSets = 0;
     bool psKnown = false;
+    bool psPairKnown = false;
+    mvrps::Info psInfo{};
     struct Window {
         ID3D11Buffer* b = nullptr;
         UINT first = 0, num = 0;
@@ -6369,6 +6382,10 @@ struct FourDraws {
     bool texOk = false, texBound = false, overlay = false;  // overlay: a copy of the pass is bound as a texture
     ID3D11ShaderResourceView *mapGame = nullptr, *map[3] = {};
     ID3D11InputLayout *layout = nullptr, *twin = nullptr;  // of this draw: the game's, the one with steps for four views
+    ID3D11InputLayout *layoutKey = nullptr, *layoutTwin = nullptr;
+    unsigned layoutViews = 0;
+    uint32_t layoutGen = 0;
+    bool layoutFailed = false, layoutCached = false;
 };
 FourDraws g_fd;
 
@@ -6837,6 +6854,7 @@ const char* FourEnter(ID3D11DeviceContext* c, unsigned views, UINT w, UINT h) {
     if (vs) vs->Release();
     if (ID3D11VertexShader* use = FourVs(vs); use != vs) o_vsSet(c, use, nullptr, 0);
     sunfx::CurrentPs(c);  // while it is still the game's: known from here on without reading back
+    if (o_iaLayout) NoteLayout(c);
     d.vsCb = d.base.vs;
     o_vsCb(c, mvrvs::kCbSlot, 1, &d.vsCb);
     p.four = views;
@@ -7104,7 +7122,7 @@ const char* FourTextures(ID3D11DeviceContext* c) {
     bool any = false;
     constexpr unsigned kTex = fourviews::kTextures;
     for (unsigned k = 0; k < kTex; ++k) {
-        if (d.ps->slot[k] == mvrps::kNoSlot) continue;
+        if (!(d.ps->slotMask & (1u << k))) continue;
         any = true;
         ID3D11ShaderResourceView* g = DrawSrv(c, d.ps->slot[k]);
         if (!g) continue;  // the game bound none: every view reads zeros
@@ -7366,7 +7384,13 @@ bool FourByMvr(ID3D11PixelShader* ps, bool patchedPs, bool overlay) {
     FourDraws& d = g_fd;
     if (!p.fourPairs && !p.fourAsk) return false;
     using fourviews::State;
-    d.psPair = patchedPs ? &fourviews::PairPs(ps, g_g.dev.Get()) : nullptr;
+    if (!patchedPs) {
+        d.psPair = nullptr;
+        d.psPairKnown = false;
+    } else if (!d.psPairKnown || !d.psPair || d.psPair->state == State::Pending) {
+        d.psPair = &fourviews::PairPs(ps, g_g.dev.Get());
+        d.psPairKnown = true;
+    }
     const auto pending = [](const fourviews::Shader* s) { return s && s->state == State::Pending; };
     g_pairs.pending += pending(d.vsPair) || pending(d.psPair);
     if (!p.fourPairs) return false;
@@ -7396,6 +7420,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     if (p.live)
         if (const char* why = FourForwardFill(c)) return why;
     // PSSetShader binds the game's shader: ours goes back over it.
+    using fourviews::State;
     ID3D11PixelShader* ps = sunfx::CurrentPs(c);
     const uint32_t sets = sunfx::PsSets();
     if (!d.psKnown || ps != d.gamePs || sets != d.psSets) {
@@ -7403,13 +7428,25 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
         d.gamePs = ps;
         d.psSets = sets;
         d.psKnown = true;
-        d.ps = ps ? &fourviews::Ps(ps, g_g.dev.Get()) : nullptr;
+        const bool wantPair = p.fourPairs || p.fourAsk;
+        if (ps) {
+            fourviews::PsAndPair(ps, g_g.dev.Get(), wantPair, d.ps, d.psPair);
+            d.psPairKnown = wantPair;
+        } else {
+            d.ps = nullptr;
+            d.psPair = nullptr;
+            d.psPairKnown = true;
+        }
+        d.psInfo = (p.live && ps) ? mvrps::InfoOfRt(ps) : mvrps::Info{};
+    } else if (d.ps && d.ps->state == State::Pending) {
+        const bool wantPair = p.fourPairs || p.fourAsk;
+        fourviews::PsAndPair(ps, g_g.dev.Get(), wantPair, d.ps, d.psPair);
+        d.psPairKnown = wantPair;
     }
-    using fourviews::State;
     const State vsState = d.vs->state, psState = d.ps ? d.ps->state : State::NotNeeded;
     if (vsState == State::Pending) return FourShaderWhy(*d.vs, "vertex shader");
     if (psState == State::Pending) return FourShaderWhy(*d.ps, "pixel shader");
-    const bool lays = p.live && ps && mvrps::InfoOfRt(ps).composite;  // FourOverlay has its own pixel shader
+    const bool lays = p.live && ps && d.psInfo.composite;  // FourOverlay has its own pixel shader
     const bool vsOk = vsState == State::Ready, psOk = lays || psState == State::Ready || psState == State::NotNeeded;
     if (!vsOk || !psOk) {
         if (p.part == PartTail) {
@@ -7421,7 +7458,7 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
     }
     bool overlay = false;
     if (p.live && ps) {
-        const mvrps::Info info = mvrps::InfoOfRt(ps);
+        const mvrps::Info& info = d.psInfo;
         if (info.msDims) return "a pixel shader that reads a multisampled texture's size";
         overlay = info.composite;
         if (overlay)
@@ -7451,17 +7488,32 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             Internal in;
             c->PSSetConstantBuffers(mvrps::kCbSlot, 1, &d.psCb);
         }
-        if (const char* why = FourTextures(c)) return why;
+        if (d.ps->slotMask)
+            if (const char* why = FourTextures(c)) return why;
     }
     if (p.vpCheck || (p.corner && d.vpOwn != d.pair))
         if (const char* why = FourViewports(c)) return why;
     d.twin = nullptr;
     if (fourviews::HasLayouts()) {
-        c->IAGetInputLayout(&d.layout);
-        if (d.layout) d.layout->Release();
-        bool failed = false;
-        d.twin = fourviews::Layout(d.layout, d.pair ? 2 : 4, g_g.dev.Get(), failed);
-        if (failed) return kFourLayout;
+        if (o_iaLayout) {
+            d.layout = g_layout;
+        } else {
+            c->IAGetInputLayout(&d.layout);
+            if (d.layout) d.layout->Release();
+        }
+        const unsigned views = d.pair ? 2u : 4u;
+        const uint32_t lgen = fourviews::LayoutGen();
+        if (!d.layoutCached || d.layout != d.layoutKey || views != d.layoutViews || lgen != d.layoutGen) {
+            bool failed = false;
+            d.layoutTwin = fourviews::Layout(d.layout, views, g_g.dev.Get(), failed);
+            d.layoutKey = d.layout;
+            d.layoutViews = views;
+            d.layoutGen = lgen;
+            d.layoutFailed = failed;
+            d.layoutCached = true;
+        }
+        if (d.layoutFailed) return kFourLayout;
+        d.twin = d.layoutTwin;
     }
     for (FourStats* st : {&g_four.st, &g_four.tot}) ++(p.part == PartTail ? st->tailDraws : p.lt ? st->ltDraws : p.live ? st->fwdDraws : st->draws);
     ++p.draws;
@@ -7789,9 +7841,9 @@ void WithFour(ID3D11DeviceContext* c, F&& draw) {
     if (!pair) OneViewNow(c);
     ID3D11InputLayout *const twin = g_fd.twin, *const own = g_fd.layout;
     Internal in;
-    if (twin) c->IASetInputLayout(twin);
+    if (twin) (o_iaLayout ? o_iaLayout(c, twin) : c->IASetInputLayout(twin));
     draw(pair ? 2 : g_p.four);
-    if (twin) c->IASetInputLayout(own);
+    if (twin) (o_iaLayout ? o_iaLayout(c, own) : c->IASetInputLayout(own));
 }
 
 // ---- the passes
@@ -8918,9 +8970,12 @@ void STDMETHODCALLTYPE D_VSSetCb(ID3D11DeviceContext* c, UINT start, UINT num, I
         hookprof::Orig o;
         o_vsCb(c, start, num, b);
     }
-    if (g_p.four && InPass(c)) FourCb(0, start, num, b, nullptr, nullptr);
-    if (InPass(c) && start <= mvrvs::kCbSlot && start + num > mvrvs::kCbSlot)
-        OnSlot3(c, b ? b[mvrvs::kCbSlot - start] : nullptr, 0, 0);
+    if (!t_pass || t_internal) return;
+    const bool hit12 = g_p.four && start <= fourviews::kCameraSlot && start + num > fourviews::kCameraSlot;
+    const bool hit3 = start <= mvrvs::kCbSlot && start + num > mvrvs::kCbSlot;
+    if ((!hit12 && !hit3) || c != Imm()) return;
+    if (hit12) FourCb(0, start, num, b, nullptr, nullptr);
+    if (hit3) OnSlot3(c, b ? b[mvrvs::kCbSlot - start] : nullptr, 0, 0);
 }
 void STDMETHODCALLTYPE D_VSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num, ID3D11Buffer* const* b,
                                   const UINT* first, const UINT* cnt) {
@@ -8929,8 +8984,12 @@ void STDMETHODCALLTYPE D_VSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num,
         hookprof::Orig o;
         o_vsCb1(c, start, num, b, first, cnt);
     }
-    if (g_p.four && InPass(c)) FourCb(0, start, num, b, first, cnt);
-    if (InPass(c) && start <= mvrvs::kCbSlot && start + num > mvrvs::kCbSlot) {
+    if (!t_pass || t_internal) return;
+    const bool hit12 = g_p.four && start <= fourviews::kCameraSlot && start + num > fourviews::kCameraSlot;
+    const bool hit3 = start <= mvrvs::kCbSlot && start + num > mvrvs::kCbSlot;
+    if ((!hit12 && !hit3) || c != Imm()) return;
+    if (hit12) FourCb(0, start, num, b, first, cnt);
+    if (hit3) {
         const UINT i = mvrvs::kCbSlot - start;
         OnSlot3(c, b ? b[i] : nullptr, first ? first[i] : 0, cnt ? cnt[i] : 0);
     }
@@ -8943,8 +9002,10 @@ void STDMETHODCALLTYPE D_PSSetCb(ID3D11DeviceContext* c, UINT start, UINT num, I
         hookprof::Orig o;
         o_psCb(c, start, num, b);
     }
-    if (g_p.four && InPass(c)) FourCb(1, start, num, b, nullptr, nullptr);
-    NotePsCb(c, start, num, b);
+    if (t_pass && !t_internal && g_p.four && start <= fourviews::kCameraSlot && start + num > fourviews::kCameraSlot &&
+        c == Imm())
+        FourCb(1, start, num, b, nullptr, nullptr);
+    if (start <= mvrps::kCbSlot && start + num > mvrps::kCbSlot) NotePsCb(c, start, num, b);
     clones::OnPsConstantBuffers(c, start, num);
 }
 void STDMETHODCALLTYPE D_PSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num, ID3D11Buffer* const* b,
@@ -8954,8 +9015,10 @@ void STDMETHODCALLTYPE D_PSSetCb1(ID3D11DeviceContext1* c, UINT start, UINT num,
         hookprof::Orig o;
         o_psCb1(c, start, num, b, first, cnt);
     }
-    if (g_p.four && InPass(c)) FourCb(1, start, num, b, first, cnt);
-    NotePsCb(c, start, num, b);
+    if (t_pass && !t_internal && g_p.four && start <= fourviews::kCameraSlot && start + num > fourviews::kCameraSlot &&
+        c == Imm())
+        FourCb(1, start, num, b, first, cnt);
+    if (start <= mvrps::kCbSlot && start + num > mvrps::kCbSlot) NotePsCb(c, start, num, b);
     clones::OnPsConstantBuffers(c, start, num);
 }
 
@@ -8997,7 +9060,7 @@ void WithoutKey(ID3D11DeviceContext* c, F&& draw) {
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, INT e, UINT f) {
     hookprof::Scope prof(hookprof::KDraw);
     // S2.2: sr_cb's instanced draws come through here when both are in (one hook per function).
-    srcb::OnDraw(c);
+    if (srcb::Active()) srcb::OnDraw(c);
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b, d, e);
     if (SkipDraw(c)) return;
     DrawCall call;
@@ -9016,7 +9079,7 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
 }
 void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, UINT e) {
     hookprof::Scope prof(hookprof::KDraw);
-    srcb::OnDraw(c);  // S2.2
+    if (srcb::Active()) srcb::OnDraw(c);  // S2.2
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced", a, b);
     if (SkipDraw(c)) return;
     DrawCall call;
@@ -9191,12 +9254,10 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
             g_on = false;
             Log("MVR G-buffer: off (the graphics card cannot draw a second view)");
         }
-        if (api == mvrvs::Api::Instanced) {
-            const bool il = ctxhooks::Create(imm, 17, (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
-            if (!il || !d || !e || !f || !g || !h) {
-                g_on = false;
-                Log("MVR G-buffer: off (a draw hook is missing: a draw could keep its own instance count)");
-            }
+        const bool il = ctxhooks::Create(imm, 17, (void*)D_IASetInputLayout, (void**)&o_iaLayout, "IASetInputLayout");
+        if (api == mvrvs::Api::Instanced && (!il || !d || !e || !f || !g || !h)) {
+            g_on = false;
+            Log("MVR G-buffer: off (a draw hook is missing: a draw could keep its own instance count)");
         }
         if (!a || !b || (c1 && !b1)) {
             g_on = false;
@@ -9250,6 +9311,7 @@ void OnFrameStart(bool enabled) {
             clonesNew = true;
         }
         if (g_cloneViews.size() >= kCloneViewsMax) g_cloneViews.clear();
+        TrimLtViews(clonesNew);
         // Copies not used for a while (B17: the game's targets became arrays, or the other mode) are released.
         for (int k = 0; k < (int)g_copies.size(); ++k)
             if (g_copies[k].arr && g_copies[k].lastFrame + 120 < g_frame) {
@@ -9597,7 +9659,7 @@ void EarlyRefused(int eye, const char* why) {
 // B20 K4: focus at the game's size has the identity focus set (clones::SetFocusIdentity): the engine's texture behind
 // focus R's first stashed target is a focus clone of its own, so it gets focus R's twin. The smoke's fake clones: yes.
 bool IdentitySet() {
-    if (g_cloneFn) return true;
+    if (g_cloneFn || g_focusOwn) return true;
     const Stash& s = g_stash[1];
     ID3D11Resource* e = s.n ? EngineOf(s.g[0].orig) : nullptr;
     return e && clones::IsClone(e);
@@ -11116,9 +11178,13 @@ ID3D11DepthStencilView* MapClear(ID3D11DeviceContext* c, ID3D11DepthStencilView*
 }
 
 bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
-    if (g_probe.on && !g_probe.done && !t_internal && c == Imm() && g_g.dev)
+    if (c != Imm()) return false;
+    if (g_keep.armed && (g_keep.colorMask | g_keep.depthMask)) [[unlikely]]
+        Protect("Draw (O3 keep)", [&] { KeepDraw(c); });
+    if (t_internal) return false;
+    if (g_probe.on && !g_probe.done && g_g.dev) [[unlikely]]
         Protect("ProbeCamera", [&] { ProbeCamera(c); });
-    if (g_map.on && !t_internal && c == Imm()) {
+    if (g_map.on) [[unlikely]] {
         ++g_map.draws;
         if (g_map.detail) MapDetail(c);
         if (g_map.fwd) S1Protect("forward map draw", [&] { MapSegDraw(c); });
@@ -11139,32 +11205,32 @@ bool BeforeDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             });
         }
     }
-    if (g_four.forward && !t_internal && c == Imm()) FourGuard("the four views' counters", [&] {
+    if (g_four.forward) {
         FourCountEffect();
-        if (FourLitWatched()) FourLitDraw(c);
-    });
-    if (g_p.fwdT && g_p.halfBound && !t_internal && c == Imm()) ++g_p.halfDraws;
-    if (g_p.fwdT && g_p.lateColorBound && !t_internal && c == Imm()) ++g_p.lateColorDraws;
-    if (g_ff.task && !t_internal && c == Imm()) {
+        if (FourLitWatched()) [[unlikely]] FourGuard("the four views' counters", [&] { FourLitDraw(c); });
+    }
+    if (g_p.fwdT) [[unlikely]] {
+        if (g_p.halfBound) ++g_p.halfDraws;
+        if (g_p.lateColorBound) ++g_p.lateColorDraws;
+        if (g_p.part == PartMvr && g_p.dsWritable && !g_p.depthWritten && t_pass)
+            Protect("Draw (O3 depth)", [&] {
+                ++g_p.dsChecks;
+                g_p.depthWritten = DsWrites(c);
+            });
+    }
+    if (g_ff.task) [[unlikely]] {
         g_ff.half += g_ff.onHalf;
         if (g_ff.onColor) ++(g_ff.seg == 1 ? g_ff.first : g_ff.late);
     }
-    if (g_blur.task && !t_internal && c == Imm()) ++g_blur.draws;
-    if (g_keep.armed && (g_keep.colorMask | g_keep.depthMask) && c == Imm())
-        Protect("Draw (O3 keep)", [&] { KeepDraw(c); });
-    if (g_p.fwdT && g_p.part == PartMvr && g_p.dsWritable && !g_p.depthWritten && t_pass && !t_internal && c == Imm())
-        Protect("Draw (O3 depth)", [&] {
-            ++g_p.dsChecks;
-            g_p.depthWritten = DsWrites(c);
-        });
-    if (g_p.part == PartTail && !t_internal && c == Imm()) {
+    if (g_blur.task) [[unlikely]] ++g_blur.draws;
+    if (g_p.part == PartTail) [[unlikely]] {
         ++g_p.tailDraws;
         if (g_p.lateBound) ++g_p.lateDraws;
     }
-    if (g_four.watching && !g_p.four && !t_internal && c == Imm()) FourGuard("a watched draw", [&] { FourLookDraw(c, call); });
-    if (g_four.on && !t_internal && c == Imm())
-        if (const int eye = FourChecks(); eye >= 0) FourGuard("the camera check", [&] { FourCameraCheck(c, eye); });
-    if (!t_pass || t_internal || c != Imm()) return false;
+    if (g_four.watching && !g_p.four) [[unlikely]] FourGuard("a watched draw", [&] { FourLookDraw(c, call); });
+    if (g_four.on)
+        if (const int eye = FourChecks(); eye >= 0) [[unlikely]] FourGuard("the camera check", [&] { FourCameraCheck(c, eye); });
+    if (!t_pass) return false;
     if (g_p.four) {
         FourBeforeDraw(c, call);
         if (g_p.four || !t_pass) return false;
@@ -11806,14 +11872,20 @@ void SetSizes(uint32_t gameW, uint32_t gameH, uint32_t outerW, uint32_t outerH, 
     // focus R before focus L's group reads them: an identity focus set gives them focus R's twins.
     const bool identity = g_installed && Cfg().mvrCorner && Cfg().mvrForward && cloned && focusW == gameW &&
                           focusH == gameH;
-    if (!g_cloneFn) clones::SetFocusIdentity(identity);
-    Log("MVR G-buffer: game %u x %u, outer %u x %u, focus %u x %u%s%s", gameW, gameH, outerW, outerH, focusW, focusH,
+    // With outer there too the engine's textures hold outer's images: focus gets clones of its own.
+    g_focusOwn = g_installed && gameW && !cloned && focusW == gameW && focusH == gameH;
+    if (!g_cloneFn) {
+        clones::SetFocusIdentity(identity);
+        clones::SetFocusOwn(g_focusOwn);
+    }
+    Log("MVR G-buffer: game %u x %u, outer %u x %u, focus %u x %u%s%s%s", gameW, gameH, outerW, outerH, focusW, focusH,
         cloned ? "; outer is smaller than the game's size: its G-buffer pass and the forward pass from outer run in the "
                  "corner layout (B20)"
                : "",
         identity ? "; focus at the game's size gets an identity focus set (focus R's twins of the engine's textures, "
                    "B20 K4)"
-                 : "");
+                 : "",
+        g_focusOwn ? "; all at one size: focus gets clones of its own at that size" : "");
 }
 
 void SetSceneSizes(uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t focusH) {

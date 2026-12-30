@@ -715,6 +715,12 @@ bool Active(ID3D11DeviceContext* c, int& g) {
     return g >= 0 && g_enabled && c == g_imm.load(std::memory_order_relaxed) && !g_dead.load(std::memory_order_relaxed);
 }
 
+__forceinline bool NeedsOnDraw(int g) {
+    if (IsEffect(g_curKind)) return true;
+    if (g < 2) return g_afterSun && g_curRt0 != g_sunRtv;
+    return !g_done && g_valid[g - 2] && g_anchorPs && g_curPs == g_anchorPs;
+}
+
 // A car paint draw of the bonnet reflection about to be forwarded: outer notes the image it reads, focus gets outer's,
 // and with one image for both eyes all get the right eye's (the game's view in *keep, put back by ImageAfter). The
 // slot bound, or -1.
@@ -944,28 +950,8 @@ struct IndexedArgs {
     UINT count, start;
     INT base;
 };
-void DrawIndexedTail(void* p);
-
-void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
-    hookprof::Scope prof(hookprof::KDraw);
-    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
-        hookprof::Orig o;
-        mvrpass::OneViewNow(c);
-        o_drawIndexed(c, count, start, base);
-        return;
-    }
-    if (count == 6 && mvrpass::TaskMapOn()) mvrpass::TaskMapDraw6(c, _ReturnAddress());  // S1 probe
-    srcb::OnDraw(c);  // S2.1: after the TAA resolve of a DLSS SR group, the constants at the view size
-    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start, start, base);  // probed frame only
-    if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
-    IndexedArgs args{c, count, start, base};
-    // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
-    if (windscreen::OnDraw(c, DrawIndexedTail, &args)) return;
-    DrawIndexedTail(&args);
-}
-
 // The far plane comes from outer L's camera velocity pass (far_plane.h).
-void NoteFarPlane(ID3D11DeviceContext* c, UINT count) {
+__forceinline void NoteFarPlane(ID3D11DeviceContext* c, UINT count) {
     if (count <= 6 && farplane::Wanted() && g_group.load(std::memory_order_relaxed) == 0 &&
         c == g_imm.load(std::memory_order_relaxed))
         farplane::OnDraw(c);
@@ -978,11 +964,18 @@ void DrawIndexedAgain(void* p) {
     if (!mvrpass::DrawViews(a.c, true, a.count, a.start, a.base)) o_drawIndexed(a.c, a.count, a.start, a.base);
 }
 
-void DrawIndexedTail(void* p) {
-    const IndexedArgs& args = *static_cast<IndexedArgs*>(p);
-    ID3D11DeviceContext* c = args.c;
-    const UINT count = args.count, start = args.start;
-    const INT base = args.base;
+__declspec(noinline) Action RunOnDrawIndexed(ID3D11DeviceContext* c, int g, UINT count, UINT start, INT base) {
+    Action a = Forward;
+    Protect("DrawIndexed", [&] {
+        a = OnDraw(c, g, [&] {
+            hookprof::Orig o;
+            if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
+        });
+    });
+    return a;
+}
+
+__forceinline void DrawIndexedBody(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
     NoteFarPlane(c, count);
     if (const DrawReplaceFn replace = g_drawReplace.load(std::memory_order_relaxed)) {
         hookprof::SubScope sp(hookprof::SDlss);
@@ -1000,18 +993,13 @@ void DrawIndexedTail(void* p) {
     call.start = start;
     call.base = base;
     const bool mvr = mvrpass::BeforeDraw(c, &call);
-    if (const uint32_t slot = displayredraw::MeshSlot(count, start, base); displayredraw::Look(slot))
-        displayredraw::OnDraw(c, slot, DrawIndexedAgain, p);
+    if (const uint32_t slot = displayredraw::MeshSlot(count, start, base); displayredraw::Look(slot)) {
+        IndexedArgs args{c, count, start, base};
+        displayredraw::OnDraw(c, slot, DrawIndexedAgain, &args);
+    }
     int g = -1;
     Action a = Forward;
-    if (Active(c, g)) {
-        Protect("DrawIndexed", [&] {
-            a = OnDraw(c, g, [&] {
-                hookprof::Orig o;
-                if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
-            });
-        });
-    }
+    if (Active(c, g) && NeedsOnDraw(g)) [[unlikely]] a = RunOnDrawIndexed(c, g, count, start, base);
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
         const int image = ImageBefore(c, &keep);
@@ -1025,33 +1013,48 @@ void DrawIndexedTail(void* p) {
     if (taaFix) taaviews::AfterDraw(c);
 }
 
-struct PlainArgs {
-    ID3D11DeviceContext* c;
-    UINT count, start;
-};
-void DrawTail(void* p);
+void DrawIndexedTail(void* p) {
+    const IndexedArgs& a = *static_cast<IndexedArgs*>(p);
+    DrawIndexedBody(a.c, a.count, a.start, a.base);
+}
 
-void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
+void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT start, INT base) {
     hookprof::Scope prof(hookprof::KDraw);
     if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
         hookprof::Orig o;
         mvrpass::OneViewNow(c);
-        o_draw(c, count, start);
+        o_drawIndexed(c, count, start, base);
         return;
     }
-    if (mvrpass::SkipDraw(c)) return;  // B11
-    srcb::OnDraw(c);  // S2.1
-    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
-    PlainArgs args{c, count, start};
+    if (count == 6 && mvrpass::TaskMapOn()) mvrpass::TaskMapDraw6(c, _ReturnAddress());  // S1 probe
+    if (srcb::Active()) srcb::OnDraw(c);  // S2.1: after the TAA resolve of a DLSS SR group, the constants at the view size
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start, start, base);  // probed frame only
+    if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
-    if (windscreen::OnDraw(c, DrawTail, &args)) return;
-    DrawTail(&args);
+    if (windscreen::DrawActive()) [[unlikely]] {
+        IndexedArgs args{c, count, start, base};
+        if (windscreen::OnDraw(c, DrawIndexedTail, &args)) return;
+    }
+    DrawIndexedBody(c, count, start, base);
 }
 
-void DrawTail(void* p) {
-    const PlainArgs& args = *static_cast<PlainArgs*>(p);
-    ID3D11DeviceContext* c = args.c;
-    const UINT count = args.count, start = args.start;
+struct PlainArgs {
+    ID3D11DeviceContext* c;
+    UINT count, start;
+};
+
+__declspec(noinline) Action RunOnDraw(ID3D11DeviceContext* c, int g, UINT count, UINT start) {
+    Action a = Forward;
+    Protect("Draw", [&] {
+        a = OnDraw(c, g, [&] {
+            hookprof::Orig o;
+            if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
+        });
+    });
+    return a;
+}
+
+__forceinline void DrawBody(ID3D11DeviceContext* c, UINT count, UINT start) {
     NoteFarPlane(c, count);
     if (const DrawWatchFn watch = g_drawWatch.load(std::memory_order_relaxed)) watch(c, count);
     bool taaFix;
@@ -1066,14 +1069,7 @@ void DrawTail(void* p) {
     const bool mvr = mvrpass::BeforeDraw(c, &call);
     int g = -1;
     Action a = Forward;
-    if (Active(c, g)) {
-        Protect("Draw", [&] {
-            a = OnDraw(c, g, [&] {
-                hookprof::Orig o;
-                if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
-            });
-        });
-    }
+    if (Active(c, g) && NeedsOnDraw(g)) [[unlikely]] a = RunOnDraw(c, g, count, start);
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
         const int image = ImageBefore(c, &keep);
@@ -1085,6 +1081,30 @@ void DrawTail(void* p) {
     }
     if (mvr) mvrpass::AfterDraw(c);
     if (taaFix) taaviews::AfterDraw(c);
+}
+
+void DrawTail(void* p) {
+    const PlainArgs& a = *static_cast<PlainArgs*>(p);
+    DrawBody(a.c, a.count, a.start);
+}
+
+void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
+    hookprof::Scope prof(hookprof::KDraw);
+    if (const InsideFn inside = g_drawInside.load(std::memory_order_relaxed); mvrpass::OwnWork() || (inside && inside())) {
+        hookprof::Orig o;
+        mvrpass::OneViewNow(c);
+        o_draw(c, count, start);
+        return;
+    }
+    if (mvrpass::SkipDraw(c)) return;  // B11
+    if (srcb::Active()) srcb::OnDraw(c);  // S2.1
+    if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
+    // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
+    if (windscreen::DrawActive()) [[unlikely]] {
+        PlainArgs args{c, count, start};
+        if (windscreen::OnDraw(c, DrawTail, &args)) return;
+    }
+    DrawBody(c, count, start);
 }
 
 }  // namespace

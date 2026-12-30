@@ -41,6 +41,8 @@ enum class QuadMode { Off, Probe, Quad };
 const char* QuadModeName(QuadMode m);
 enum class FramegenMode { Off, Auto, TwoX, Repeat };  // [framegen] mode
 inline constexpr const char* kFramegenModeNames[] = {"off", "auto", "2x", "repeat"};
+enum class SharpeningFilter { LumaSharpen, Cas, Fxaa2, Fxaa2Cas };  // [quad] focus_sharpening_filter
+inline constexpr const char* kSharpeningFilterNames[] = {"lumasharpen", "cas", "fxaa2", "fxaa2cas"};
 
 // The diagnostic build for beta testers (CMake QVFR_DIAG_BUILD, CI's manual run): the test hotkey is on by default.
 #ifdef QVFR_DIAG_BUILD
@@ -117,6 +119,9 @@ struct Config {
     float fixedOffsetX = 0.0f;          // FFR (and DFR without a valid gaze): window center = straight ahead + offset
     float fixedOffsetY = 0.0f;
     float smoothen = 0.2f;              // smoothen_focus_view_edges: blend band per side, fraction of the shown focus
+    bool focusSharpening = false;  // focus_sharpening (live): on the finished focus image, at the composition
+    SharpeningFilter focusSharpeningFilter = SharpeningFilter::LumaSharpen;  // focus_sharpening_filter (live)
+    float focusSharpeningStrength = 0.25f;                                   // focus_sharpening_strength (live), 0..1
     bool followGaze = true;           // quad: the focus window follows the gaze every frame (DFR, M5); 0 = fixed (FFR)
     int mirrorsEvery = 1;             // quad: the car's mirrors drawn in every n-th frame (mirror_rate.h)
     float gazeHoldS = 0.6f;           // quad: invalid gaze: the last valid one for this long, then the fixed center
@@ -182,6 +187,12 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
+    // Sampling CPU profiler (cpu_profile.h). Live.
+    int cpuProfileKeyMod = VK_RCONTROL;
+    int cpuProfileKey = 0;
+    float cpuProfileDurationS = 30.0f;
+    // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
+    bool cpuIsolateMain = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
     bool framegenInputs = false;
     // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).
@@ -355,9 +366,10 @@ struct Config {
     // 2 (diagnosis): the pass runs into scratch textures, the early run draws focus's map as before, and every 5 s a
     // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
     int mvrLiveTrackMvr = 1;
-    // Live: outer L's live track and G-buffer passes draw outer R and focus R too, and outer R's group skips recording and
-    // drawing them (mvr_pass.h SetFourViews). 2: drawn as with 0, only what would keep them from it is counted.
-    int mvrFourViews = 0;
+    // Live: outer L's live track, G-buffer and forward passes draw outer R and focus R too, and outer R's group skips
+    // recording and drawing them (mvr_pass.h SetFourViews). 0: each eye draws its own; 1: without the forward pass; 2, 4:
+    // drawn as with 0, only what would keep them from it is counted.
+    int mvrFourViews = 3;
     bool mvrFourMvr = true;  // Live: their focus by Multi-View Rendering (mvr_pass.h SetFourPairs)
     // Live (O3, docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR
     // and the focus group records its forward without objects and without culling (mvr_pass.h SetForwardTransparent).

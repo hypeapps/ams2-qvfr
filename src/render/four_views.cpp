@@ -112,6 +112,7 @@ std::unordered_map<void*, Code*> g_shaders;
 std::unordered_map<void*, std::shared_ptr<LayoutCode>> g_layouts;
 std::atomic<uint32_t> g_gen{1};
 std::atomic<uint32_t> g_layoutCount{0};
+std::atomic<uint32_t> g_layoutGen{0};
 size_t g_bytes = 0;
 
 struct Memo {
@@ -235,7 +236,10 @@ void Make(Code& c, Way way, ID3D11Device* dev) {
         patched = r == dxbc::MvrPsPatchResult::Patched;
         if (r == dxbc::MvrPsPatchResult::NotNeeded) s.state = State::NotNeeded;
         for (size_t k = 0; k < kTextures && k < info.textureRegs.size(); ++k)
-            if (info.textureRegs[k] < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) s.slot[k] = (uint8_t)info.textureRegs[k];
+            if (info.textureRegs[k] < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) {
+                s.slot[k] = (uint8_t)info.textureRegs[k];
+                s.slotMask |= uint8_t(1u << k);
+            }
     } else {
         patched = dxbc::PatchVsForMvr(c.bytes.data(), c.bytes.size(), VsOptions(way), out, nullptr, &err);
     }
@@ -336,9 +340,7 @@ void Hurry(Code* code, Way way, ID3D11Device* dev) {
     if (!t.taken.load() && g_working) g_work.push_back({code, way, dev});  // it is still in g_ahead, so the worker runs
 }
 
-const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour) {
-    Code* code = shader ? Find(shader, pixel) : nullptr;
-    if (!code) return g_missing;
+const Shader& GetCode(Code* code, bool pixel, ID3D11Device* dev, Way way) {
     Patch* const c = &code->way[way];
     if (c->seen.state != State::Missing && c->seen.state != State::Pending) return c->seen;
     if (c->queued) {
@@ -354,6 +356,12 @@ const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour
     if (way == WayFour && g_pairsToo && !code->way[pairs].queued) Queue(code, pairs, dev);  // the worker goes in order
     Queue(code, way, dev);
     return c->seen;
+}
+
+const Shader& Get(void* shader, bool pixel, ID3D11Device* dev, Way way = WayFour) {
+    Code* code = shader ? Find(shader, pixel) : nullptr;
+    if (!code) return g_missing;
+    return GetCode(code, pixel, dev, way);
 }
 
 // ---------------------------------------------------------------- constants
@@ -577,6 +585,7 @@ void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n
             g_layouts[il] = std::move(l);
         }
         g_layoutCount = (uint32_t)g_layouts.size();
+        g_layoutGen.fetch_add(1, std::memory_order_release);
     });
 }
 
@@ -584,6 +593,16 @@ const Shader& Vs(ID3D11VertexShader* vs, ID3D11Device* dev) { return Get(vs, fal
 const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev); }
 const Shader& PairVs(ID3D11VertexShader* vs, bool corner, ID3D11Device* dev) { return Get(vs, false, dev, corner ? WayPairsCorner : WayPairs); }
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev) { return Get(ps, true, dev, WayPairs); }
+void PsAndPair(ID3D11PixelShader* ps, ID3D11Device* dev, bool wantPair, const Shader*& outPs, const Shader*& outPair) {
+    Code* code = ps ? Find(ps, true) : nullptr;
+    if (!code) {
+        outPs = &g_missing;
+        outPair = wantPair ? &g_missing : nullptr;
+        return;
+    }
+    outPs = &GetCode(code, true, dev, WayFour);
+    outPair = wantPair ? &GetCode(code, true, dev, WayPairs) : nullptr;
+}
 void MakePairsToo(bool on, bool corner) {
     g_pairsToo = on;
     g_pairsCorner = corner;
@@ -636,6 +655,7 @@ bool ReadsCamera(ID3D11VertexShader* vs) {
 }
 
 bool HasLayouts() { return g_layoutCount.load(std::memory_order_acquire) != 0; }
+uint32_t LayoutGen() { return g_layoutGen.load(std::memory_order_acquire); }
 ID3D11InputLayout* Layout(ID3D11InputLayout* il, unsigned views, ID3D11Device* dev, bool& failed) {
     failed = false;
     if (!il || !g_layoutCount.load(std::memory_order_acquire) || views < 2 || views > kViews) return nullptr;

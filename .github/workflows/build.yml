@@ -3,7 +3,7 @@
 # v<version>-<label> (QVFR_VERSION_LABEL in CMakeLists.txt, e.g. v0.6.0-alpha3) a pre-release. The settings GUI finds
 # updates among these releases by their tag and their zip ams2-qvfr-<version>.zip. The Sim-QVFR mod's zip,
 # ams2-sim-qvfr-<version>.zip, goes into the same release (the launcher's updates find it by that name), and with its
-# PDB's zip into an artifact of its own. A manual run with "diagnostic"
+# PDBs' zip into an artifact of its own. A manual run with "diagnostic"
 # builds the beta testers' diagnostic build (the test hotkey on by default) as the artifact ams2-qvfr-<version>-diag.zip,
 # never a release.
 name: Build
@@ -53,7 +53,7 @@ jobs:
                  -RedirectStandardOutput selftest.txt
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "qvfr_config --selftest: exit $($p.ExitCode)" }
-          foreach ($t in '--focus-geometry', '--focus-cull', '--xr-layer', '--gaze-sync', '--gaze-thread', '--xr-gaze-layers', '--framegen', '--framegen-inputs', '--framegen-warp', '--far-plane', '--fixation-depth', '--passthrough', '--resolve-match', '--vectorxr-switch', '--context-hooks') {
+          foreach ($t in '--focus-geometry', '--focus-cull', '--xr-layer', '--gaze-sync', '--gaze-thread', '--cpu-isolation', '--xr-gaze-layers', '--framegen', '--framegen-inputs', '--framegen-warp', '--far-plane', '--fixation-depth', '--passthrough', '--resolve-match', '--vectorxr-switch', '--context-hooks', '--cpu-profile', '--game-sharpen') {
             & build/bin/Release/qvfr_proxy_smoke.exe $t
             if ($LASTEXITCODE -ne 0) { throw "qvfr_proxy_smoke $($t): exit $LASTEXITCODE" }
           }
@@ -69,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           if ('${{ inputs.diagnostic }}' -eq 'true') { ./tools/package.ps1 -Label diag } else { ./tools/package.ps1 }
-          # The standalone release's zip; without a label also the Sim-QVFR mod's zip and its PDB's.
+          # The standalone release's zip; without a label also the Sim-QVFR mod's zip and the PDBs' zip.
           $zip = Get-ChildItem dist/ams2-qvfr-*.zip | Where-Object Name -notlike 'ams2-qvfr-pdb-*' | Select-Object -First 1
           $version = $zip.BaseName -replace '^ams2-qvfr-', '' -replace '-diag$', ''
           "zip=$($zip.FullName)" >> $env:GITHUB_OUTPUT
@@ -88,7 +88,7 @@ jobs:
           path: ${{ steps.package.outputs.zip }}
           if-no-files-found: error
 
-      # The Sim-QVFR mod's zip with its PDB's zip beside it (crash dumps of that build).
+      # The Sim-QVFR mod's zip with the PDBs' zip beside it (crash dumps and CPU profiles of that build).
       - uses: actions/upload-artifact@v4
         if: steps.package.outputs.mod_zip != ''
         with:

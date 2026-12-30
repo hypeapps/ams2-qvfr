@@ -30,7 +30,7 @@
                                   checks' fix; its licenses and SOURCE.txt in opencomposite\), licenses\ and SHA256.txt
                                   over every other file. No AMD FSR DLLs:
                                   the mod takes Sim-QVFR's own, and with them the zip would pass the launcher's 64 MB.
-    ams2-qvfr-pdb-<version>.zip   the mod's PDB, for crash dumps of that build
+    ams2-qvfr-pdb-<version>.zip   the PDBs of both DLLs, for crash dumps and CPU profiles of that build
 
 .EXAMPLE
   .\tools\package.ps1                 dist\ams2-qvfr-<version>.zip from build\bin\Release
@@ -156,13 +156,14 @@ if ($Label) { return }  # a labelled build (the diagnostic one) has no Sim-QVFR 
 
 # The Sim-QVFR mod: ams2-sim-qvfr-<version>.zip, the mod's folder as Sim-QVFR's launcher adds it (mod.json "updates"
 # finds it by that name), with SHA256.txt over every other file. AMD's FSR DLLs stay out: with them the zip would pass
-# the launcher's 64 MB limit, and the mod takes Sim-QVFR's own copies. Its PDB goes into ams2-qvfr-pdb-<version>.zip, a
-# name the "updates" pattern doesn't match.
+# the launcher's 64 MB limit, and the mod takes Sim-QVFR's own copies. Its PDB and the proxy's go into
+# ams2-qvfr-pdb-<version>.zip, a name the "updates" pattern doesn't match.
 $modDir = Join-Path $root "build\mods\$Config\ams2-qvfr"
 $modDll = Need (Join-Path $modDir "sim-qvfr-ams2-qvfr.dll")
 $modJson = Need (Join-Path $modDir "mod.json")
 $modOc = Need (Join-Path $modDir "openvr_api.dll")
 $modPdb = Need (Join-Path $modDir "sim-qvfr-ams2-qvfr.pdb")
+$proxyPdb = Need (Join-Path $build "openvr_api.pdb")
 $modDlss = Need (Join-Path $modDir "nvngx_dlss.dll")
 if ((Get-FileHash $modDlss -Algorithm SHA256).Hash.ToLower() -ne $DlssSha256) { throw "$modDlss is not the pinned NVIDIA DLSS 310.9.16 DLL." }
 if ((Md5 $modOc) -ne $OpenCompositeMd5) { throw "$modOc is not the pinned OpenComposite build (MD5 $OpenCompositeMd5)." }
@@ -218,6 +219,8 @@ try {
 $zip = [System.IO.Compression.ZipFile]::Open($pdbZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $modPdb, "sim-qvfr-ams2-qvfr.pdb",
+        [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $proxyPdb, "openvr_api.pdb",
         [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
 } finally {
     $zip.Dispose()

@@ -30,3 +30,10 @@ void CSDilate(uint3 id : SV_DispatchThreadID) {
                 d = max(d, depthSrc.Load(int4(clamp(p + int2(x, y), lo, hi), dSlice, 0)));
     depthOut[uint3(id.xy, dSlice)] = d;
 }
+
+// The game's sharpen draw without sharpening: its input as it is (windscreen.cpp DrawUnsharpened).
+Texture2D<float4> sceneMap : register(t0);
+SamplerState sceneSampler : register(s0);
+float4 PSCopy(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return float4(sceneMap.SampleLevel(sceneSampler, uv, 0).rgb, 1);
+}

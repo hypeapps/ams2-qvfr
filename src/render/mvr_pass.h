@@ -48,7 +48,9 @@ bool Install();
 // or the engine's own textures when focus is at the game's size. B20 K3, K4: the early SSAO and lights and the forward
 // pass from outer (B20 K5: multisampled on outer slice arrays) run in that layout too, and so does what stands on them (B11,
 // B13, B19). With focus at the game's size, outer smaller, mvr_corner and mvr_forward, the clones get an identity focus
-// set (clones::SetFocusIdentity) so that focus R has twins of the engine's textures outer R's group writes for it.
+// set (clones::SetFocusIdentity) so that focus R has twins of the engine's textures outer R's group writes for it. With all
+// three sizes the same, focus gets clones of its own at that size (clones::SetFocusOwn): the passes run as with a smaller
+// focus.
 void SetSizes(uint32_t gameW, uint32_t gameH, uint32_t outerW, uint32_t outerH, uint32_t focusW, uint32_t focusH);
 // DLSS SR in quad views (docs/dlaa-plan.md S2.2): the render sizes of outer's and focus's scene phases, as given to
 // clones::SetSceneSizes (0 = no SR). While SetSrActive says DLSS runs in this frame, the G-buffer pass takes them in
@@ -301,7 +303,7 @@ void EarlyMapEnd(int eye, double ms, bool ok);   // ok = false: an engine fault 
 // G-buffer and forward passes, and the rest of the frame runs as after them. The right eye's picture is wrong meanwhile.
 void SetOuterRSkip(bool on);
 bool GetOuterRSkip();
-// The four views, [debug] mvr_four_views (live, default off; sequence switch of the same name): outer L's CLiveTrackRender
+// The four views, [debug] mvr_four_views (live, default 3; sequence switch of the same name): outer L's CLiveTrackRender
 // and CPhase1Render draw outer R and focus R too, by instancing on any card (four_views.h, mvr_eyes.h). Outer R's group then
 // skips the recording and the rendering of both (CLiveTrackBuildCommandThread, CPhase1BuildCommandThread) and gets its
 // images in the place of CPhase1Render; focus R gets outer's as with outer R's own pass. CPhase3Render stays per eye.

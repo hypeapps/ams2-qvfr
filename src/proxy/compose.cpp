@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "common.h"
+#include "compose_filter_ps.h"  // kComposeFilterPS (the same with QVFR_FILTER)
 #include "compose_ps.h"  // kComposePS (fxc from shaders/compose.hlsl)
 #include "compose_vs.h"  // kComposeVS
 #include "image_check.h"
@@ -27,9 +28,10 @@ namespace {
 struct Constants {
     float gridW, gridH, x0, y0, focusW, focusH, margin, feather;
     float gazeX, gazeY, gazeMode, overlay;
-    float smoothen, legacyEdge, exact, pad;
+    float smoothen, legacyEdge, exact, filterKind;
+    float filterStepX, filterStepY, filterStrength, pad;
 };
-static_assert(sizeof(Constants) == 64);
+static_assert(sizeof(Constants) == 80);
 
 struct Pipeline {
     ID3D11Device* dev = nullptr;  // referenced: the objects below belong to it
@@ -37,6 +39,7 @@ struct Pipeline {
     ID3D11PixelShader* ps = nullptr;
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Buffer* cb = nullptr;
+    ID3D11PixelShader* filterPs = nullptr;
     bool failed = false;
 };
 
@@ -157,6 +160,7 @@ bool EnsurePipeline(ID3D11Device* dev) {
     if (g_p.vs) return true;
     HRESULT hr = dev->CreateVertexShader(kComposeVS, sizeof(kComposeVS), nullptr, &g_p.vs);
     if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kComposePS, sizeof(kComposePS), nullptr, &g_p.ps);
+    if (SUCCEEDED(hr)) hr = dev->CreatePixelShader(kComposeFilterPS, sizeof(kComposeFilterPS), nullptr, &g_p.filterPs);
     if (SUCCEEDED(hr)) {
         D3D11_SAMPLER_DESC s{};
         s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -176,6 +180,7 @@ bool EnsurePipeline(ID3D11Device* dev) {
     if (FAILED(hr)) {
         SafeRelease(g_p.vs);
         SafeRelease(g_p.ps);
+        SafeRelease(g_p.filterPs);
         SafeRelease(g_p.sampler);
         SafeRelease(g_p.cb);
         g_p.failed = true;
@@ -386,7 +391,9 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
     const Constants k = {(float)l.gridW,  (float)l.gridH,     (float)l.x0,         (float)l.y0,
                          (float)l.focusW, (float)l.focusH,    l.marginPx,          l.featherPx > 0 ? l.featherPx : 1e-3f,
                          l.gazeX,         l.gazeY,            (float)l.gazeMode,   l.overlay ? 1.0f : 0.0f,
-                         l.smoothen,      l.legacyEdge ? 1.0f : 0.0f, exact ? 1.0f : 0.0f, 0.0f};
+                         l.smoothen,      l.legacyEdge ? 1.0f : 0.0f, exact ? 1.0f : 0.0f, (float)l.filter,
+                         1.0f / (float)std::min(l.focusW, l.focusTexW), 1.0f / (float)std::min(l.focusH, l.focusTexH),
+                         l.filterStrength, 0.0f};
     memcpy(m.pData, &k, sizeof(k));
     ctx->Unmap(g_p.cb, 0);
 
@@ -398,7 +405,7 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
     ctx->HSSetShader(nullptr, nullptr, 0);
     ctx->DSSetShader(nullptr, nullptr, 0);
     ctx->GSSetShader(nullptr, nullptr, 0);
-    ctx->PSSetShader(g_p.ps, nullptr, 0);
+    ctx->PSSetShader(l.filter ? g_p.filterPs : g_p.ps, nullptr, 0);
     ctx->OMSetRenderTargets(1, &o.rtv, nullptr);  // first, so no source stays bound as a render target
     ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     ctx->OMSetDepthStencilState(nullptr, 0);
@@ -453,6 +460,7 @@ void Release() {
     ReleaseOutputs();
     SafeRelease(g_p.vs);
     SafeRelease(g_p.ps);
+    SafeRelease(g_p.filterPs);
     SafeRelease(g_p.sampler);
     SafeRelease(g_p.cb);
     SafeRelease(g_p.dev);

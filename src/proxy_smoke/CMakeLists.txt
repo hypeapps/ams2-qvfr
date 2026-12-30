@@ -4,7 +4,7 @@
 # check, focus geometry, focus culling and clones modules directly: the render library is linked, the proxy's modules
 # the tests use are compiled in.
 add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp gaze_sync_smoke.cpp gaze_thread_smoke.cpp
-               ../proxy/gaze_thread.cpp xr_order_smoke.cpp framegen_smoke.cpp
+               ../proxy/gaze_thread.cpp cpu_isolation_smoke.cpp ../proxy/cpu_isolation.cpp xr_order_smoke.cpp framegen_smoke.cpp
                framegen_picture_smoke.cpp framegen_headset.cpp framegen_openvr_headset.cpp
                ../proxy/framegen.cpp ../proxy/framegen_vr.cpp
                ../proxy/modern_vr.cpp ../proxy/framegen_share.cpp ../proxy/xr_layer_order.cpp sun_fx_smoke.cpp
@@ -12,12 +12,13 @@ add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp gaze_sync_smoke.cpp gaze_t
                mvr_lock_smoke.cpp
                framegen_inputs_smoke.cpp framegen_warp_smoke.cpp ../proxy/framegen_warp.cpp
                ../proxy/framegen_capture.cpp ../proxy/framegen_flow.cpp framegen_replay.cpp far_plane_smoke.cpp mirror_rate_smoke.cpp
-               dlaa_displays_smoke.cpp windscreen_smoke.cpp fixation_smoke.cpp sr_carry_smoke.cpp taa_fix_smoke.cpp eye_consts_smoke.cpp four_views_smoke.cpp jitter_seq_smoke.cpp
+               dlaa_displays_smoke.cpp windscreen_smoke.cpp game_sharpen_smoke.cpp fixation_smoke.cpp sr_carry_smoke.cpp taa_fix_smoke.cpp eye_consts_smoke.cpp four_views_smoke.cpp jitter_seq_smoke.cpp
                nr_bridge_smoke.cpp samplers_smoke.cpp context_hooks_smoke.cpp ../proxy/compose.cpp ../proxy/ini_config.cpp ../proxy/live_cfg.cpp
                live_track_mesh_smoke.cpp panel_smoke.cpp ../proxy/panel_ui.cpp
                ${PROJECT_SOURCE_DIR}/third_party/rmlui-6.3/Backends/RmlUi_Renderer_DX11.cpp ../proxy/panel.rc
                ../proxy/fps_hud.cpp perf_overlay_smoke.cpp ../proxy/perf_wine.cpp perf_wine_smoke.cpp
                resolve_match_smoke.cpp vectorxr_switch_smoke.cpp ../proxy/vectorxr_switch.cpp
+               cpu_profile_smoke.cpp ../proxy/cpu_profile.cpp
                ${PROJECT_SOURCE_DIR}/src/config/ini_file.cpp ${PROJECT_SOURCE_DIR}/src/config/json.cpp)
 target_include_directories(qvfr_proxy_smoke PRIVATE ../proxy ${PROJECT_SOURCE_DIR}/src/config)
 target_link_libraries(qvfr_proxy_smoke PRIVATE qvfr_render qvfr_render_shaders qvfr_proxy_shaders qvfr_dxbc nvapi nvof openvr_0912

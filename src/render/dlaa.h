@@ -58,6 +58,7 @@ int GetUpscalerSwitch();
 void SetUpscalerSwitch(int fsrOn);
 // A choice between the upscalers makes sense: both can run here, or the one of the start did not.
 bool UpscalerChoice();
+uint64_t GameResolves();  // the game's TAA resolves so far (0: its TAA is off, or no 3D frame yet)
 // Benchmark sequence switch dlss_jitter: the jitter sequence while DLSS runs (jitter_seq.h: 0 the game's, 1 full range
 // with the game's 8 phases, 2 full range with NVIDIA's phase count); -1 = [dlaa] jitter. Latched per engine frame.
 int GetJitterSwitch();

@@ -202,6 +202,7 @@ public:
         c.mvr = r.mvr;
         c.mvrInstancing = r.mvr && r.mvrInstancing;
         c.mvrVsPatch = c.mvrPsPatch = c.mvrGbuffer = c.mvr;
+        c.mvrFourViews = r.fourViews;
         c.focusCull = r.focusCull;
         c.sunEffects = r.sunEffects;
         c.bonnetFromOuter = r.bonnetFromOuter;

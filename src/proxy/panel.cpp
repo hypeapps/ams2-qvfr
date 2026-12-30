@@ -32,6 +32,7 @@
 #include "quad.h"
 #include "runtime.h"
 #include "shortcut_keys.h"
+#include "sysinfo.h"
 #include "wrappers.h"
 #include "xr_layer.h"
 
@@ -45,23 +46,24 @@ constexpr unsigned kW = 1500, kH = 1400;
 constexpr char kOverlayKey[] = "ams2qvfr.settings";
 constexpr float kMouseScale = 1.0f;  // texture px per mouse count
 constexpr float kWheelPx = 84;       // the rows scroll by about one a notch
+constexpr float kMaxMoveM = 0.7f;    // a dragged panel stays within reach: m from straight ahead, to each side
 
 using K = nr::Knob;
 using L = livecfg::Key;
 using R = panelui::Row;
 using V = panelui::View;
 
-enum class Tab { Rendering, EyeTracking, Dlss5, Framegen, Hud, Count };
-const char* const kTabNames[] = {"Rendering", "Eye tracking", "DLSS5", "Frame generation", "Overlays"};
+enum class Tab { Rendering, EyeTracking, Sharpening, Dlss5, Framegen, Hud, Count };
+const char* const kTabNames[] = {"Rendering", "Eye tracking", "Sharpening", "DLSS5", "Frame generation", "Overlays"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
 // DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
 // two runs (dlaa.h).
 enum class Src { Knob, Live, Switch, NrOn, HudShow, DlssOn, Upscaler };
 
-// When a row shows (quad views or stereo, DLSS or FSR) and when it is in effect (else dimmed).
+// When a row shows (quad views or stereo, DLSS or FSR, the sharpening on) and when it is in effect (else dimmed).
 enum Need : unsigned {
-    QuadOnly = 1, StereoOnly = 2, DlssOnly = 512, FsrOnly = 1024,  // shown
+    QuadOnly = 1, StereoOnly = 2, DlssOnly = 512, FsrOnly = 1024, SharpeningOnly = 8192,  // shown
     NeedDlss = 4, NeedSr = 8, NeedNrOuter = 16, NeedQuad = 32, NeedMvr = 64, NeedNrFiles = 128,  // in effect
     NeedBoth = 256,  // both upscalers can run
     NeedFgPath = 2048, NeedFramegen = 4096  // OpenVR, or OpenXR with the mod's layer; frame generation on
@@ -74,6 +76,7 @@ const char* const kScales[] = {"DLAA", "Quality", "Balanced", "Performance", "Ul
 const int kScaleValues[] = {100, 67, 58, 50, 33};
 const char* const kUpscalers[] = {"NVIDIA DLSS", "AMD FSR"};
 const char* const kFramegenModes[] = {"Off", "Automatic", "2x"};
+const char* const kSharpeningFilters[] = {"LumaSharpen", "CAS", "FXAA2", "FXAA2 CAS"};
 const char* const kLayouts[] = {"Full", "Minimal"};
 const int kLayoutValues[] = {1, 0};
 const char* const kPositions[] = {"Bottom", "Top", "Left", "Right"};
@@ -165,7 +168,8 @@ Item ModeItem(Tab t, const char* label, L k, unsigned need) {
 
 std::vector<Item> MakeItems() {
     std::vector<Item> v;
-    const Tab rn = Tab::Rendering, et = Tab::EyeTracking, nr = Tab::Dlss5, fg = Tab::Framegen, hu = Tab::Hud;
+    const Tab rn = Tab::Rendering, et = Tab::EyeTracking, sh = Tab::Sharpening, nr = Tab::Dlss5, fg = Tab::Framegen,
+              hu = Tab::Hud;
     // The tab names the group, so a tab has no heading of its own; headings mark the groups inside it.
 
     // Rendering, as the settings app's card: MVR, DLSS and DLSS5, then DLSS's preset and mode per kind of view
@@ -203,6 +207,17 @@ std::vector<Item> MakeItems() {
     v.push_back(PresetItem(rn, "Image", "The image of each eye", L::Preset, StereoOnly));
     v.push_back(Needs(Head(rn, "Image"), StereoOnly | FsrOnly));
     v.push_back(ModeItem(rn, "Mode", L::RenderScale, StereoOnly));
+    v.push_back(LiveItem(sh, R::Toggle, "Sharpening",
+                         "It only applies to the focus image and replaces the game's active sharpening (or FSR sharpening).",
+                         L::FocusSharpening, QuadOnly | NeedQuad));
+    v.push_back(Logged(WithOptions(LiveItem(sh, R::Choice, "Filter", "FXAA2 also smooths edges and is softer",
+                                            L::FocusSharpeningFilter, QuadOnly | SharpeningOnly | NeedQuad),
+                                   kSharpeningFilters),
+                       "Sharpening filter"));
+    v.push_back(Logged(WithRange(LiveItem(sh, R::Value, "Strength", nullptr,
+                                          L::FocusSharpeningStrength, QuadOnly | SharpeningOnly | NeedQuad),
+                                 0, 100, 5, "%.0f%%", 1),
+                       "Sharpening strength"));
 
     // Eye tracking and the focus area.
     {
@@ -363,7 +378,7 @@ struct State {
     uint32_t gen = 0;
     vr::VROverlayHandle_t handle = vr::k_ulOverlayHandleInvalid;
     bool created = false, shown = false;
-    float placed[5] = {-1, -1, -1, -1, -1};  // width, distance, down, tilt and the picture's height last set
+    float placed[6] = {-1, -1, -1, -1, -1, -1};  // width, distance, down, tilt, right and the picture's height last set
     unsigned boundsH = 0;                    // the picture's height in the texture bounds last set
     int held = 0;                        // the key held for repeats
     double next = 0;                     // its next repeat (ms)
@@ -375,6 +390,13 @@ struct State {
     bool left = false;
     int dragRow = -1;
     bool dragScroll = false;  // the scroll bar
+    // The panel dragged by its top bar: how far from the ini's place (m), until the game ends.
+    bool dragPanel = false;
+    float movedRight = 0, movedDown = 0;
+    // The game runs without TAA (MSAA, or no anti-aliasing): DLSS and FSR, which replace it, cannot run.
+    bool noTaa = false;
+    uint64_t resolves = 0;    // the game's TAA resolves at the last look
+    double resolvesAt = 0;    // when they last grew (ms)
     // The measured values of the DLSS5 tab, once a second from the running totals (frame.h, nr.h).
     double statsAt = 0;  // 0: take a new baseline
     frame::Totals frames;
@@ -421,7 +443,8 @@ bool Fsr() { return dlaa::GetUpscalerSwitch() == 1; }
 
 std::vector<Tab> Tabs() {
     std::vector<Tab> t = {Tab::Rendering, Tab::EyeTracking};
-    if ((Cfg().nrMode || nr::FinalOn()) && !Fsr()) t.push_back(Tab::Dlss5);
+    if (QuadSession()) t.push_back(Tab::Sharpening);
+    if ((Cfg().nrMode || nr::FinalOn()) && !Fsr() && !g.noTaa) t.push_back(Tab::Dlss5);
     if (QuadSession()) t.push_back(Tab::Framegen);
     t.push_back(Tab::Hud);
     return t;
@@ -432,6 +455,8 @@ bool Shown(const Item& it) {
     if ((it.need & QuadOnly) && !QuadSession()) return false;
     if ((it.need & StereoOnly) && QuadSession()) return false;
     if ((it.need & (Fsr() ? DlssOnly : FsrOnly)) != 0) return false;
+    if (g.noTaa && (it.need & (NeedDlss | DlssOnly | FsrOnly))) return false;
+    if ((it.need & SharpeningOnly) && !Cfg().focusSharpening) return false;
     return true;
 }
 
@@ -932,6 +957,17 @@ void Key(int vk) {
 void Mouse() {
     const panelinput::Mouse m = panelinput::TakeMouse();
     const bool moved = m.dx != 0 || m.dy != 0;
+    if (g.dragPanel) {  // the panel follows the mouse; the pointer stays where it grabbed it
+        const Config& c = Cfg();
+        const float step = c.panelWidthM * kMouseScale / (float)kW;  // m per count, as far as the pointer would go
+        g.movedRight = std::clamp(g.movedRight + m.dx * step, -kMaxMoveM, kMaxMoveM);
+        g.movedDown = std::clamp(c.panelDownM + g.movedDown + m.dy * step, -kMaxMoveM, kMaxMoveM) - c.panelDownM;
+        g.left = m.left;
+        if (m.left) return;
+        g.dragPanel = false;
+        Log("Panel: moved to %.2f m right, %.2f m down until the game ends", g.movedRight, c.panelDownM + g.movedDown);
+        return;
+    }
     if (moved) {
         g.cx = std::clamp(g.cx + m.dx * kMouseScale, 0.0f, (float)kW - 1);
         g.cy = std::clamp(g.cy + m.dy * kMouseScale, 0.0f, (float)g.ui.ContentHeight() - 1);  // the part shown
@@ -972,6 +1008,7 @@ void Mouse() {
             g.zone = V::Rows;
             break;
         }
+        case panelui::Hit::Title: g.dragPanel = true; break;
         case panelui::Hit::Scroll:
             g.dragScroll = true;
             g.ui.DragScroll(g.cy, true);
@@ -1067,12 +1104,13 @@ void Side(V& v) {
             const quad::Info q = quad::GetInfo();
             v.sideHead = "This session";
             v.stats.push_back({!QuadSession() ? "Off" : q.on ? "On, " + c.preset : "Not running", "Quad views"});
-            v.stats.push_back({!c.dlaa       ? "Off"
+            v.stats.push_back({g.noTaa       ? "Need TAA"
+                               : !c.dlaa     ? "Off"
                                : !DlssRuns() ? "Game's TAA"
                                : Upscales()  ? "Upscaling"
                                : Fsr()       ? "Native AA"
                                              : "DLAA",
-                               Fsr() ? "FSR" : "DLSS"});
+                               g.noTaa ? "DLSS and FSR" : Fsr() ? "FSR" : "DLSS"});
             v.preview = Preview();
             break;
         }
@@ -1272,10 +1310,12 @@ V Picture() {
 // no tilt there, or the panel gets flatter and its distance depends on its height. h: the picture's height in px.
 void Place(vr::IVROverlay* ov, unsigned h) {
     const Config& c = Cfg();
-    const float want[5] = {c.panelWidthM, c.panelDistanceM, c.panelDownM, c.panelTiltDeg, (float)h};
-    if (std::equal(want, want + 5, g.placed)) return;
-    const bool moved = !std::equal(want + 1, want + 4, g.placed + 1);  // a new size has its own line (Apply)
-    std::copy(want, want + 5, g.placed);
+    const float down = c.panelDownM + g.movedDown;
+    const float want[6] = {c.panelWidthM, c.panelDistanceM, down, c.panelTiltDeg, g.movedRight, (float)h};
+    if (std::equal(want, want + 6, g.placed)) return;
+    // A new size has its own line (Apply), a drag one at its end (Mouse).
+    const bool moved = !g.dragPanel && !std::equal(want + 1, want + 5, g.placed + 1);
+    std::copy(want, want + 6, g.placed);
     const float tilt = runtime::OpenXrPath() ? 0.0f : c.panelTiltDeg;
     const float a = tilt * 3.14159265f / 180.0f, ca = std::cos(a), sa = std::sin(a);
     const float rise = c.panelWidthM * (float)(kH - (std::min)(h, kH)) / (float)kW / 2;  // m along the panel's up axis
@@ -1283,15 +1323,16 @@ void Place(vr::IVROverlay* ov, unsigned h) {
     m.m[0][0] = 1;
     m.m[1][1] = ca;
     m.m[1][2] = sa;
-    m.m[1][3] = -c.panelDownM + rise * ca;
+    m.m[0][3] = g.movedRight;
+    m.m[1][3] = -down + rise * ca;
     m.m[2][1] = -sa;
     m.m[2][2] = ca;
     m.m[2][3] = -c.panelDistanceM - rise * sa;
     ov->SetOverlayWidthInMeters(g.handle, c.panelWidthM);
     ov->SetOverlayTransformAbsolute(g.handle, vr::TrackingUniverseSeated, &m);
     if (moved)
-        Log("Panel: overlay %.2f m wide, %.2f m ahead, %.2f m down, tilted %.0f deg (seated space)", c.panelWidthM,
-            c.panelDistanceM, c.panelDownM, tilt);
+        Log("Panel: overlay %.2f m wide, %.2f m ahead, %.2f m down, %.2f m right, tilted %.0f deg (seated space)",
+            c.panelWidthM, c.panelDistanceM, down, g.movedRight, tilt);
 }
 
 bool EnsureOverlay(vr::IVROverlay* ov) {
@@ -1324,6 +1365,7 @@ void Tick() {
         g.cy = g.ui.ContentHeight() / 2.0f;
         g.dragRow = -1;
         g.dragScroll = false;
+        g.dragPanel = false;
         g.zone = V::Tabs;  // the keys start on the open tab, the one it was closed on
         g.action = 0;
         FirstRow();
@@ -1331,6 +1373,13 @@ void Tick() {
         g.left = true;  // a button held at the opening is no click
         Log("Panel: %s", g.open ? "open" : "closed");
     }
+    // The game's resolves tell whether its TAA runs; without any (a menu, or no TAA) its settings file does.
+    if (const uint64_t n = dlaa::GameResolves(); n != g.resolves) {
+        g.resolves = n;
+        g.resolvesAt = NowMs();
+    }
+    if (g.open)
+        g.noTaa = (!g.resolves || NowMs() - g.resolvesAt > 1000) && sysinfo::GameSetting("temporalantialiasenabled") == "0";
     // The tab may go (DLSS5 off in a reloaded ini), the rows change with the session.
     const auto tabs = Tabs();
     if (std::find(tabs.begin(), tabs.end(), g.tab) == tabs.end()) {

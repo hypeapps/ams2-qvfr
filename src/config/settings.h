@@ -32,6 +32,10 @@ struct Settings {
     float focusMultiplier = 1.0f;
     float focusOffsetX = 0, focusOffsetY = 0, fixedOffsetX = 0, fixedOffsetY = 0;
     float smoothen = 0.2f;
+    // The sharpening of the focus image, live. focus_sharpening_filter: lumasharpen, cas, fxaa2 or fxaa2cas.
+    bool focusSharpening = false;
+    std::string focusSharpeningFilter = "lumasharpen";
+    float focusSharpeningStrength = 0.25f;
     bool followGaze = true;
     float gazeHoldS = 0.6f;
     int gazeKey = kGazeHotkey, gazeMod = 0xA3, benchMod = 0xA3, shotMod = 0xA3;
@@ -64,6 +68,8 @@ struct Settings {
     std::string framegen = "off";    // off, auto, 2x (the developers' repeat reads as off)
     int framegenBelow = 95;          // auto_below_percent 50..98
     bool framegenFlow = true;        // optical_flow
+    // [cpu]: render-thread core isolation via Win32 CPU Sets (live).
+    bool cpuIsolateMain = false;
     // Testers
     bool csvAlways = false;
     int benchKey = 0;

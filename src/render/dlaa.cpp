@@ -1553,7 +1553,8 @@ bool EvaluateFsr(ID3D11DeviceContext* c, Feature& f, int view, ID3D11Resource* c
     if (f.fsrLastQpc && freq.QuadPart)
         e.frameMs = std::clamp((float)((now.QuadPart - f.fsrLastQpc) * 1000.0 / (double)freq.QuadPart), 1.0f, 100.0f);
     f.fsrLastQpc = now.QuadPart;
-    e.sharpness = cfg.dlaaFsrSharpness;
+    // view 3 and 4 are the focus: with focus_sharpening the mod sharpens it at the composition, once.
+    e.sharpness = view >= 3 && cfg.focusSharpening ? 0.0f : cfg.dlaaFsrSharpness;
     unsigned result = 0;
     if (!fsr::Evaluate(c, f.fsr, e, result)) {
         if (g_fsrFailLogs < 8) {
@@ -2508,6 +2509,8 @@ int GetUpscalerSwitch() {
 }
 
 void SetUpscalerSwitch(int fsrOn) { g_upscalerReq = fsrOn ? 1 : 0; }
+
+uint64_t GameResolves() { return g_resolves.load(std::memory_order_relaxed); }
 
 bool UpscalerChoice() {
     if (g_startFailed) return g_haveFsr;  // DLSS did not start: FSR may

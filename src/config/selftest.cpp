@@ -363,6 +363,24 @@ int RunSelfTest(const fs::path& dir) {
         Expect(Read(e).upscaler == "dlss" && Near(Read(e).fsrSharpness, 1), "an unknown upscaler is DLSS, sharpening up to 1");
     }
     {
+        // The sharpening: live, off by default; its filter stays while it is off, an unknown one is LumaSharpen.
+        IniFile d = ini;
+        IniFile e = d;
+        Expect(!Read(d).focusSharpening && Read(d).focusSharpeningFilter == "lumasharpen" &&
+                   Near(Read(d).focusSharpeningStrength, 0.25f),
+               "no sharpening by default, LumaSharpen at 25% when turned on");
+        e.Set("quad", "focus_sharpening", "1");
+        e.Set("quad", "focus_sharpening_filter", "fxaa2cas");
+        e.Set("quad", "focus_sharpening_strength", "0.8");
+        Expect(Read(e).focusSharpening && Read(e).focusSharpeningFilter == "fxaa2cas" &&
+                   Near(Read(e).focusSharpeningStrength, 0.8f) && ChangedRestartKeys(d, e).empty(),
+               "the sharpening needs no restart");
+        e.Set("quad", "focus_sharpening", "0");
+        Expect(!Read(e).focusSharpening && Read(e).focusSharpeningFilter == "fxaa2cas", "off keeps the sharpening's filter");
+        e.Set("quad", "focus_sharpening_filter", "sharp");
+        Expect(Read(e).focusSharpeningFilter == "lumasharpen", "an unknown sharpening filter is LumaSharpen");
+    }
+    {
         // FSR's version: the newest by default, 3 for FSR 3.1, anything else the newest, as the proxy reads it; restart.
         IniFile d = ini;
         IniFile e = d;

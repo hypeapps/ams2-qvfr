@@ -129,6 +129,18 @@ void ReadQuadView(const fs::path& ini, Config& c) {
     c.fixedOffsetY = Ranged("vertical_fixed_offset", IniFloat(ini, q, L"vertical_fixed_offset", 0.0f), -0.5f, 0.5f);
     c.smoothen = Ranged("smoothen_focus_view_edges", IniFloat(ini, q, L"smoothen_focus_view_edges", c.smoothen), 0.0f,
                         0.5f);
+    c.focusSharpening = IniInt(ini, q, L"focus_sharpening", c.focusSharpening) != 0;
+    const std::string filter = IniString(ini, q, L"focus_sharpening_filter", L"lumasharpen");
+    const auto name = std::find(std::begin(kSharpeningFilterNames), std::end(kSharpeningFilterNames), filter);
+    if (name != std::end(kSharpeningFilterNames))
+        c.focusSharpeningFilter = (SharpeningFilter)(name - std::begin(kSharpeningFilterNames));
+    else
+        Log("Settings: unknown [quad] focus_sharpening_filter=\"%s\", using lumasharpen", filter.c_str());
+    c.focusSharpeningStrength = Ranged("focus_sharpening_strength",
+                                       IniFloat(ini, q, L"focus_sharpening_strength", c.focusSharpeningStrength), 0.0f, 1.0f);
+    if (c.focusSharpening)
+        Log("Settings: [quad] focus_sharpening=1 focus_sharpening_filter=%s focus_sharpening_strength=%.2f",
+            kSharpeningFilterNames[(int)c.focusSharpeningFilter], c.focusSharpeningStrength);
 }
 
 
@@ -295,6 +307,10 @@ Config ReadConfig(const fs::path& ini) {
     c.eyeConstants = std::clamp(IniInt(ini, L"debug", L"eye_constants", 0), 0, 3600);
     if (c.eyeConstants) Log("Settings: [debug] eye_constants=%d", c.eyeConstants);
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
+    c.cpuProfileKeyMod = IniInt(ini, L"debug", L"cpu_profile_modifier", c.cpuProfileKeyMod);
+    c.cpuProfileKey = IniInt(ini, L"debug", L"cpu_profile_key", c.cpuProfileKey);
+    c.cpuProfileDurationS = std::clamp(IniFloat(ini, L"debug", L"cpu_profile_s", c.cpuProfileDurationS), 2.0f, 120.0f);
+    c.cpuIsolateMain = IniInt(ini, L"cpu", L"isolate_main_thread", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
     c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
@@ -370,7 +386,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackSkipKey = IniInt(ini, L"debug", L"mvr_livetrack_skip_key", c.mvrLiveTrackSkipKey);
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
     c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
-    c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", 0), 0, 4);
+    c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", c.mvrFourViews), 0, 4);
     c.mvrFourMvr = IniInt(ini, L"debug", L"mvr_four_mvr", 1) != 0;
     c.mvrForwardTransparent = std::clamp(IniInt(ini, L"debug", L"mvr_forward_transparent", 2), 0, 2);
     c.mvrForwardTransparentLate = IniInt(ini, L"debug", L"mvr_forward_transparent_late", 1) != 0;
@@ -749,6 +765,9 @@ bool ReloadConfig(bool force) {
     c.fixedOffsetX = n.fixedOffsetX;
     c.fixedOffsetY = n.fixedOffsetY;
     c.smoothen = n.smoothen;
+    c.focusSharpening = n.focusSharpening;
+    c.focusSharpeningFilter = n.focusSharpeningFilter;
+    c.focusSharpeningStrength = n.focusSharpeningStrength;
     c.quadCenterX = n.quadCenterX;
     c.quadCenterY = n.quadCenterY;
     c.legacyEdge = n.legacyEdge;
@@ -795,6 +814,10 @@ bool ReloadConfig(bool force) {
     c.taskProfile = n.taskProfile;
     c.eyeConstants = n.eyeConstants;
     c.hookProfile = n.hookProfile;
+    c.cpuProfileKeyMod = n.cpuProfileKeyMod;
+    c.cpuProfileKey = n.cpuProfileKey;
+    c.cpuProfileDurationS = n.cpuProfileDurationS;
+    c.cpuIsolateMain = n.cpuIsolateMain;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;

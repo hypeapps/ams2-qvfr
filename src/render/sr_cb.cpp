@@ -20,6 +20,8 @@
 
 namespace qvfr::srcb {
 
+std::atomic<bool> g_on{false};  // setting and hotkey
+
 namespace {
 
 constexpr UINT kFirstSlot = 10, kSlotCount = 4;  // the engine's constant buffer banks with the view's sizes
@@ -49,7 +51,7 @@ using BlockKey = std::tuple<Sizes, ID3D11Buffer*, UINT>;           // the sizes,
 
 bool g_installed = false;
 bool g_fault = false;
-std::atomic<bool> g_on{false};  // setting and hotkey
+
 bool g_keyDown = false;
 bool g_hotkeyOff = false;
 ID3D11DeviceContext* g_imm = nullptr;

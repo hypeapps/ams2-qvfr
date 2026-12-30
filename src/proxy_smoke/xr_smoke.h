@@ -14,6 +14,7 @@ int RunPassthrough(const fs::path& dll, const fs::path& fakeBackend, const fs::p
 int RunXrGazeLayers(const fs::path& home);  // xr_order_smoke.cpp
 int RunGazeSync();                          // gaze_sync_smoke.cpp
 int RunGazeThread();                        // gaze_thread_smoke.cpp
+int RunCpuIsolation();                      // cpu_isolation_smoke.cpp
 int RunFramegen();                          // framegen_smoke.cpp
 // `anyDll` stands in for VectorXR's layer.
 int RunXrFramegen(const fs::path& dll, const fs::path& anyDll, const fs::path& home);

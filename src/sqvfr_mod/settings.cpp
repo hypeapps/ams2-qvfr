@@ -1,5 +1,6 @@
 #include "settings.h"
 
+#include <array>
 #include <cstdio>
 #include <iterator>
 
@@ -105,19 +106,23 @@ Rendering ReadRendering(const std::function<bool(const char*, std::string&)>& ge
     r.taaViews = Toggle(get, "taa_views", d.taaViews);
     r.taaMotionFix = Toggle(get, "taa_motion_fix", d.taaMotionFix);
     r.gpuSpans = Toggle(get, "gpu_spans", d.gpuSpans);
+    std::string v;
+    if (get("mvr_four_views", v) && v.size() == 1 && v[0] >= '0' && v[0] <= '4') r.fourViews = v[0] - '0';
     return r;
 }
 
 std::string RenderingChanged(const Rendering& r) {
     const Rendering d;
-    const bool now[] = {r.mvr,          r.mvrInstancing, r.focusCull, r.sunEffects,  r.bonnetFromOuter,
-                        r.bonnetOneImage, r.liveTrackFix, r.taaViews,  r.taaMotionFix, r.gpuSpans};
-    const bool def[] = {d.mvr,          d.mvrInstancing, d.focusCull, d.sunEffects,  d.bonnetFromOuter,
-                        d.bonnetOneImage, d.liveTrackFix, d.taaViews,  d.taaMotionFix, d.gpuSpans};
-    static_assert(std::size(now) == std::size(kRenderingKeys));
+    const auto values = [](const Rendering& v) {
+        return std::array<int, std::size(kRenderingKeys)>{v.mvr,            v.mvrInstancing, v.focusCull, v.sunEffects,
+                                                          v.bonnetFromOuter, v.bonnetOneImage, v.liveTrackFix, v.taaViews,
+                                                          v.taaMotionFix,    v.gpuSpans,       v.fourViews};
+    };
+    const auto now = values(r), def = values(d);
     std::string s;
     for (size_t i = 0; i < std::size(now); ++i)
-        if (now[i] != def[i]) s += (s.empty() ? "" : ", ") + std::string(kRenderingKeys[i]) + (now[i] ? "=1" : "=0");
+        if (now[i] != def[i])
+            s += (s.empty() ? "" : ", ") + std::string(kRenderingKeys[i]) + "=" + std::to_string(now[i]);
     return s;
 }
 
