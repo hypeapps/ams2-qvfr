@@ -1152,6 +1152,9 @@ const char* Name(Module m) {
 
 namespace {
 #define QVFR_KNOWN(id, value) {Id::id, value},
+const KnownValue kAms2Avx_e7eee338[] = {
+#include "resolve_known_ams2avx_e7eee338.inc"
+};
 const KnownValue kAms2Avx_288ccfba[] = {
 #include "resolve_known_ams2avx_288ccfba.inc"
 };
@@ -1160,6 +1163,8 @@ const KnownValue kAms2Avx_aa43bd68[] = {
 };
 #undef QVFR_KNOWN
 const KnownBuild kKnown[] = {
+    {"AMS2AVX.exe", "e7eee338fc3463aabc92806daf13fa3343c74a12c3732a277ab7a3822c435555", 43061832, kAms2Avx_e7eee338,
+     std::size(kAms2Avx_e7eee338)},
     {"AMS2AVX.exe", "288ccfba8284d83205cae12ac3195cf2631835b0b08b14b0324ef0b5fc487169", 43051592, kAms2Avx_288ccfba,
      std::size(kAms2Avx_288ccfba)},
     // The same 1.7.0.24 with other bytes outside the scanned code: the same values.
