@@ -35,6 +35,7 @@
 #include "image_check.h"
 #include "late_queue.h"
 #include "mvr_motion.h"
+#include "mirror_rate.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
 #include "mvr_vs.h"
@@ -71,7 +72,7 @@ bool SrAtStart() {
 // resolver (set in Install); the constants are the same on every build checked so far.
 size_t g_taskCtx = 0;   // eye tasks: render context pointer
 size_t g_taskView = 0;  // eye tasks: view number (int)
-constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}
+size_t g_ctxSlots = 0;  // render context: per view {camera, camera, main camera}
 constexpr size_t kSlotSize = 0x18;
 constexpr size_t kCtxCamBlock = 0x190;   // per view camera data; the camera functor fills views 0..2 once per frame
 constexpr size_t kCamBlockSize = 0x1a0;
@@ -591,6 +592,7 @@ struct ProfTask {
     bool blurBuild = false, blurRender = false;  // the group's CPostForwardBlurBuildCommandThread, CPostForwardBlurRender
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     bool track = false;      // any group's CLiveTrackRender
+    mirrors::Task mirror = mirrors::Task::None;
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -602,6 +604,9 @@ struct Profile {
     std::unique_ptr<ProfTask[]> entries;
     size_t n = 0;
 };
+mirrors::Rate g_mirrors;      // the car's mirrors in every n-th frame (render thread)
+int g_mirrorsCfg = 1;         // [quad] mirrors_every as last applied
+bool g_mirrorsFound = false;  // the graph has each of the three mirror tasks once
 std::atomic<const Profile*> g_profile{nullptr};
 std::vector<const Profile*> g_profRetired;
 std::atomic<bool> g_profOn{false};
@@ -993,7 +998,12 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const ProfTask* prof = profOn || mvr || eyeProbe ? ProfFind(task) : nullptr;
+    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() ? ProfFind(task) : nullptr;
+    if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
+        hookprof::Orig o;
+        (*(ExecuteFn**)task)[kFinishSlot](task);
+        return;
+    }
     // MVR forward step 1 (B9a): focus L's SSAO and lights right before outer L's forward pass; with the live forward
     // pass (B9d) focus R's before outer R's too (EarlyWanted decides).
     if (mvr && prof && (prof->group == OuterL || prof->group == OuterR) &&
@@ -1271,8 +1281,15 @@ void BuildProfileLocked() {
         if (!TaskClassName(items[i].task, e.name, sizeof(e.name)))
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
         NameTask(e);
+        e.mirror = mirrors::TaskOf(e.name);
         ++count[e.group];
     }
+    g_mirrors.Restart();
+    unsigned mirrorTasks[4] = {};
+    for (size_t i = 0; i < p->n; ++i) ++mirrorTasks[(int)p->entries[i].mirror];
+    g_mirrorsFound = mirrorTasks[1] == 1 && mirrorTasks[2] == 1 && mirrorTasks[3] == 1;
+    if (!g_mirrorsFound)  // not the three tasks this was written for: they run as they are
+        for (size_t i = 0; i < p->n; ++i) p->entries[i].mirror = mirrors::Task::None;
     // MVR forward (B9d): the focus groups' CPhase3BuildCommandThread is skipped with their CPhase3Render (the pair
     // records and replays the group's buffers); its vtable by class name.
     uintptr_t build3 = 0;
@@ -1783,7 +1800,7 @@ void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcE
 // copy yet (it is made at outer R's CEndEye, after the run); focus R's own group checks it as always.
 void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, bool early = false) {
     Swap& s = g_swap;
-    memcpy(s.slot, ctx + kCtxSlots + kFocusView * kSlotSize, kSlotSize);
+    memcpy(s.slot, ctx + g_ctxSlots + kFocusView * kSlotSize, kSlotSize);
     memcpy(s.block, ctx + kCtxCamBlock + kFocusView * kCamBlockSize, kCamBlockSize);
     memcpy(&s.query, ctx + kCtxQuery + kFocusView * 4, 4);
     // s.ctx, s.vr and s.cam are set once their originals are saved, so a fault halfway leaves RestoreLocked correct.
@@ -1792,7 +1809,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
     s.vr = nullptr;
     s.cam = nullptr;
     if (src != kFocusView) {
-        memcpy(ctx + kCtxSlots + kFocusView * kSlotSize, ctx + kCtxSlots + src * kSlotSize, kSlotSize);
+        memcpy(ctx + g_ctxSlots + kFocusView * kSlotSize, ctx + g_ctxSlots + src * kSlotSize, kSlotSize);
         memcpy(ctx + kCtxCamBlock + kFocusView * kCamBlockSize, ctx + kCtxCamBlock + src * kCamBlockSize,
                kCamBlockSize);
         memcpy(ctx + kCtxQuery + kFocusView * 4, ctx + kCtxQuery + src * 4, 4);
@@ -1817,7 +1834,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
         }
     } else if (g_focus.on && !g_focus.projFailed) {
         char why[256] = "";
-        uint8_t* cam = *(uint8_t**)(ctx + kCtxSlots + kFocusView * kSlotSize);
+        uint8_t* cam = *(uint8_t**)(ctx + g_ctxSlots + kFocusView * kSlotSize);
         const focus::Eye win = ProjectionWindowLocked(src - 1);
         proj = CameraReady(cam, srcEye, why, sizeof(why)) && FocusEyeData(srcEye, win, data, why, sizeof(why));
         run.x0 = win.x0;
@@ -1884,7 +1901,7 @@ void FourEyesLocked(const uint8_t* beginTask) {
     const uint8_t* ctx = *(uint8_t* const*)(beginTask + g_taskCtx);
     e.why = !vr ? "no VR device of the engine" : !ctx ? "no render context" : nullptr;
     for (int i = 0; i < 2 && !e.why; ++i) {
-        const uint8_t* cam = *(uint8_t* const*)(ctx + kCtxSlots + (i + 1) * kSlotSize);
+        const uint8_t* cam = *(uint8_t* const*)(ctx + g_ctxSlots + (i + 1) * kSlotSize);
         const uint8_t* eye = vr + g_vrEyeData + i * g_vrEyeSize;
         if (!cam || !hooks::Matches(Id::CamVtable, *(const uintptr_t*)cam))
             e.why = "an eye without an engine camera";
@@ -1909,7 +1926,7 @@ void RestoreLocked() {
     s.group = -1;
     if (s.cam) memcpy(s.cam + kCamProj, s.camProj, kMatSize);
     s.cam = nullptr;
-    memcpy(ctx + kCtxSlots + kFocusView * kSlotSize, s.slot, kSlotSize);
+    memcpy(ctx + g_ctxSlots + kFocusView * kSlotSize, s.slot, kSlotSize);
     memcpy(ctx + kCtxCamBlock + kFocusView * kCamBlockSize, s.block, kCamBlockSize);
     memcpy(ctx + kCtxQuery + kFocusView * 4, &s.query, 4);
     if (s.vr) memcpy(s.vr + g_vrEyeData + (kFocusView - 1) * g_vrEyeSize, s.eye, g_vrEyeSize);
@@ -2090,6 +2107,11 @@ void HandleToolsLocked() {
         g_cullCfg = c.focusCull;
         g_cullOn = c.focusCull;
         Log("Quad: focus culling %s (ini)", g_cullOn ? "on" : "off");
+    }
+    if (c.mirrorsEvery != g_mirrorsCfg) {
+        g_mirrorsCfg = c.mirrorsEvery;
+        g_mirrors.Set(c.mirrorsEvery);
+        Log("Quad: the car's mirrors drawn in one frame of %d (ini)", g_mirrors.Every());
     }
     if (Pressed(c.cullKeyMod, c.cullKey, g_cullKeyDown)) {
         g_cullOn = !g_cullOn;
@@ -3495,6 +3517,12 @@ void LogStatsLocked(const Stats& s, const char* what) {
         (unsigned long long)s.composed[1], (unsigned long long)s.outerOnly[0], (unsigned long long)s.outerOnly[1],
         (unsigned long long)s.rightAsIs, (unsigned long long)s.outerFrames, (unsigned long long)s.skipLeaks,
         (unsigned long long)g_skipped.load(), s.cpuMs[0] / f, s.cpuMs[1] / f, s.cpuMs[2] / f, s.cpuMs[3] / f);
+    if (g_mirrors.skipped || (g_mirrors.On() && g_mirrors.kept) || (g_mirrors.On() && !g_mirrorsFound)) {
+        Log("Quad mirrors: drawn in %llu frames, kept their last image in %llu (mirrors_every %d%s)",
+            (unsigned long long)g_mirrors.kept, (unsigned long long)g_mirrors.skipped, g_mirrors.Every(),
+            g_mirrorsFound ? "" : "; NOT AVAILABLE: this frame graph has other mirror tasks");
+        g_mirrors.kept = g_mirrors.skipped = 0;
+    }
     const uint64_t* n = s.bySource;
     const double all = (double)std::max<uint64_t>(1, n[0] + n[1] + n[2] + n[3]);
     Log("Quad focus window%s: frames on the live gaze %llu (%.1f%%), held gaze %llu (%.1f%%), fixed center %llu "
@@ -3825,6 +3853,7 @@ InstallResult Install(const Composer& composer) {
     }
     g_taskCtx = hooks::Value(Id::TaskCtx);
     g_taskView = hooks::Value(Id::TaskView);
+    g_ctxSlots = hooks::Value(Id::CtxSlots);
     g_appType = hooks::Value(Id::AppMode);
     g_appVr = hooks::Value(Id::AppVrDevice);
     g_vrEyeData = hooks::Value(Id::EyeDataBase);
@@ -3935,6 +3964,8 @@ InstallResult Install(const Composer& composer) {
     g_follow = g_followCfg = Cfg().followGaze;
     g_clonesOn = g_clonesCfg = Cfg().clones;
     g_cullOn = g_cullCfg = Cfg().focusCull;
+    g_mirrorsCfg = Cfg().mirrorsEvery;
+    g_mirrors.Set(g_mirrorsCfg);
     g_emptyQueue = g_emptyQueueCfg = Cfg().mvrEmptyQueue;
     g_qbOn = g_qbCfg = Cfg().queueBreakdown;
     g_vrOn = g_vrCfg = Cfg().mvrVelocityRecordSkip;
@@ -4507,6 +4538,7 @@ struct Switch {
 const Switch kSwitches[] = {
     {"mvr", true, 0, 1, [] { return (int)g_mvrOn; }, [](int v) { g_mvrOn = v != 0; }},
     {"focus_cull", false, 0, 1, [] { return (int)g_cullOn; }, [](int v) { g_cullOn = v != 0; }},
+    {"mirrors_every", false, 1, mirrors::kMaxEvery, [] { return g_mirrors.Every(); }, [](int v) { g_mirrors.Set(v); }},
     {"clones", false, 0, 1, [] { return (int)g_clonesOn; }, [](int v) { g_clonesOn = v != 0; }},
     {"sun_effects", false, 0, 1, [] { return (int)g_sunOn; }, [](int v) { g_sunOn = v != 0; }},
     // Image check test: the focus projection from a spoiled window (ProjectionWindowLocked).

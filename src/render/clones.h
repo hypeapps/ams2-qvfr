@@ -11,7 +11,7 @@
 //
 // While a group of that set runs, the engine objects hold the clone's D3D11 texture, views and size instead of their
 // own (texture +0x58, its views, size +0x68; render target view arrays and size +0x24), the device's render target size
-// of each command context (+0x9b18) and the postprocess object's scene size (device+0x17b0, +0x100) say the clone's
+// of each command context and the postprocess object's scene size (+0x100) say the clone's
 // size, and the D3D11 state bound at that moment is translated the same way. A viewport set for an original while a
 // clone is bound is counted (and scaled with [debug] clones_viewport_fix). Engine passes that keep their own D3D11
 // views of a target are caught in D3D11: in a group with clones a bind, clear or copy of a cloned original goes to its
@@ -194,7 +194,7 @@ uint32_t Generation();
 // Any thread: changes whenever outer R's own copies are dropped (Generation() does not when they go alone, DropRight).
 uint32_t RightGeneration();
 // The engine device's size constants (device from the factory hook): the render target size of command contexts
-// 0..3 (+0x9b18, stride 0xe60) and the postprocess object's scene size (+0x100). False: no device yet or not
+// 0..3 and the postprocess object's scene size (+0x100). False: no device yet or not
 // readable. S1 probe (mvr_pass task map).
 bool EngineSizes(float rt[4][2], int post[2]);
 // Render thread: while one lives, this thread's D3D11 calls pass the clones' hooks as they are (no bind fix, not
@@ -266,7 +266,9 @@ void Shutdown();             // VR_Shutdown: originals back, clones released, li
 // qvfr_proxy_smoke --clones: fake engine objects without the engine hooks.
 void TestRegister(bool renderTarget, void* obj);
 void TestDestroy(bool renderTarget, void* obj);
-void TestSetDevice(void* device);  // fake engine device (size per context at +0x9b18, postprocess object at +0x17b0)
+// Fake engine device: size of context k at +0x9b18 + k * 0xe60, its dirty flag at +0xe448 + k, postprocess object at
+// +0x17b0.
+void TestSetDevice(void* device);
 struct TestState {
     int phase = 0;  // 0 waiting, 1 learning, 2 ready, 3 failed, 4 not needed
     int textures = 0, renderTargets = 0, entries = 0;

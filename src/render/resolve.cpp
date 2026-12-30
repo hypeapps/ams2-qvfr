@@ -9,6 +9,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <optional>
 #include <vector>
 
 
@@ -525,6 +526,24 @@ public:
         return false;
     }
 
+    // The hit of a pattern that has exactly one in the scope, without marking an item: a second way to a value.
+    std::optional<Match> Only(const char* pattern, const std::vector<Range>& scope) const {
+        const std::vector<Match> m = pe_.Find(Pattern(pattern), scope, 2);
+        return m.size() == 1 ? std::optional<Match>(m[0]) : std::nullopt;
+    }
+
+    // Two ways to one value: both must agree when both are found, one is enough.
+    void Either(Id id, std::optional<uint64_t> a, const char* howA, std::optional<uint64_t> b, const char* howB) {
+        if (Forced(id)) return;
+        if (!a && !b) {
+            Fail(id, Status::Missing, 0, howA, Fmt("not found; %s: not found", howB));
+            return;
+        }
+        Set(id, a ? *a : *b, 1, a ? howA : howB);
+        if (a) Agree(id, b.has_value(), b.value_or(0), howB);
+        else Note(id, Fmt("%s: not found, not compared", howA));
+    }
+
     // Matches a pattern at a known address (K for values found another way).
     bool MatchesAt(uint64_t rva, const char* pattern) const {
         Pattern p(pattern);
@@ -608,6 +627,14 @@ public:
                   Fmt("%zu pointers in .rdata", p.size()));
     }
 
+    // A `call rel32` to target that starts in the len bytes from rva.
+    bool CallsWithin(uint64_t rva, uint32_t len, uint64_t target) const {
+        for (uint64_t a = rva; a < rva + len; ++a) {
+            int32_t rel = 0;
+            if (MatchesAt(a, "E8") && pe_.Read(a + 1, rel) && a + 5 + (int64_t)rel == target) return true;
+        }
+        return false;
+    }
     bool SameFunc(uint64_t a, uint64_t fn) const { return pe_.FuncStart(a) == fn; }
     bool Calls(uint64_t fn, uint64_t target) const {
         std::vector<uint32_t> c = pe_.Calls((uint32_t)fn, true);
@@ -647,6 +674,9 @@ void Spec(Runner& R) {
     } else {
         R.Fail(TaskView, Status::Blocked, 0, "", "needs TaskCtx");
     }
+    if (R.Needs(CtxRt, {BeginEyeExecute}) &&
+        R.One(CtxRt, "4D 8B 84 C0 [d32] 41 FF 92 F0 05 00 00", R.In(BeginEyeExecute), m, "operand in CBeginEye Execute"))
+        R.Set(CtxRt, m.cap[0], 1, "operand in CBeginEye Execute");
 
     R.ClassVtable(VtBonnet, "CCaptureBonnetReflection");
     R.Ctor(BonnetReflectionCtor, VtBonnet);
@@ -684,14 +714,6 @@ void Spec(Runner& R) {
     } else {
         R.Fail(BuilderLoopEnd, Status::Blocked, 0, "", "needs BuilderLoopCmp");
     }
-    if (R.Needs(BuilderPostmainArray, {BuilderOculusRift}) &&
-        R.One(BuilderPostmainArray,
-              "48 8D 5C 24 [d8] 44 8B F1 48 8B 13 48 8B CE E8 ?? ?? ?? ?? 48 8D 5B 08 49 83 EE 01",
-              R.In(BuilderOculusRift), m)) {
-        R.Set(BuilderPostmainArray, m.at, 1, "pattern in the builder");
-        if (R.Ok(BuilderGroupDisp))
-            R.Require(BuilderPostmainArray, m.cap[0] == R.Get(BuilderGroupDisp), "other disp8");
-    }
 
     // Task graph functions; the builder calls each of them.
     if (R.One(TaskGroupCtor,
@@ -717,6 +739,26 @@ void Spec(Runner& R) {
     if (R.Ok(BuilderOculusRift)) {
         for (Id id : {TaskGroupCtor, TaskGroupAddTask, TaskAddDependency})
             if (R.Ok(id)) R.Require(id, R.Calls(R.Get(BuilderOculusRift), R.Get(id)), "the builder does not call it");
+    }
+    // The loop that makes postmain depend on every group: by its code, and as the builder's only `lea r64, [rsp+disp8]`
+    // of the group array with a call of 'add dependency' soon after (the compiler may pad or reorder the loop).
+    if (R.Needs(BuilderPostmainArray, {BuilderOculusRift, BuilderGroupDisp})) {
+        const uint64_t disp = R.Get(BuilderGroupDisp);
+        std::optional<uint64_t> loop, lea;
+        if (auto c = R.Only("48 8D 5C 24 [d8] 44 8B F1 48 8B 13 48 8B CE E8 ?? ?? ?? ?? 48 8D 5B 08 49 83 EE 01",
+                            R.In(BuilderOculusRift)))
+            loop = c->at;
+        std::vector<Match> v = R.pe_.Find(Pattern("8D ?? 24 [d8]"), R.In(BuilderOculusRift), 4096);
+        std::erase_if(v, [&](const Match& c) {
+            const uint8_t rex = R.pe_.d[c.at - 1], modrm = R.pe_.d[c.at + 1];
+            return (rex & 0xFB) != 0x48 || (modrm & 0xC7) != 0x44 || c.cap[0] != disp;
+        });
+        if (v.size() == 1 && R.Ok(TaskAddDependency) &&
+            R.CallsWithin(v[0].at, 0x30, R.Get(TaskAddDependency)))
+            lea = v[0].at - 1;
+        R.Either(BuilderPostmainArray, loop, "pattern in the builder", lea, "the builder's lea of the group array");
+        if (R.Ok(BuilderPostmainArray))
+            R.Require(BuilderPostmainArray, R.pe_.d[R.Get(BuilderPostmainArray) + 4] == disp, "other disp8");
     }
 
     // The builder passes the view camera functor to a task.
@@ -811,6 +853,31 @@ void Spec(Runner& R) {
     R.SlotOf(CreateRenderTarget, DeviceVtable, 0x6a0);
     R.SlotOf(DeviceSubmit, DeviceVtable, 0x660);
     R.SlotOf(GetJitter, DeviceVtable, 0x2f8);
+    // The bound render target's size per command context: the setter (index in r9d, floats in xmm1 and xmm2) stores both
+    // and marks the context's constants dirty.
+    if (R.Needs(DevRtSize, {DeviceVtable})) {
+        const char* how = "operand of DeviceVtable +0x600";
+        const uint32_t f = R.pe_.Slot(R.Get(DeviceVtable), 0x600);
+        const std::vector<Range> scope = {{f, f ? f + 0x28 : 0}};
+        auto c = R.Only("41 8B D1 48 69 C2 [d32] C5 FA 11 8C 08 [d32] C5 FA 11 94 08 [d32] C6 84 0A [d32] 01 C3", scope);
+        if (!c) c = R.Only("41 8B D1 48 69 C2 [d32] F3 0F 11 8C 08 [d32] F3 0F 11 94 08 [d32] C6 84 0A [d32] 01 C3", scope);
+        if (c) {
+            R.Set(DevRtSize, c->cap[1], 1, how);
+            R.Set(DevRtStride, c->cap[0], 1, how);
+            R.Set(DevRtDirty, c->cap[3], 1, how);
+            R.Require(DevRtSize, c->cap[2] == c->cap[1] + 4, "second store is not +4");
+        } else {
+            R.Fail(DevRtSize, Status::Missing, 0, how, "other code");
+        }
+    }
+    for (Id id : {DevRtStride, DevRtDirty})
+        if (!R.Ok(id)) R.Fail(id, Status::Blocked, 0, "", "needs DevRtSize");
+    if (R.Needs(DevPost, {DeviceVtable})) {
+        const uint32_t f = R.pe_.Slot(R.Get(DeviceVtable), 0x440);
+        const std::vector<Range> scope = {{f, f ? f + 8 : 0}};
+        if (R.One(DevPost, "48 8B 81 [d32] C3", scope, m, "operand of DeviceVtable +0x440"))
+            R.Set(DevPost, m.cap[0], 1, "operand of DeviceVtable +0x440");
+    }
     R.PatternAt(DeviceSubmit, "44 89 44 24 18 53 57 48 81 EC ?? ?? 00 00 48 8B DA 49 8B F9 8B 52 38 83 FA 03");
     if (R.Needs(DeviceTaa, {GetJitter}) &&
         R.One(DeviceTaa, "48 8B DA 48 8B 89 [d32]", {{(uint32_t)R.Get(GetJitter), (uint32_t)R.Get(GetJitter) + 0x20}}, m,
@@ -838,26 +905,33 @@ void Spec(Runner& R) {
     if (R.One(SceneGather, "48 89 6C 24 18 57 41 54 41 57 48 81 EC ?? ?? 00 00 8B 81 ?? ?? 00 00 4D 8B F9", R.Text(), m))
         R.Set(SceneGather, m.at, 1, "pattern");
     // The render side calls the processor inline (worker -1) when its status is not 1; the AVX build puts a vzeroupper
-    // before the call.
-    if (R.One(SceneProcess, "49 8B 88 [d32] 8B 81 [d32] 83 F8 01 74 ?? 45 33 C9 4C 8D 44 24 ??", R.Text(), m,
-              "inline call on the render side")) {
-        uint32_t at = m.at + 26;
-        if (R.MatchesAt(at, "C5 F8 77")) at += 3;
-        int32_t rel = 0;
-        if (R.MatchesAt(at, "E8") && R.pe_.Read(at + 1, rel)) {
-            const uint64_t t = at + 5 + (int64_t)rel;
-            R.Set(SceneProcess, t, 1, "inline call on the render side");
-            R.Require(SceneProcess, R.pe_.FuncStart(t) == t, "not a function start");
-        } else {
-            R.Fail(SceneProcess, Status::Missing, 1, "inline call on the render side", "no call after the arguments");
+    // before the call. The register that holds the context differs between builds (the REX byte). The second way is the
+    // processor's own code: status = 1, then its result queue is emptied.
+    {
+        std::optional<uint64_t> call, body;
+        if (auto c = R.Only("?? 8B 88 [d32] 8B 81 [d32] 83 F8 01 74 ?? 45 33 C9 4C 8D 44 24 ??", R.Text())) {
+            uint32_t at = c->at + 26;
+            if (R.MatchesAt(at, "C5 F8 77")) at += 3;
+            int32_t rel = 0;
+            if (R.MatchesAt(at, "E8") && R.pe_.Read(at + 1, rel)) call = at + 5 + (int64_t)rel;
         }
+        if (auto c = R.Only("C7 87 00 02 00 00 01 00 00 00 4C 8D 5F 58 49 8B 43 08 48 8D 8F A0 00 00 00", R.Text()))
+            if (uint32_t f = R.pe_.FuncStart(c->at)) body = f;
+        R.Either(SceneProcess, call, "inline call on the render side", body, "function that sets the status");
+        if (R.Ok(SceneProcess))
+            R.Require(SceneProcess, R.pe_.FuncStart(R.Get(SceneProcess)) == R.Get(SceneProcess), "not a function start");
     }
     R.PatternAt(SceneProcess, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8B F9");
     if (R.One(MainQueueCopy, "48 89 5C 24 08 48 89 74 24 18 57 48 81 EC ?? ?? 00 00 4C 63 82 [d32]", R.Text(), m)) {
         R.Set(MainQueueCopy, m.at, 1, "pattern");
-        R.Set(CtxView, m.cap[0], 1, "operand of MainQueueCopy");
-    } else {
-        R.Fail(CtxView, Status::Blocked, 0, "", "needs MainQueueCopy");
+    }
+    // The context's view field: CBeginEye stores it, the queue copy reads it.
+    {
+        std::optional<uint64_t> store, load;
+        if (R.Ok(BeginEyeExecute))
+            if (auto c = R.Only("48 8B 89 [d32] 8B 83 [d32] 89 81 [d32]", R.In(BeginEyeExecute))) store = c->cap[2];
+        if (R.Ok(MainQueueCopy)) load = m.cap[0];
+        R.Either(CtxView, store, "operand in CBeginEye Execute", load, "operand of MainQueueCopy");
     }
 
     // TAA: the target release function (integer code) gives the CTAAControl vtable, resolve and locks are its slots.
@@ -977,6 +1051,20 @@ void Spec(Runner& R) {
     R.ClassVtable(VtPhase3, "CPhase3Render");
     R.SlotOf(Phase3Execute, VtPhase3, 0x48);
 
+    // The context's per view camera slots (3 pointers each): the view camera functor fills those of view 0, CSSAORender
+    // reads the first one of the current view. The mod writes them and the camera blocks at +0x190, so that is checked too.
+    {
+        std::optional<uint64_t> fill, read;
+        const auto f = R.Only("48 89 B2 [d32] 48 8B CE 48 89 B2 [d32] 48 89 B2 [d32] 48 81 C2 [d32]", R.Text());
+        if (f && f->cap[1] == f->cap[0] + 8 && f->cap[2] == f->cap[0] + 16) fill = f->cap[0];
+        if (R.Ok(SsaoExecute)) {
+            const auto c = R.Only("49 63 80 [d32] 48 8D 14 40 49 8B 06 4D 8B A4 D0 [d32]", R.In(SsaoExecute));
+            if (c && R.Ok(CtxView) && c->cap[0] == R.Get(CtxView)) read = c->cap[1];
+        }
+        R.Either(CtxSlots, fill, "stores in the view camera functor", read, "operand in CSSAORender Execute");
+        if (f) R.Require(CtxSlots, f->cap[3] == 0x190, "other place of the camera blocks");
+    }
+
     // Every task class shares the leaf 'is group' and Finish.
     for (Id vt : {VtBonnet, VtHdr, VtEndFrame, VtFwdBuild, VtLtBuild, VtLtRender, VtPhase1, VtBuild, VtSsao, VtPhase2,
                   VtPhase3}) {
@@ -1064,6 +1152,9 @@ const char* Name(Module m) {
 
 namespace {
 #define QVFR_KNOWN(id, value) {Id::id, value},
+const KnownValue kAms2Avx_e7eee338[] = {
+#include "resolve_known_ams2avx_e7eee338.inc"
+};
 const KnownValue kAms2Avx_288ccfba[] = {
 #include "resolve_known_ams2avx_288ccfba.inc"
 };
@@ -1072,6 +1163,8 @@ const KnownValue kAms2Avx_aa43bd68[] = {
 };
 #undef QVFR_KNOWN
 const KnownBuild kKnown[] = {
+    {"AMS2AVX.exe", "e7eee338fc3463aabc92806daf13fa3343c74a12c3732a277ab7a3822c435555", 43061832, kAms2Avx_e7eee338,
+     std::size(kAms2Avx_e7eee338)},
     {"AMS2AVX.exe", "288ccfba8284d83205cae12ac3195cf2631835b0b08b14b0324ef0b5fc487169", 43051592, kAms2Avx_288ccfba,
      std::size(kAms2Avx_288ccfba)},
     // The same 1.7.0.24 with other bytes outside the scanned code: the same values.

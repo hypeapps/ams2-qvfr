@@ -81,6 +81,7 @@
 //   --far-plane                       without SteamVR and without the proxy DLL: the game's far plane from its camera
 //                                     velocity pass and FSR's depth in metres (CSFsrDepth) on a WARP device
 //                                     (far_plane_smoke.cpp)
+//   --mirror-rate                     without SteamVR and without the proxy DLL: which frames draw the car's mirrors
 //   --resolve-match                   without SteamVR and without the proxy DLL: a build of another SHA256 takes a
 //                                     known build's table when the scan finds its values (resolve_match_smoke.cpp)
 //   --vectorxr-switch                 without SteamVR and without the proxy DLL: VectorXR's own on and off switch from
@@ -191,6 +192,7 @@ int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
 int RunFramegenBench(float focusMultiplier, const char* outFolder);
 int RunFarPlane();  // far_plane_smoke.cpp
+int RunMirrorRate();  // mirror_rate_smoke.cpp
 int RunVectorXrSwitch(const std::filesystem::path& home);  // vectorxr_switch_smoke.cpp
 int RunResolveMatch();  // resolve_match_smoke.cpp
 int RunLiveTrackMesh(const char* dir);  // live_track_mesh_smoke.cpp
@@ -3967,6 +3969,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--framegen-bench"))
             return RunFramegenBench(hasValue(i) ? (float)atof(argv[i + 1]) : 1.0f, hasValue(i) && hasValue(i + 1) ? argv[i + 2] : nullptr);
         else if (!strcmp(argv[i], "--far-plane")) return RunFarPlane();
+        else if (!strcmp(argv[i], "--mirror-rate")) return RunMirrorRate();
         else if (!strcmp(argv[i], "--resolve-match")) return RunResolveMatch();
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
