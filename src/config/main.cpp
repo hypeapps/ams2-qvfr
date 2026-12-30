@@ -983,6 +983,12 @@ void BindModel(Rml::Context* ctx) {
     pct("fixed_x", &Settings::fixedX, "quad", "horizontal_fixed_section");
     pct("fixed_y", &Settings::fixedY, "quad", "vertical_fixed_section");
     pct("smoothen", &Settings::smoothen, "quad", "smoothen_focus_view_edges");
+    pct("focus_sharpening_strength", &Settings::focusSharpeningStrength, "quad", "focus_sharpening_strength");
+    c.BindFunc("focus_sharpening_filter", [](Rml::Variant& v) { v = Rml::String(g.s.focusSharpeningFilter); },
+               [](const Rml::Variant& v) {
+                   const Rml::String t = v.Get<Rml::String>();
+                   if (t != g.s.focusSharpeningFilter) Set("quad", "focus_sharpening_filter", t);
+               });
     pct("offset_x", &Settings::focusOffsetX, "quad", "horizontal_focus_offset");
     pct("offset_y", &Settings::focusOffsetY, "quad", "vertical_focus_offset");
     pct("fixed_offset_x", &Settings::fixedOffsetX, "quad", "horizontal_fixed_offset");
@@ -1108,6 +1114,8 @@ void BindModel(Rml::Context* ctx) {
         g.ini.Set("fps_hud", "scale", Num(d.scale));
         Changed();
     });
+    toggle("focus_sharpening", [] { return g.s.focusSharpening; },
+           [](bool on) { Set("quad", "focus_sharpening", on ? "1" : "0"); });
     toggle("follow", [] { return g.s.followGaze; }, [](bool on) { Set("quad", "follow_gaze", on ? "1" : "0"); });
     // The shortcuts the player can change, each as <name>_mod ("" for none), _key, _text, _rec (recording), _held (the
     // modifier held while recording) and _problem.

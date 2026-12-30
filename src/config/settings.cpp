@@ -119,6 +119,11 @@ Settings Read(const IniFile& ini) {
     s.fixedOffsetX = Clamp(ParseFloat(ini.GetOr("quad", "horizontal_fixed_offset", ""), 0), -0.5f, 0.5f);
     s.fixedOffsetY = Clamp(ParseFloat(ini.GetOr("quad", "vertical_fixed_offset", ""), 0), -0.5f, 0.5f);
     s.smoothen = Clamp(ParseFloat(ini.GetOr("quad", "smoothen_focus_view_edges", ""), 0.2f), 0, 0.5f);
+    s.focusSharpening = ParseInt(ini.GetOr("quad", "focus_sharpening", ""), 0) != 0;
+    s.focusSharpeningFilter = "lumasharpen";
+    for (const char* name : {"cas", "fxaa2", "fxaa2cas"})
+        if (ini.GetOr("quad", "focus_sharpening_filter", "") == name) s.focusSharpeningFilter = name;
+    s.focusSharpeningStrength = Clamp(ParseFloat(ini.GetOr("quad", "focus_sharpening_strength", ""), 0.25f), 0, 1);
     s.followGaze = ParseInt(ini.GetOr("quad", "follow_gaze", ""), 1) != 0;
     s.gazeHoldS = Clamp(ParseFloat(ini.GetOr("quad", "gaze_hold_s", ""), 0.6f), 0, 10);
     s.gazeKey = ParseInt(ini.GetOr("debug", "gaze_key", ""), kGazeHotkey);

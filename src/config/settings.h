@@ -32,6 +32,10 @@ struct Settings {
     float focusMultiplier = 1.0f;
     float focusOffsetX = 0, focusOffsetY = 0, fixedOffsetX = 0, fixedOffsetY = 0;
     float smoothen = 0.2f;
+    // The sharpening of the focus image, live. focus_sharpening_filter: lumasharpen, cas, fxaa2 or fxaa2cas.
+    bool focusSharpening = false;
+    std::string focusSharpeningFilter = "lumasharpen";
+    float focusSharpeningStrength = 0.25f;
     bool followGaze = true;
     float gazeHoldS = 0.6f;
     int gazeKey = kGazeHotkey, gazeMod = 0xA3, benchMod = 0xA3, shotMod = 0xA3;

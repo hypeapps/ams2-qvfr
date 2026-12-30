@@ -318,7 +318,7 @@ button.primary.off, button.primary.off:hover { background-color: #343336; border
     font-weight: 400;
     color: #a3a7b0;
 }
-.seg.small button { padding: 3dp 10dp; font-size: 14dp; }
+.seg.small button { padding: 3dp 10dp; font-size: 14dp; white-space: nowrap; }
 .preview { display: flex; flex-direction: row; align-items: flex-start; padding: 14dp 0 16dp 0; }
 /* The left eye's field of view to scale; grid lines (data-style-decorator) show the pixel density. */
 .canvas { position: relative; width: 400dp; flex-shrink: 0; background-color: #353535; border: 1dp #5a5a5a; }

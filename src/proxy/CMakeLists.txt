@@ -6,12 +6,14 @@ find_program(QVFR_FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}x64" REQUIRED)
 set(QVFR_SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/generated)
 set(QVFR_COMPOSE_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/shaders/compose.hlsl)
 add_custom_command(
-  OUTPUT ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER_OUT}/compose_ps.h
+  OUTPUT ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_SHADER_OUT}/compose_ps.h ${QVFR_SHADER_OUT}/compose_filter_ps.h
   COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSMain /Vn kComposeVS
           /Fh ${QVFR_SHADER_OUT}/compose_vs.h ${QVFR_COMPOSE_HLSL}
   COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSMain /Vn kComposePS
           /Fh ${QVFR_SHADER_OUT}/compose_ps.h ${QVFR_COMPOSE_HLSL}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /D QVFR_FILTER=1 /E PSMain
+          /Vn kComposeFilterPS /Fh ${QVFR_SHADER_OUT}/compose_filter_ps.h ${QVFR_COMPOSE_HLSL}
   DEPENDS ${QVFR_COMPOSE_HLSL}
   COMMENT "fxc compose.hlsl"
   VERBATIM)

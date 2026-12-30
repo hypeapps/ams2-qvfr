@@ -129,6 +129,18 @@ void ReadQuadView(const fs::path& ini, Config& c) {
     c.fixedOffsetY = Ranged("vertical_fixed_offset", IniFloat(ini, q, L"vertical_fixed_offset", 0.0f), -0.5f, 0.5f);
     c.smoothen = Ranged("smoothen_focus_view_edges", IniFloat(ini, q, L"smoothen_focus_view_edges", c.smoothen), 0.0f,
                         0.5f);
+    c.focusSharpening = IniInt(ini, q, L"focus_sharpening", c.focusSharpening) != 0;
+    const std::string filter = IniString(ini, q, L"focus_sharpening_filter", L"lumasharpen");
+    const auto name = std::find(std::begin(kSharpeningFilterNames), std::end(kSharpeningFilterNames), filter);
+    if (name != std::end(kSharpeningFilterNames))
+        c.focusSharpeningFilter = (SharpeningFilter)(name - std::begin(kSharpeningFilterNames));
+    else
+        Log("Settings: unknown [quad] focus_sharpening_filter=\"%s\", using lumasharpen", filter.c_str());
+    c.focusSharpeningStrength = Ranged("focus_sharpening_strength",
+                                       IniFloat(ini, q, L"focus_sharpening_strength", c.focusSharpeningStrength), 0.0f, 1.0f);
+    if (c.focusSharpening)
+        Log("Settings: [quad] focus_sharpening=1 focus_sharpening_filter=%s focus_sharpening_strength=%.2f",
+            kSharpeningFilterNames[(int)c.focusSharpeningFilter], c.focusSharpeningStrength);
 }
 
 
@@ -748,6 +760,9 @@ bool ReloadConfig(bool force) {
     c.fixedOffsetX = n.fixedOffsetX;
     c.fixedOffsetY = n.fixedOffsetY;
     c.smoothen = n.smoothen;
+    c.focusSharpening = n.focusSharpening;
+    c.focusSharpeningFilter = n.focusSharpeningFilter;
+    c.focusSharpeningStrength = n.focusSharpeningStrength;
     c.quadCenterX = n.quadCenterX;
     c.quadCenterY = n.quadCenterY;
     c.legacyEdge = n.legacyEdge;

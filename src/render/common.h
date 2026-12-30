@@ -41,6 +41,8 @@ enum class QuadMode { Off, Probe, Quad };
 const char* QuadModeName(QuadMode m);
 enum class FramegenMode { Off, Auto, TwoX, Repeat };  // [framegen] mode
 inline constexpr const char* kFramegenModeNames[] = {"off", "auto", "2x", "repeat"};
+enum class SharpeningFilter { LumaSharpen, Cas, Fxaa2, Fxaa2Cas };  // [quad] focus_sharpening_filter
+inline constexpr const char* kSharpeningFilterNames[] = {"lumasharpen", "cas", "fxaa2", "fxaa2cas"};
 
 // The diagnostic build for beta testers (CMake QVFR_DIAG_BUILD, CI's manual run): the test hotkey is on by default.
 #ifdef QVFR_DIAG_BUILD
@@ -117,6 +119,9 @@ struct Config {
     float fixedOffsetX = 0.0f;          // FFR (and DFR without a valid gaze): window center = straight ahead + offset
     float fixedOffsetY = 0.0f;
     float smoothen = 0.2f;              // smoothen_focus_view_edges: blend band per side, fraction of the shown focus
+    bool focusSharpening = false;  // focus_sharpening (live): on the finished focus image, at the composition
+    SharpeningFilter focusSharpeningFilter = SharpeningFilter::LumaSharpen;  // focus_sharpening_filter (live)
+    float focusSharpeningStrength = 0.25f;                                   // focus_sharpening_strength (live), 0..1
     bool followGaze = true;           // quad: the focus window follows the gaze every frame (DFR, M5); 0 = fixed (FFR)
     float gazeHoldS = 0.6f;           // quad: invalid gaze: the last valid one for this long, then the fixed center
     bool quadCompose = true;          // quad: the proxy composes outer and focus into one grid-size image per eye (M4.4)

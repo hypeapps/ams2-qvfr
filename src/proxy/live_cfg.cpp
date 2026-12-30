@@ -45,6 +45,9 @@ int From(const Config& c, Key k) {
         case Key::FramegenMode: return (int)c.framegenMode;
         case Key::FramegenBelow: return c.framegenBelowPercent;
         case Key::FramegenFlow: return c.framegenFlow ? 1 : 0;
+        case Key::FocusSharpening: return c.focusSharpening ? 1 : 0;
+        case Key::FocusSharpeningFilter: return (int)c.focusSharpeningFilter;
+        case Key::FocusSharpeningStrength: return Round(c.focusSharpeningStrength * 100.0f);
         default: return 0;
     }
 }
@@ -80,6 +83,11 @@ void To(Config& c, Key k, int v) {
         case Key::FramegenMode: c.framegenMode = (FramegenMode)std::clamp(v, 0, (int)FramegenMode::Repeat); break;
         case Key::FramegenBelow: c.framegenBelowPercent = std::clamp(v, 50, 98); break;
         case Key::FramegenFlow: c.framegenFlow = v != 0; break;
+        case Key::FocusSharpening: c.focusSharpening = v != 0; break;
+        case Key::FocusSharpeningFilter:
+            c.focusSharpeningFilter = (SharpeningFilter)std::clamp(v, 0, (int)SharpeningFilter::Fxaa2Cas);
+            break;
+        case Key::FocusSharpeningStrength: c.focusSharpeningStrength = std::clamp(v, 0, 100) / 100.0f; break;
         default: break;
     }
 }
@@ -135,7 +143,10 @@ const char* Section(Key k) {
         case Key::FocusOffsetX:
         case Key::FocusOffsetY:
         case Key::FixedOffsetX:
-        case Key::FixedOffsetY: return "quad";
+        case Key::FixedOffsetY:
+        case Key::FocusSharpening:
+        case Key::FocusSharpeningFilter:
+        case Key::FocusSharpeningStrength: return "quad";
         case Key::HudDetails:
         case Key::HudPosition:
         case Key::HudHorizontal:
@@ -176,6 +187,9 @@ const char* IniKey(Key k) {
         case Key::FramegenMode: return "mode";
         case Key::FramegenBelow: return "auto_below_percent";
         case Key::FramegenFlow: return "optical_flow";
+        case Key::FocusSharpening: return "focus_sharpening";
+        case Key::FocusSharpeningFilter: return "focus_sharpening_filter";
+        case Key::FocusSharpeningStrength: return "focus_sharpening_strength";
         default: return "";
     }
 }
@@ -192,12 +206,14 @@ std::string IniText(Key k, int v) {
             break;
         case Key::HudDetails:
         case Key::HudGazeFade:
-        case Key::FramegenFlow: return v ? "1" : "0";
+        case Key::FramegenFlow:
+        case Key::FocusSharpening: return v ? "1" : "0";
         case Key::HudHorizontal:
         case Key::HudVertical:
         case Key::FramegenBelow: snprintf(b, sizeof(b), "%d", v); break;
         case Key::PanelSize: snprintf(b, sizeof(b), "%.3f", presets::kPanelWidthM * v / 100.0f); break;
         case Key::FramegenMode: return kFramegenModeNames[std::clamp(v, 0, (int)FramegenMode::Repeat)];
+        case Key::FocusSharpeningFilter: return kSharpeningFilterNames[std::clamp(v, 0, (int)SharpeningFilter::Fxaa2Cas)];
         case Key::HudPosition: return hud::kPositionNames[std::clamp(v, 0, (int)hud::kPositions - 1)];
         default: snprintf(b, sizeof(b), "%.2f", v / 100.0); break;  // percent values
     }

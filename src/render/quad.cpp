@@ -2547,6 +2547,8 @@ ID3D11Texture2D* ComposeLocked(int e, void* tex, bool fullBounds) {
     l.legacyEdge = c.legacyEdge;
     l.featherPx = (float)c.quadFeatherPx;
     l.overlay = g_overlay;
+    l.filter = c.focusSharpening ? 1 + (int)c.focusSharpeningFilter : 0;
+    l.filterStrength = c.focusSharpeningStrength;
     if (g_gazeOk) {
         // NDC of the full eye projection (x right, y up) to grid pixels (row 0 at the top).
         l.gazeMode = g_gazeFrozen ? 2 : 1;
@@ -2841,7 +2843,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
             if (g == OuterR) mvrpass::OuterRBegin();
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
-            windscreen::BeginGroup();
+            windscreen::BeginGroup(false);
             return;
         }
         if (g_firstFocusMs < 0) {
@@ -2857,7 +2859,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         clones::BeginGroup(gpu::Context(), clones::Focus);
         mvrpass::FocusGroupIn(g - FocusL);
         taaviews::BeginGroup(g);
-        windscreen::BeginGroup();
+        windscreen::BeginGroup(true);
         // The focus window as a part of outer (which covers the whole grid); without the focus projection the
         // group renders outer's view.
         const focus::Geometry& geo = g_focus.geo;

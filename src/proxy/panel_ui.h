@@ -95,7 +95,7 @@ struct View {
 
 // What is under a point of the picture as last drawn.
 struct Hit {
-    enum Kind { None, Tab, Row, Option, Bar, Action, Scroll };
+    enum Kind { None, Tab, Row, Option, Bar, Action, Scroll, Title };  // Title: the top bar, which moves the panel
     Kind kind = None;
     int index = -1;     // the tab, row or action
     int option = -1;    // Option: the option of row `index`

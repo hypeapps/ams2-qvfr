@@ -67,7 +67,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
   [frame generation](#frame-generation) and the debug options. Eye tracking includes the time the focus waits when the
   tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
-- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets and every size.
+- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
+  and the [sharpening](#sharpening) of the focus.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
 - **Overlays** sets up the [performance overlay](#performance-overlay) in the headset (right Ctrl + F3), the size of
@@ -76,6 +77,25 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
   runtime and eye tracking.
 - **Files** checks the mod's files, repairs the mod or turns it off.
 - **Log** shows the last log.
+
+## Sharpening
+
+The mod can sharpen the finished focus image, after DLSS, FSR, TAA or MSAA. Turn it on in the **Sharpening**
+card on the **Resolution** page of the settings app or on the **Sharpening** tab in the headset, then choose its filter
+and strength. It is off by default and changes while you drive.
+
+- **LumaSharpen** sharpens brightness only and is the one to start with.
+- **CAS** is AMD's Contrast Adaptive Sharpening. It sharpens less where the contrast is already high. At high strength it
+  can draw a dotted pattern on fine meshes such as fences.
+- **FXAA2** smooths jagged edges. It also softens fine detail and digits, so it helps least with DLSS or FSR on.
+- **FXAA2 CAS** smooths the edges first and sharpens then.
+- **Strength** is 25% by default.
+
+It replaces the game's **TAA sharpening** and FSR's sharpening in the focus, so nothing is sharpened twice and you do not
+have to change anything in the game. In the periphery both work as before. The mod also sharpens raindrops on the
+windscreen, which the game's own sharpening leaves as they are.
+
+It works with quad views only and leaves the outer view as it is. With Sim-QVFR, use its own **Sharpening** slider instead.
 
 ## OpenXR or OpenVR
 
@@ -182,6 +202,8 @@ hotkeys do nothing.
 keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Overlays**
 page of the settings app and press them, for example left Ctrl + F2. The arrow keys
 choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
+Drag the panel by its top bar with the mouse to move it. It is back in its place at the next game start. The DLSS and FSR
+options show only with TAA on in the game.
 **Size** under **Settings panel (this panel)** on its **Overlays** tab makes the panel smaller or bigger, from 50% to
 150%. The settings app has the same slider on its **Overlays** page, under **Settings in the headset**.
 

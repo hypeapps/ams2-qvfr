@@ -14,6 +14,8 @@
 #include "clones.h"
 #include "common.h"
 #include "dlaa.h"
+#include "sun_fx.h"
+#include "windscreen_copy_ps.h"    // kWindscreenCopyPS (fxc from shaders/windscreen.hlsl)
 #include "windscreen_dilate_cs.h"  // kWindscreenDilateCS (fxc from shaders/windscreen.hlsl)
 
 namespace qvfr::windscreen {
@@ -76,6 +78,12 @@ bool g_depFailed = false;
 ID3D11DepthStencilView* g_dilDsv = nullptr;  // this group's (owned by a scratch)
 ID3D11DepthStencilView* g_dilFor = nullptr;  // the game's view it was made from (compared only)
 bool g_dilTried = false;                     // this group: made or failed once
+
+// The game's sharpen draw without sharpening (the mod sharpens the finished focus instead).
+bool g_focusGroup = false;
+ID3D11Device* g_copyDev = nullptr;  // the device of the shader below (compared only)
+ID3D11PixelShader* g_copyPs = nullptr;
+std::atomic<uint64_t> g_sharpenSkips{0};
 
 
 template <class T>
@@ -343,6 +351,27 @@ void NoteLayer(ID3D11PixelShader* ps, int index) {
     }
 }
 
+// The game's sharpen draw with a shader that only copies the image. False: the shader could not be made (not tried again
+// on that device).
+bool DrawUnsharpened(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
+    ID3D11Device* dev = nullptr;
+    c->GetDevice(&dev);
+    if (dev != g_copyDev) {
+        Rel(g_copyPs);
+        g_copyDev = dev;
+        if (dev && FAILED(dev->CreatePixelShader(kWindscreenCopyPS, sizeof(kWindscreenCopyPS), nullptr, &g_copyPs)))
+            Log("Windscreen: ERROR: the shader that keeps the game from sharpening the focus could not be made; both sharpen");
+    }
+    Rel(dev);
+    if (!g_copyPs) return false;
+    sunfx::SetPsRaw(c, g_copyPs);  // below the hook: the other modules still see the game's shader
+    draw(arg);
+    sunfx::SetPsRaw(c, g_curPs);
+    if (!g_sharpenSkips.fetch_add(1, std::memory_order_relaxed))
+        Log("Windscreen: the game does not sharpen the focus now, the mod does");
+    return true;
+}
+
 int g_curIndex = -1;  // the bound layer shader's slot
 
 void ResetGroup() {
@@ -427,6 +456,7 @@ bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg) {
                 Rel(res);
                 Rel(rtv);
             }
+            if (g_focusGroup && Cfg().focusSharpening) handled = DrawUnsharpened(c, draw, arg);
             return;
         }
         if (!g_curLayer) return;
@@ -480,9 +510,13 @@ void OnFrameStart() {
     ResetGroup();
 }
 
-void BeginGroup() { ResetGroup(); }
+void BeginGroup(bool focus) {
+    ResetGroup();
+    g_focusGroup = focus;
+}
 
 void EndGroup() {
+    g_focusGroup = false;
     if (g_dead.load(std::memory_order_relaxed)) return;
     ResetGroup();
 }
@@ -491,14 +525,17 @@ void SetLayers(bool on) { g_layersOn = on; }
 bool GetLayers() { return g_layersOn.load(); }
 void SetDepth(int radius) { g_depthSwitch = radius; }
 int GetDepth() { return DepthRadius(); }
+uint64_t SharpenSkips() { return g_sharpenSkips.load(); }
 
 void LogStats() {
     if (g_dead.load()) return;
     Log("Windscreen: glass's depth radius %d render px: made %llu (not made %llu), glass draws on it %llu, other layer "
-        "draws on the game's %llu; layer shaders known %d (glass %d); layers %s (skipped %llu)",
+        "draws on the game's %llu; layer shaders known %d (glass %d); layers %s (skipped %llu); "
+        "the game's sharpening left out in focus draws %llu",
         DepthRadius(), (unsigned long long)g_depthBuilds.load(), (unsigned long long)g_depthFails.load(),
         (unsigned long long)g_depthDraws.load(), (unsigned long long)g_depthOther.load(), g_layerCount.load(),
-        g_glassCount.load(), g_layersOn.load() ? "on" : "OFF (switch)", (unsigned long long)g_layerSkipped.load());
+        g_glassCount.load(), g_layersOn.load() ? "on" : "OFF (switch)", (unsigned long long)g_layerSkipped.load(),
+        (unsigned long long)g_sharpenSkips.load());
     Log("Windscreen: with DLSS SR the glass's depth from the copy at sharpen %llu, from the current depth (another "
         "texture or view) %llu",
         (unsigned long long)g_earlyUsed.load(), (unsigned long long)g_earlyMissed.load());
@@ -508,6 +545,8 @@ void Shutdown() {
     for (DepthScratch& s : g_dep) ReleaseDepth(s);
     Rel(g_dilCs);
     Rel(g_dcb);
+    Rel(g_copyPs);
+    g_copyDev = nullptr;
     ResetGroup();
 }
 

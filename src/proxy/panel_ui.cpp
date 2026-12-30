@@ -27,7 +27,7 @@ void Rel(T*& p) {
 
 // The views the document binds; each compares, so only what changed is dirtied. The arrays keep a fixed length
 // (unused entries "gone", not shown): RmlUi reads past a shorter array while it takes the elements of a longer one away.
-constexpr size_t kRowSlots = 28, kOptionSlots = 5, kTabSlots = 5, kStatSlots = 6, kKeySlots = 3;
+constexpr size_t kRowSlots = 28, kOptionSlots = 5, kTabSlots = 6, kStatSlots = 6, kKeySlots = 3;
 
 struct OptView {
     Rml::String name, num, bar = "0%";  // num and bar: a tile's
@@ -145,6 +145,9 @@ body {
     padding: 0 32px;
     background-color: #151418;
 }
+#top:hover { background-color: #222126; }
+.grab { margin-left: auto; font-size: 22px; color: #6f7380; }
+#top:hover .grab { color: #e8e9ed; }
 .mark { width: 22px; height: 22px; border: 3px #ececf0; margin-right: 18px; }
 .mark-in { width: 10px; height: 10px; margin: 2px 0 0 10px; background-color: #e2231a; }
 /* The name and the title on one line of text: they share its baseline. */
@@ -170,6 +173,9 @@ body {
 #strack { position: absolute; left: 10px; top: 0; width: 8px; height: 100%; border-radius: 4px; background-color: #ffffff14; }
 #sthumb { position: absolute; left: 10px; width: 8px; border-radius: 4px; background-color: #8a8e9a; }
 #sbar:hover #sthumb { background-color: #e8e9ed; }
+/* A tab without the right column: the rows over the whole width. */
+#main.wide #rowbox, #main.wide #rows { width: 1500px; }
+#main.wide #sbar { left: 1476px; }
 #side {
     flex: 1;
     padding: 24px 32px;
@@ -243,7 +249,7 @@ body {
 /* Options in one segmented control, the chosen part filled (the settings app's .seg). */
 .opts { display: flex; flex-direction: row; margin-left: 16px; padding: 4px; border: 2px #ffffff24; border-radius: 8px; background-color: #141414; }
 .opt {
-    padding: 0 16px;
+    padding: 1px 16px 5px 16px;
     border-radius: 4px;
     color: #a3a7b0;
     font-family: "Barlow Condensed";
@@ -281,7 +287,7 @@ body {
 .bar { height: 8px; background-color: #ffffff1a; }
 .fill { height: 8px; background-color: #e2231a; }
 .row.dim .fill { background-color: #6f7380; }
-.hint { margin-top: 4px; margin-right: 132px; font-size: 20px; color: #a3a7b0; }  /* wraps clear of the controls */
+.hint { margin: 8px 132px 8px 0; font-size: 20px; color: #a3a7b0; }  /* wraps clear of the controls */
 /* A key as a keycap, in a hint and in the key line. */
 .kc { margin-left: 8px; padding: 0 10px; border: 2px #ffffff2e; border-radius: 6px; font-size: 20px; color: #e8e9ed; }
 /* The action bar and the keys right under the rows and the column: the overlay shows the picture down to them. */
@@ -402,14 +408,14 @@ body {
 </style>
 </head>
 <body data-model="panel">
-<div id="top">
-<div class="mark"><div class="mark-in"></div></div><div class="brand">AMS2 QVFR<span class="title">{{title}}</span></div>
+<div id="top" qd="1">
+<div class="mark"><div class="mark-in"></div></div><div class="brand">AMS2 QVFR<span class="title">{{title}}</span></div><div class="grab">Drag here to move</div>
 </div>
 <div id="tabs">
 <div data-for="t, i : tabs" class="tab" data-class-on="t.on" data-class-key="t.key" data-class-gone="t.gone"
      data-attr-qt="i">{{t.name}}</div>
 </div>
-<div id="main">
+<div id="main" data-class-wide="!hasSide">
 <div id="rowbox">
 <div id="rows">
 <div data-for="r, i : rows" class="row" data-class-first="i == 0" data-class-head="r.head" data-class-sel="r.sel" data-class-dim="r.dim"
@@ -1036,6 +1042,7 @@ Hit Ui::HitTest(float x, float y) {
             return hit;
         }
         if (e->GetAttribute<int>("qs", 0)) return {Hit::Scroll, 0, -1, 0};
+        if (e->GetAttribute<int>("qd", 0)) return {Hit::Title, 0, -1, 0};
         if (const int t = e->GetAttribute<int>("qt", -1); t >= 0) return {Hit::Tab, t, -1, 0};
         if (const int a = e->GetAttribute<int>("qa", -1); a >= 0) return {Hit::Action, a, -1, 0};
     }

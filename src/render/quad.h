@@ -32,6 +32,9 @@ struct EyeLayout {
     float smoothen = 0;
     bool legacyEdge = false;
     float featherPx = 0;
+    // The sharpening of the focus image (0 = none, else 1 + SharpeningFilter) and its strength, 0..1.
+    int filter = 0;
+    float filterStrength = 0;
     // Debug overlay (M4.5): blend band edges and the gaze point.
     bool overlay = false;
     int gazeMode = 0;                 // 0 = no gaze, 1 = live, 2 = frozen

@@ -14,6 +14,9 @@
 // the vehicle glass draws (rainControlMap_tex) test against that copy, the other layers against the game's. The radius
 // counts render pixels: with DLSS SR the depth after TAA is the render size's, upscaled by nearest.
 //
+// With the mod's sharpening of the finished focus on ([quad] focus_sharpening), the focus groups' sharpen draw only copies
+// the image, so the focus is not sharpened twice; outer keeps the game's.
+//
 // The layers' pixel shaders: those with the VehicleWindscreen constants, which sit in a buffer most of the game's
 // shaders share, so only draws after the sharpen into its target, with a depth buffer, count.
 // Diagnosis switch (quad switch "windscreen"): the layer draws skipped.
@@ -22,6 +25,7 @@
 #include <d3d11.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace qvfr::windscreen {
 
@@ -40,7 +44,7 @@ using DrawFn = void (*)(void* arg);
 bool OnDraw(ID3D11DeviceContext* c, DrawFn draw, void* arg);
 // Render thread: frame start and the eye groups' boundaries.
 void OnFrameStart();
-void BeginGroup();
+void BeginGroup(bool focus);
 void EndGroup();
 
 void SetLayers(bool on);
@@ -48,6 +52,7 @@ bool GetLayers();
 // The quad switch "windscreen_depth": the glass's depth radius over the setting ([benchmark] sequences).
 void SetDepth(int radius);
 int GetDepth();
+uint64_t SharpenSkips();  // focus draws in which the game did not sharpen, so far
 
 void LogStats();
 void Shutdown();  // VR_Shutdown: the scratch textures go

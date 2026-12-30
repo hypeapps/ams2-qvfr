@@ -633,6 +633,44 @@
                 </div>
             </div>
 
+            <div class="card">
+                <div class="chead"><span class="ctitle">Sharpening</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Enable sharpening</div>
+                            <div class="desc">It only applies to the focus image and replaces the game's active sharpening (or FSR sharpening).</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="focus_sharpening"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="focus_sharpening">
+                        <div class="label">
+                            <div class="name">Filter</div>
+                            <div class="desc">FXAA2 also smooths edges and is softer</div>
+                        </div>
+                        <div class="control">
+                            <div class="seg small">
+                                <button data-class-on="focus_sharpening_filter == 'lumasharpen'" data-event-click="focus_sharpening_filter = 'lumasharpen'">LumaSharpen</button>
+                                <button data-class-on="focus_sharpening_filter == 'cas'" data-event-click="focus_sharpening_filter = 'cas'">CAS</button>
+                                <button data-class-on="focus_sharpening_filter == 'fxaa2'" data-event-click="focus_sharpening_filter = 'fxaa2'">FXAA2</button>
+                                <button data-class-on="focus_sharpening_filter == 'fxaa2cas'" data-event-click="focus_sharpening_filter = 'fxaa2cas'">FXAA2 CAS</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="row" data-if="focus_sharpening">
+                        <div class="label">
+                            <div class="name">Strength</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="focus_sharpening_strength + '%'"/></div><input type="range" min="0" max="100" step="5" data-value="focus_sharpening_strength"/></div>
+                            <div class="value"><span class="num">{{ focus_sharpening_strength }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
         </div>
 
         <!-- ============================================================ DLSS -->

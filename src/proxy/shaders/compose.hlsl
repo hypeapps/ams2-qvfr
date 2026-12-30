@@ -8,6 +8,15 @@
 // 0.5 there shows that difference as a line.
 // Debug overlay (M4.5): the edges of the blend band (red as the focus frame in the settings GUI's preview: where the
 // focus starts to show; green: from where it is fully sharp) and the gaze point (white ring, blue when frozen).
+//
+// QVFR_FILTER: the second pixel shader, with a sharpening filter on the focus image ([quad] focus_sharpening). The
+// filters read the focus in steps of one output pixel. LumaSharpen and FXAA2 measure brightness on a square root (near the sRGB curve)
+// and mix colors linearly.
+// - CAS: AMD FidelityFX Contrast Adaptive Sharpening (MIT License, https://github.com/GPUOpen-Effects/FidelityFX-CAS),
+//   its sharpen-only filter with the better diagonals.
+// - LumaSharpen: the "normal" pattern of LumaSharpen by CeeJay.dk (MIT License, https://github.com/CeeJayDK/SweetFX).
+// - FXAA2: the mod's own code of the second version of FXAA, an algorithm by Timothy Lottes (NVIDIA): it blurs along
+//   the edge that the brightness of the pixel's four corners shows.
 
 cbuffer Params : register(b0) {
     float2 gridSize;     // output size in pixels (the 1:1 grid)
@@ -21,6 +30,9 @@ cbuffer Params : register(b0) {
     float smoothen;      // mbucchia's smoothen_focus_view_edges (0 = hard edge)
     float legacyEdge;    // 1 = the pre-M7 curve over `feather`
     float exact;         // 1 = the focus texture has the window's size: pixels are loaded, not filtered
+    float filterKind;    // QVFR_FILTER: 1 = LumaSharpen, 2 = CAS, 3 = FXAA2, 4 = FXAA2 and CAS
+    float2 filterStep;   // QVFR_FILTER: one output pixel (a focus pixel when those are larger), focus texture 0..1
+    float filterStrength;  // QVFR_FILTER: sharpening, 0..1
     float pad;
 };
 
@@ -55,12 +67,74 @@ float FocusWeight(float2 q) {
     return s.x * s.y;  // from 0 on the shown edge: mbucchia's max(0.5, ...) leaves a visible line there
 }
 
+#ifdef QVFR_FILTER
+float3 Tap(float2 uv, float x, float y) {
+    return focusTex.SampleLevel(linearClamp, uv + float2(x, y) * filterStep, 0).rgb;
+}
+
+float Brightness(float3 c) { return sqrt(dot(c, float3(0.2126, 0.7152, 0.0722))); }
+
+// Sharpens by the pixel's difference in brightness from `blur`, at most `limit`; the same step on every channel. A pixel
+// keeps at least half its brightness, so dark ones beside bright ones do not turn black.
+float3 SharpenLuma(float3 c, float blur, float strength, float limit) {
+    const float own = Brightness(c);
+    const float3 s = max(sqrt(c) + clamp((own - blur) * strength, -min(limit, own / 2), limit), 0);
+    return s * s;
+}
+
+// AMD's CAS of e with its 3 x 3 neighborhood: cross = b d f h, corners = a c g i.
+float3 SharpenCas(float3 e, float3 cross[4], float3 corners[4]) {
+    float3 lo = min(e, min(min(cross[0], cross[1]), min(cross[2], cross[3])));
+    float3 hi = max(e, max(max(cross[0], cross[1]), max(cross[2], cross[3])));
+    lo += min(lo, min(min(corners[0], corners[1]), min(corners[2], corners[3])));
+    hi += max(hi, max(max(corners[0], corners[1]), max(corners[2], corners[3])));
+    float3 amount = sqrt(saturate(min(lo, 2 - hi) / max(hi, 1e-5)));
+    float3 w = -amount / lerp(8, 5, filterStrength);
+    float3 c = saturate(((cross[0] + cross[1] + cross[2] + cross[3]) * w + e) / (1 + 4 * w));
+    return lerp(e, c, filterStrength);
+}
+
+// The focus pixel c at uv, filtered.
+float3 Filter(float3 c, float2 uv) {
+    const bool fxaa = filterKind > 2.5;
+    const bool cas = filterKind > 3.5 || (filterKind > 1.5 && !fxaa);
+    const float r = cas && !fxaa ? 1 : 0.5;  // half a pixel: each corner is the average of four pixels
+    float3 corners[4] = {Tap(uv, -r, -r), Tap(uv, r, -r), Tap(uv, -r, r), Tap(uv, r, r)};
+    const float4 b = float4(Brightness(corners[0]), Brightness(corners[1]), Brightness(corners[2]),
+                            Brightness(corners[3]));
+    const float blur = dot(b, 0.25);
+    [branch] if (fxaa) {
+        const float own = Brightness(c);
+        const float lo = min(own, min(min(b.x, b.y), min(b.z, b.w)));
+        const float hi = max(own, max(max(b.x, b.y), max(b.z, b.w)));
+        // Along the edge, across the brightness gradient: long where the edge is nearly horizontal or vertical, up to 8 pixels.
+        float2 along = float2(b.z + b.w - b.x - b.y, b.x + b.z - b.y - b.w);
+        along = clamp(along / (min(abs(along.x), abs(along.y)) + max(blur / 8, 1.0 / 128)), -8, 8);
+        const float2 n = along / 6, f = along / 2;
+        const float3 near = (Tap(uv, -n.x, -n.y) + Tap(uv, n.x, n.y)) / 2;
+        const float3 wide = near / 2 + (Tap(uv, -f.x, -f.y) + Tap(uv, f.x, f.y)) / 4;
+        const float reach = Brightness(wide);
+        c = reach < lo || reach > hi ? near : wide;  // the far samples left the edge
+    }
+    [branch] if (cas) {
+        float3 cross[4] = {Tap(uv, 0, -1), Tap(uv, -1, 0), Tap(uv, 1, 0), Tap(uv, 0, 1)};
+        c = SharpenCas(c, cross, corners);
+    } else {
+        c = SharpenLuma(c, blur, (fxaa ? 2 : 4) * filterStrength, fxaa ? 0.05 : 0.1);
+    }
+    return c;
+}
+#endif
+
 float4 PSMain(float4 pos : SV_Position) : SV_Target {
     float4 c = outerTex.SampleLevel(linearClamp, pos.xy / gridSize, 0);
     float2 q = pos.xy - focusOrigin;  // pixel center in window pixels
     float w = FocusWeight(q);
     [branch] if (w > 0) {
         float4 f = exact > 0 ? focusTex.Load(int3(q, 0)) : focusTex.SampleLevel(linearClamp, q / focusSize, 0);
+#ifdef QVFR_FILTER
+        f.rgb = Filter(f.rgb, q / focusSize);
+#endif
         c = w < 1 ? lerp(c, f, w) : f;  // exact focus pixels where the weight is 1
     }
     [branch] if (overlay > 0) {

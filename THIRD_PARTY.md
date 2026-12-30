@@ -9,7 +9,7 @@ and OpenComposite's next to its DLL in `x64\qvfr\opencomposite\`. Versions and d
 
 | File in the game folder | Third-party parts | License |
 |---|---|---|
-| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; NVIDIA Optical Flow SDK 5.0 headers; the DLSS5 bridge of nr-bridge; the AMD FSR backend, its D3D12 bridge and the frame generation of Sim-QVFR; for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; MIT; PolyForm Noncommercial 1.0.0; MIT, FreeType License, SIL Open Font License 1.1 |
+| `x64\openvr_api.dll` (the mod, also as the spare copy `x64\qvfr\proxy\openvr_api.dll`) | MinHook 1.3.4; OpenVR SDK headers; OpenXR SDK headers; the soft focus edge curve of Quad-Views-Foveated; the focus filters CAS (AMD FidelityFX) and LumaSharpen (SweetFX); NVIDIA DLSS SDK 310.9.16 (NGX static library, object code); NVIDIA NVAPI R615; NVIDIA Optical Flow SDK 5.0 headers; the DLSS5 bridge of nr-bridge; the AMD FSR backend, its D3D12 bridge and the frame generation of Sim-QVFR; for the tuning panel RmlUi 6.3, FreeType 2.15.0 and the fonts Inter 4.1 and Barlow Condensed | BSD-2-Clause; BSD-3-Clause; Apache-2.0 OR MIT; MIT; MIT; NVIDIA RTX SDKs License; MIT; MIT; MIT; PolyForm Noncommercial 1.0.0; MIT, FreeType License, SIL Open Font License 1.1 |
 | `x64\qvfr\nvngx.dll_qvfr_nr.dll` | The loader of the mod for NVIDIA's DLSS5 model, ported from nr-bridge | MIT (notice below) |
 | `x64\qvfr\nvngx_dlss.dll` | NVIDIA DLSS 310.9.16 runtime, unmodified | NVIDIA RTX SDKs License (see below) |
 | `x64\qvfr\amd_fidelityfx_loader_dx12.dll`, `x64\qvfr\amd_fidelityfx_upscaler_dx12.dll` | The runtime of the AMD FSR SDK 2.4.0, unmodified and signed by AMD | AMD's license (see below) |
@@ -43,6 +43,11 @@ own folder), signed by AMD, unmodified.
 - **Quad-Views-Foveated** by Matthieu Bucchianeri, https://github.com/mbucchia/Quad-Views-Foveated. The curve of the soft
   edge between the focus and the outer view in the mod's composition shader follows its `ProjectionPS.hlsl`. MIT License,
   notice below.
+- **FidelityFX CAS** by Advanced Micro Devices, https://github.com/GPUOpen-Effects/FidelityFX-CAS. The CAS focus filter in
+  the mod's composition shader follows its sharpen-only filter. MIT License, notice below.
+- **SweetFX** by CeeJay.dk, https://github.com/CeeJayDK/SweetFX. The LumaSharpen focus filter in the mod's composition
+  shader follows its `LumaSharpen.fx`. MIT License, notice below. The FXAA2 filter is the mod's own code of the algorithm
+  by Timothy Lottes (NVIDIA).
 - **OpenComposite** (OpenOVR) by ZNix and contributors, https://gitlab.com/znixian/OpenOVR. Shipped unmodified as the
   backend of `[runtime] path=openxr`: the official AppVeyor build 1.0.1539 of commit
   `a27e7e6a64bdcd1eff6b7fba1ea2ea34bcf1273d`. GNU General Public License v3 (`opencomposite\LICENSE.txt`), with parts under
@@ -144,6 +149,58 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2022-2023 Matthieu Bucchianeri
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## FidelityFX CAS license notice
+
+```
+MIT License
+
+Copyright (c) 2017-2019 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## SweetFX license notice
+
+```
+MIT License
+
+Copyright (c) 2014 CeeJayDK
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

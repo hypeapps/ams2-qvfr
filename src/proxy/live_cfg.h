@@ -3,7 +3,8 @@
 // them to the ini or puts them back. Values are integers as the panel steps them: gaze_hold_s in tenths of a second,
 // the focus offsets and the DLSS render scales, FSR's sharpening, the overlay's size and the panel's in percent, the DLSS
 // presets as Config keeps them (0 = default, 6 = F, 10 = J ...), the overlay's position as hud::Position, its angles in
-// degrees and its distance in centimetres, frame generation's mode as FramegenMode. Render thread.
+// degrees and its distance in centimetres, frame generation's mode as FramegenMode, the sharpening's filter
+// as SharpeningFilter. Render thread.
 #pragma once
 
 #include <string>
@@ -20,6 +21,7 @@ enum class Key {
     HudDetails, HudPosition, HudHorizontal, HudVertical, HudDistance, HudGazeFade, HudScale,
     PanelSize,
     FramegenMode, FramegenBelow, FramegenFlow,
+    FocusSharpening, FocusSharpeningFilter, FocusSharpeningStrength,
     Count
 };
 

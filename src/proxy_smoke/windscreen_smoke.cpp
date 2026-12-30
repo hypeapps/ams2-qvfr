@@ -211,7 +211,7 @@ bool GlassDepthIs(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11DepthStenci
     OnPixelShaderMade(sharp, a, sizeof(a));
     OnPixelShaderMade(glass, b, sizeof(b));
     SetDepth(1);
-    BeginGroup();
+    BeginGroup(false);
     const D3D11_VIEWPORT vp{float(kX0), float(kY0), float(w - 8), float(h - 8), 0, 1};
     ctx->ClearDepthStencilView(game, D3D11_CLEAR_DEPTH, value, 0);
     ID3D11RenderTargetView* bound[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {rt.Get()};
@@ -318,7 +318,7 @@ bool CheckGlassDepth(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool srPost) {
     for (int radius = 1; radius >= 0; --radius) {
         SetDepth(radius);
         for (int i = 0; i < 2; ++i) {
-            BeginGroup();
+            BeginGroup(false);
             ctx->OMSetRenderTargets(1, rt.GetAddressOf(), ds.Get());
             ctx->ClearDepthStencilView(ds.Get(), D3D11_CLEAR_DEPTH, 1, 0);
             OnPixelShaderSet(sharp);

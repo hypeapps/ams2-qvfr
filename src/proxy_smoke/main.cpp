@@ -91,6 +91,8 @@
 //                                     constant buffers, on made-up eyes on a D3D11 device (eye_consts_smoke.cpp)
 //   --windscreen-depth                without SteamVR and without the proxy DLL: the windscreen glass's depth
 //                                     (CSDilate) against a CPU reference on a D3D11 device (windscreen_smoke.cpp)
+//   --game-sharpen                    without SteamVR and without the proxy DLL: the game does not sharpen the focus while
+//                                     the mod does, on a D3D11 device (game_sharpen_smoke.cpp)
 //   --fixation-depth                  without SteamVR and without the proxy DLL: the scene depth for an entry's
 //                                     convergence (fixation_depth.h) on a WARP device (fixation_smoke.cpp)
 //   --samplers                        without SteamVR and without the proxy DLL: the sampler log's CreateSamplerState
@@ -196,6 +198,7 @@ int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
 bool GlassDepthIs(ID3D11Device*, ID3D11DeviceContext*, ID3D11DepthStencilView*, float);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
+int RunGameSharpen();      // game_sharpen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
 int RunNrBridge();   // nr_bridge_smoke.cpp
@@ -823,6 +826,100 @@ int RunCompose() {
             staging->Release();
         }
     }
+    // The sharpenings: a flat focus stays flat (black too, where CAS divides by the brightness), the image outside the
+    // focus stays as it is, sharpening 0 of CAS and LumaSharpen changes nothing, sharpening raises the contrast of a soft
+    // edge, FXAA2 lowers the steps of a slanted hard edge, and LumaSharpen does not darken its dark side to black.
+    bool filterOk = true;
+    {
+        auto grey = [](int v) { return (uint32_t)(v | v << 8 | v << 16) | 0xFF000000u; };
+        auto softEdge = [&](uint32_t x, uint32_t) { return grey(x < 255 ? 90 : x > 257 ? 160 : 90 + 70 * ((int)x - 254) / 4); };
+        auto stairs = [&](uint32_t x, uint32_t y) { return grey(x > 200 + y / 4 ? 200 : 40); };
+        auto black = [&](uint32_t, uint32_t) { return grey(0); };
+        ID3D11Texture2D *soft = nullptr, *hard = nullptr, *flatF = nullptr, *blackF = nullptr;
+        filterOk = make(512, 384, softEdge, rtSrv, &soft) && make(512, 384, stairs, rtSrv, &hard) &&
+                   make(512, 384, flat, rtSrv, &flatF) && make(512, 384, black, rtSrv, &blackF);
+        qvfr::compose::Layout lf = l;
+        lf.legacyEdge = false;
+        lf.smoothen = 0;
+        lf.marginPx = 0;
+        auto draw = [&](ID3D11Texture2D* f, int filter, float strength) {
+            lf.filter = filter;
+            lf.filterStrength = strength;
+            std::vector<uint32_t> image;
+            ID3D11Texture2D* o = qvfr::compose::Draw(ctx, 0, outer, f, lf);
+            D3D11_TEXTURE2D_DESC s = od;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.BindFlags = 0;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* staging = nullptr;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (o && SUCCEEDED(dev->CreateTexture2D(&s, nullptr, &staging))) {
+                ctx->CopyResource(staging, o);
+                if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+                    image.resize((size_t)od.Width * od.Height);
+                    for (uint32_t y = 0; y < od.Height; ++y)
+                        memcpy(&image[(size_t)y * od.Width], (const uint8_t*)m.pData + (size_t)y * m.RowPitch, od.Width * 4);
+                    ctx->Unmap(staging, 0);
+                }
+                staging->Release();
+            }
+            if (image.empty()) image.resize((size_t)od.Width * od.Height);
+            return image;
+        };
+        // The largest difference of a channel between two images, inside or outside the focus window.
+        auto differs = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, bool inside) {
+            int most = 0;
+            for (uint32_t y = 0; y < od.Height; ++y)
+                for (uint32_t x = 0; x < od.Width; ++x) {
+                    const bool in = x >= lf.x0 && x < lf.x0 + lf.focusW && y >= lf.y0 && y < lf.y0 + lf.focusH;
+                    if (in != inside) continue;
+                    const uint32_t p = a[(size_t)y * od.Width + x], q = b[(size_t)y * od.Width + x];
+                    for (int c = 0; c < 32; c += 8)
+                        most = std::max(most, std::abs((int)((p >> c) & 255) - (int)((q >> c) & 255)));
+                }
+            return most;
+        };
+        // Red at window pixel (x, y); the darkest-to-brightest range and the largest vertical step around the edges.
+        auto red = [&](const std::vector<uint32_t>& i, uint32_t x, uint32_t y) {
+            return (int)(i[(size_t)(lf.y0 + y) * od.Width + lf.x0 + x] & 255);
+        };
+        auto range = [&](const std::vector<uint32_t>& i) {
+            int lo = 255, hi = 0;
+            for (uint32_t x = 240; x < 272; ++x) lo = std::min(lo, red(i, x, 100)), hi = std::max(hi, red(i, x, 100));
+            return hi - lo;
+        };
+        auto step = [&](const std::vector<uint32_t>& i) {
+            int most = 0;
+            for (uint32_t y = 100; y < 200; ++y)
+                for (uint32_t x = 210; x < 260; ++x) most = std::max(most, std::abs(red(i, x, y) - red(i, x, y + 1)));
+            return most;
+        };
+        auto darkest = [&](const std::vector<uint32_t>& i) {
+            int lo = 255;
+            for (uint32_t y = 100; y < 200; ++y)
+                for (uint32_t x = 210; x < 260; ++x) lo = std::min(lo, red(i, x, y));
+            return lo;
+        };
+        if (filterOk) {
+            const int lo = darkest(draw(hard, 1 + (int)qvfr::SharpeningFilter::LumaSharpen, 1));  // half the brightness of 40 is 17
+            filterOk = lo >= 15 && lo < 40;
+            printf("Sharpening lumasharpen %s: the darkest beside a hard edge %d of 40\n", filterOk ? "ok" : "WRONG", lo);
+            const auto flat0 = draw(flatF, 0, 0), black0 = draw(blackF, 0, 0), soft0 = draw(soft, 0, 0), hard0 = draw(hard, 0, 0);
+            for (int f = 1; f <= 4; ++f) {
+                const auto softF = draw(soft, f, 1), hardF = draw(hard, f, 0);
+                const int flatD = differs(draw(flatF, f, 1), flat0, true), blackD = differs(draw(blackF, f, 1), black0, true);
+                const int outD = differs(softF, soft0, false), offD = f <= 2 ? differs(hardF, hard0, true) : 0;
+                const int gain = range(softF) - range(soft0), steps = step(hardF);
+                const bool ok = flatD <= 1 && !blackD && !outD && offD <= 1 && gain > 0 && (f <= 2 || steps < step(hard0) * 3 / 4);
+                filterOk &= ok;
+                printf("Sharpening %-11s %s: flat +-%d, black +-%d, outside +-%d, sharpening 0 +-%d, soft edge's range "
+                       "%+d, slanted edge's step %d of %d\n",
+                       qvfr::kSharpeningFilterNames[f - 1], ok ? "ok" : "WRONG", flatD, blackD, outD, offD, gain, steps, step(hard0));
+            }
+        }
+        for (ID3D11Texture2D* t : {soft, hard, flatF, blackF})
+            if (t) t->Release();
+    }
     qvfr::compose::Release();
     int warnings = 0;
     if (info) {
@@ -843,7 +940,7 @@ int RunCompose() {
     dev->Release();
     bool ok = readOk && stateOk && od.Width == l.gridW && od.Height == l.gridH &&
               od.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS && inner && outside && band && !innerBad && !outsideBad &&
-              !bandBad && !warnings && overlayOk;
+              !bandBad && !warnings && overlayOk && filterOk;
     printf("Compose check %s: outputs %p/%p (%u x %u fmt %d), state restored %d, %d layouts, pixels wrong: focus %llu of "
            "%llu, outer %llu of %llu, blend band %llu of %llu; overlay %s; debug layer %s, %d warnings\n",
            ok ? "OK" : "FAILED", (void*)out[0], (void*)out[1], od.Width, od.Height, (int)od.Format, stateOk, cases,
@@ -3657,6 +3754,19 @@ int RunDlssModes(const fs::path& home) {
     qvfr::ReloadConfig(true);
     expect(qvfr::Cfg().dlaaUpscaler == 1 && qvfr::IniCfg().dlaaUpscaler == 1 && !lc::AnySet(),
            "saved: the upscaler and the sharpening in the ini, live");
+    lc::Set(LK::FocusSharpening, 1);
+    lc::Set(LK::FocusSharpeningFilter, (int)qvfr::SharpeningFilter::Fxaa2Cas);
+    lc::Set(LK::FocusSharpeningStrength, 80);
+    expect(qvfr::Cfg().focusSharpening && qvfr::Cfg().focusSharpeningFilter == qvfr::SharpeningFilter::Fxaa2Cas &&
+               fabsf(qvfr::Cfg().focusSharpeningStrength - 0.8f) < 0.001f &&
+               lc::IniText(LK::FocusSharpening, 1) == "1" && lc::IniText(LK::FocusSharpening, 0) == "0" &&
+               lc::IniText(LK::FocusSharpeningFilter, lc::Get(LK::FocusSharpeningFilter)) == "fxaa2cas" &&
+               lc::IniText(LK::FocusSharpeningStrength, 80) == "0.80" &&
+               !strcmp(lc::Section(LK::FocusSharpeningFilter), "quad") &&
+               !strcmp(lc::IniKey(LK::FocusSharpeningFilter), "focus_sharpening_filter"),
+           "the sharpening set in the panel");
+    for (LK k : {LK::FocusSharpening, LK::FocusSharpeningFilter, LK::FocusSharpeningStrength}) lc::Clear(k);
+    expect(!qvfr::Cfg().focusSharpening && !lc::AnySet(), "... and put back to the ini");
     lc::Set(LK::FramegenMode, (int)qvfr::FramegenMode::Auto);
     lc::Set(LK::FramegenFlow, 0);
     expect(qvfr::Cfg().framegenMode == qvfr::FramegenMode::Auto && !qvfr::Cfg().framegenFlow &&
@@ -3811,6 +3921,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
+        else if (!strcmp(argv[i], "--game-sharpen")) return RunGameSharpen();
         else if (!strcmp(argv[i], "--fixation-depth")) return RunFixationDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();
         else if (!strcmp(argv[i], "--nr-bridge")) return RunNrBridge();
