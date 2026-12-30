@@ -392,7 +392,7 @@
                     <div class="row">
                         <div class="label">
                             <div class="name">Draw both eyes in one pass</div>
-                            <div class="desc">Saves the most CPU time, with quad views and Multi-View Rendering (MVR) on. Turn it off if something looks wrong in the right eye</div>
+                            <div class="desc">The mod draws the scene once for both eyes, which saves CPU time. It needs quad views and Multi-View Rendering (MVR). Turn it off if the right eye looks wrong.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="four_views"/><div class="knob"/></div>
@@ -401,7 +401,7 @@
                     <div class="row">
                         <div class="label">
                             <div class="name">Mirrors at half rate</div>
-                            <div class="desc">The car's mirrors are drawn in every other frame. Saves CPU and GPU time with cars behind you; fast cars can look less smooth in the mirrors</div>
+                            <div class="desc">The game draws the car's mirrors in every second frame, which saves CPU and GPU time. Fast cars may look less smooth in the mirrors.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="mirrors_half"/><div class="knob"/></div>
@@ -409,8 +409,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Focus culling</div>
-                            <div class="desc">The sharp area draws only what is in or near it, which saves CPU time. Off: everything the whole eye sees</div>
+                            <div class="name">Skip objects outside the focus</div>
+                            <div class="desc">The focus draws only the objects in or near it, which saves CPU time. When this is off, it draws everything the whole eye sees.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="focus_cull"/><div class="knob"/></div>
@@ -419,8 +419,8 @@
                     <div class="cgroup later">Image fixes</div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Sharp displays and mirrors</div>
-                            <div class="desc">With DLSS or FSR: dashboard displays are drawn again at full resolution, mirrors and warning lights come from the current frame. Off: all of them as DLSS or FSR makes them, with trails behind changing digits</div>
+                            <div class="name">Remove trails on displays and mirrors</div>
+                            <div class="desc">DLSS and FSR leave trails behind changing digits. The mod draws the dashboard displays again at full resolution, and takes mirrors and warning lights from the current frame.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="displays_after_dlss"/><div class="knob"/></div>
@@ -428,8 +428,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Sun rays and lens flares</div>
-                            <div class="desc">No box around the sharp area when you look towards the sun</div>
+                            <div class="name">Same sun rays in focus and periphery</div>
+                            <div class="desc">The focus takes sun rays and lens flares from the periphery. When this is off, a box shows around the focus as you look towards the sun.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="sun_effects"/><div class="knob"/></div>
@@ -437,8 +437,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Steady car reflections</div>
-                            <div class="desc">Reflections on your car stay put when your gaze moves, and both eyes see the same ones</div>
+                            <div class="name">Steady reflections on your car</div>
+                            <div class="desc">Reflections do not move with your gaze. Both eyes see the same ones, except on headsets with angled displays.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="reflections"/><div class="knob"/></div>
@@ -446,8 +446,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Track surface</div>
-                            <div class="desc">Rubber, dirt and water no longer end at a straight edge in corners on hilly tracks. A change works from the next track load</div>
+                            <div class="name">Fix cut-off rubber and water on the track</div>
+                            <div class="desc">Rubber, dirt and water no longer end at a straight edge in corners on hilly tracks. A change applies from the next track load.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="live_track_fix"/><div class="knob"/></div>
@@ -455,8 +455,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">TAA in the sharp area</div>
-                            <div class="desc">With the game's TAA: moving things in the sharp area do not smear</div>
+                            <div class="name">Stop smearing in the focus</div>
+                            <div class="desc">TAA, DLSS and FSR build each image from earlier frames. The mod keeps separate earlier frames for the focus. When this is off, the focus smears in motion.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="taa_fix"/><div class="knob"/></div>
@@ -464,8 +464,8 @@
                     </div>
                     <div class="row">
                         <div class="label">
-                            <div class="name">Sharper textures</div>
-                            <div class="desc">With DLSS or FSR. Off: the game's softer textures, with less shimmer on fences and trees</div>
+                            <div class="name">Sharper textures with DLSS and FSR</div>
+                            <div class="desc">Turn it off if fences and trees shimmer.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>

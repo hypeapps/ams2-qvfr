@@ -65,8 +65,8 @@ do not need to change them. VectorXR's other functions do reach AMS2, see [Compa
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
-  [frame generation](#frame-generation), tweaks and the debug options. **Tweaks** switches single speed-ups and image
-  fixes of the mod on or off while the game runs. Eye tracking includes the time the focus waits when the
+  [frame generation](#frame-generation), tweaks and the debug options. **Tweaks** turns some of the mod's speed-ups
+  and image fixes on or off while the game runs. Eye tracking includes the time the focus waits when the
   tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
   and the [sharpening](#sharpening) of the focus.
@@ -116,7 +116,7 @@ file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 - **Displays and mirrors.** DLSS leaves trails behind changing digits. The mod therefore draws the dashboard displays a
   second time at the full output size, after DLSS or FSR, so digits stay sharp at every quality level. Mirrors and warning
   lights take the current frame. This works with and without quad views. In quad views it applies to the focus area; the
-  outer view keeps DLSS there. **Sharp displays and mirrors** under **Tweaks** on the **Settings** page turns it off.
+  outer view keeps DLSS there. **Remove trails on displays and mirrors** under **Tweaks** on the **Settings** page turns it off.
 - **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
   game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
