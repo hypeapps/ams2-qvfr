@@ -170,7 +170,6 @@ Settings Read(const IniFile& ini) {
     s.fourViews = four == 1 || four == 3;
     const int mirrors = ParseInt(ini.GetOr("quad", "mirrors_every", ""), 1);
     s.mirrorsHalf = mirrors >= 2 && mirrors <= 4;  // the proxy takes 1 for others
-    s.focusCull = on("debug", "focus_cull");
     s.displaysAfterDlss = on("dlaa", "displays_after_dlss");
     s.sunEffects = on("debug", "sun_effects");
     s.steadyReflections = on("debug", "bonnet_from_outer") && on("debug", "bonnet_one_image");

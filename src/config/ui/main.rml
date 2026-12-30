@@ -407,15 +407,6 @@
                             <div class="switch"><input type="checkbox" data-checked="mirrors_half"/><div class="knob"/></div>
                         </div>
                     </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">Focus culling</div>
-                            <div class="desc">Skips objects outside the focus to lower CPU load. Only helps with MVR off.</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="focus_cull"/><div class="knob"/></div>
-                        </div>
-                    </div>
                     <div class="cgroup later">Image fixes</div>
                     <div class="row">
                         <div class="label">
