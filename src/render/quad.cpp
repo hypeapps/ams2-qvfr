@@ -72,7 +72,7 @@ bool SrAtStart() {
 // resolver (set in Install); the constants are the same on every build checked so far.
 size_t g_taskCtx = 0;   // eye tasks: render context pointer
 size_t g_taskView = 0;  // eye tasks: view number (int)
-constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}
+size_t g_ctxSlots = 0;  // render context: per view {camera, camera, main camera}
 constexpr size_t kSlotSize = 0x18;
 constexpr size_t kCtxCamBlock = 0x190;   // per view camera data; the camera functor fills views 0..2 once per frame
 constexpr size_t kCamBlockSize = 0x1a0;
@@ -1800,7 +1800,7 @@ void CullLocked(uint8_t* ctx, int group, const uint8_t* cam, const uint8_t* srcE
 // copy yet (it is made at outer R's CEndEye, after the run); focus R's own group checks it as always.
 void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, bool early = false) {
     Swap& s = g_swap;
-    memcpy(s.slot, ctx + kCtxSlots + kFocusView * kSlotSize, kSlotSize);
+    memcpy(s.slot, ctx + g_ctxSlots + kFocusView * kSlotSize, kSlotSize);
     memcpy(s.block, ctx + kCtxCamBlock + kFocusView * kCamBlockSize, kCamBlockSize);
     memcpy(&s.query, ctx + kCtxQuery + kFocusView * 4, 4);
     // s.ctx, s.vr and s.cam are set once their originals are saved, so a fault halfway leaves RestoreLocked correct.
@@ -1809,7 +1809,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
     s.vr = nullptr;
     s.cam = nullptr;
     if (src != kFocusView) {
-        memcpy(ctx + kCtxSlots + kFocusView * kSlotSize, ctx + kCtxSlots + src * kSlotSize, kSlotSize);
+        memcpy(ctx + g_ctxSlots + kFocusView * kSlotSize, ctx + g_ctxSlots + src * kSlotSize, kSlotSize);
         memcpy(ctx + kCtxCamBlock + kFocusView * kCamBlockSize, ctx + kCtxCamBlock + src * kCamBlockSize,
                kCamBlockSize);
         memcpy(ctx + kCtxQuery + kFocusView * 4, ctx + kCtxQuery + src * 4, 4);
@@ -1834,7 +1834,7 @@ void SwapInLocked(uint8_t* ctx, int group, int src, Run& run, bool cull = true, 
         }
     } else if (g_focus.on && !g_focus.projFailed) {
         char why[256] = "";
-        uint8_t* cam = *(uint8_t**)(ctx + kCtxSlots + kFocusView * kSlotSize);
+        uint8_t* cam = *(uint8_t**)(ctx + g_ctxSlots + kFocusView * kSlotSize);
         const focus::Eye win = ProjectionWindowLocked(src - 1);
         proj = CameraReady(cam, srcEye, why, sizeof(why)) && FocusEyeData(srcEye, win, data, why, sizeof(why));
         run.x0 = win.x0;
@@ -1901,7 +1901,7 @@ void FourEyesLocked(const uint8_t* beginTask) {
     const uint8_t* ctx = *(uint8_t* const*)(beginTask + g_taskCtx);
     e.why = !vr ? "no VR device of the engine" : !ctx ? "no render context" : nullptr;
     for (int i = 0; i < 2 && !e.why; ++i) {
-        const uint8_t* cam = *(uint8_t* const*)(ctx + kCtxSlots + (i + 1) * kSlotSize);
+        const uint8_t* cam = *(uint8_t* const*)(ctx + g_ctxSlots + (i + 1) * kSlotSize);
         const uint8_t* eye = vr + g_vrEyeData + i * g_vrEyeSize;
         if (!cam || !hooks::Matches(Id::CamVtable, *(const uintptr_t*)cam))
             e.why = "an eye without an engine camera";
@@ -1926,7 +1926,7 @@ void RestoreLocked() {
     s.group = -1;
     if (s.cam) memcpy(s.cam + kCamProj, s.camProj, kMatSize);
     s.cam = nullptr;
-    memcpy(ctx + kCtxSlots + kFocusView * kSlotSize, s.slot, kSlotSize);
+    memcpy(ctx + g_ctxSlots + kFocusView * kSlotSize, s.slot, kSlotSize);
     memcpy(ctx + kCtxCamBlock + kFocusView * kCamBlockSize, s.block, kCamBlockSize);
     memcpy(ctx + kCtxQuery + kFocusView * 4, &s.query, 4);
     if (s.vr) memcpy(s.vr + g_vrEyeData + (kFocusView - 1) * g_vrEyeSize, s.eye, g_vrEyeSize);
@@ -3853,6 +3853,7 @@ InstallResult Install(const Composer& composer) {
     }
     g_taskCtx = hooks::Value(Id::TaskCtx);
     g_taskView = hooks::Value(Id::TaskView);
+    g_ctxSlots = hooks::Value(Id::CtxSlots);
     g_appType = hooks::Value(Id::AppMode);
     g_appVr = hooks::Value(Id::AppVrDevice);
     g_vrEyeData = hooks::Value(Id::EyeDataBase);

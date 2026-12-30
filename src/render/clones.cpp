@@ -50,14 +50,16 @@ struct RtArray {
 constexpr RtArray kRtArrays[] = {{0x78, kRtViewCount}, {0x80, kRtViewCount}, {0x88, kRtViewCount}, {0x90, kRtDepthCount}};
 constexpr size_t kRtName = 0xb8;
 constexpr unsigned kMaxRtViews = 16;
-// Engine device (the first argument of CreateTexture): per command context k (0..3, stride 0xe60) the bound render
-// target's size as two floats at +0x9b18/+0x9b1c, and a byte at +0xe448+k that marks the context's constants dirty.
-constexpr size_t kDevRtSize = 0x9b18, kDevStride = 0xe60, kDevDirty = 0xe448;
+// Engine device (the first argument of CreateTexture): per command context k (0..3) the bound render target's size as
+// two floats, and a byte that marks the context's constants dirty. These fields move between game builds, so their
+// offsets come from the resolver (InstallEngineHooks, before a hook sees the device).
+size_t g_devRtSize = 0, g_devStride = 0, g_devDirty = 0;
 constexpr int kDevContexts = 4;
-// The device's postprocess object (device+0x17b0, getter device+0x440) keeps the scene size as two ints at +0x100/+0x104;
+// The device's postprocess object (getter: device vtable +0x440) keeps the scene size as two ints at +0x100/+0x104;
 // its tonemap (0x16319c0, called through vtable +0x190 by the task 0x9d4900) runs only when the scene texture has that
 // size, so a group with clones needs the clone's size there (M7.4 run 7).
-constexpr size_t kDevPost = 0x17b0, kPostSize = 0x100;
+size_t g_devPost = 0;
+constexpr size_t kPostSize = 0x100;
 
 constexpr int kLearnGroups = 16;   // groups of each set watched before the clones are made (8 frames)
 constexpr int kProofGroups = 240;  // groups of a set watched after its clones went in (120 frames)
@@ -2172,13 +2174,13 @@ int MapDeviceSizes(uint32_t fromW, uint32_t fromH, uint32_t toW, uint32_t toH) {
     if (!g_dev) return 0;
     int n = 0;
     for (int k = 0; k < kDevContexts; ++k) {
-        float* wh = (float*)(g_dev + kDevRtSize + k * kDevStride);
+        float* wh = (float*)(g_dev + g_devRtSize + k * g_devStride);
         float cur[2] = {}, to[2] = {};
         if (!hooks::TryRead(wh, cur, 8) || !MapSize(fromW, fromH, toW, toH, cur[0], cur[1], to[0], to[1])) continue;
         if (cur[0] == to[0] && cur[1] == to[1]) continue;
         wh[0] = to[0];
         wh[1] = to[1];
-        g_dev[kDevDirty + k] = 1;
+        g_dev[g_devDirty + k] = 1;
         ++n;
     }
     return n;
@@ -2188,7 +2190,7 @@ int MapDeviceSizes(uint32_t fromW, uint32_t fromH, uint32_t toW, uint32_t toH) {
 int MapPostSize(uint32_t fromW, uint32_t fromH, uint32_t toW, uint32_t toH) {
     uint8_t* post = nullptr;
     int32_t wh[2] = {};
-    if (!g_dev || !hooks::TryRead(g_dev + kDevPost, &post, 8) || !post || !hooks::TryRead(post + kPostSize, wh, 8))
+    if (!g_dev || !hooks::TryRead(g_dev + g_devPost, &post, 8) || !post || !hooks::TryRead(post + kPostSize, wh, 8))
         return 0;
     if (wh[0] != (int32_t)fromW || wh[1] != (int32_t)fromH) return 0;
     wh[0] = (int32_t)toW;
@@ -3739,6 +3741,10 @@ bool InstallEngineHooks() {
         g_phase = Failed;
         return false;
     }
+    g_devRtSize = hooks::Value(Id::DevRtSize);
+    g_devStride = hooks::Value(Id::DevRtStride);
+    g_devDirty = hooks::Value(Id::DevRtDirty);
+    g_devPost = hooks::Value(Id::DevPost);
     bool ok = true;
     ok &= hooks::Create(Id::TextureDtor, (void*)D_TextureDtor, (void**)&o_texDtor);
     ok &= hooks::Create(Id::RenderTargetDtor, (void*)D_RenderTargetDtor, (void**)&o_rtDtor);
@@ -4617,14 +4623,14 @@ uint32_t RightGeneration() { return g_rightGen.load(std::memory_order_relaxed); 
 
 bool EngineSizes(float rt[4][2], int post[2]) {
     uint8_t* dev = g_dev;
-    if (!dev || !hooks::TryRead(dev + kDevRtSize, rt[0], 8) ||
-        !hooks::TryRead(dev + kDevRtSize + kDevStride, rt[1], 8) ||
-        !hooks::TryRead(dev + kDevRtSize + 2 * kDevStride, rt[2], 8) ||
-        !hooks::TryRead(dev + kDevRtSize + 3 * kDevStride, rt[3], 8))
+    if (!dev || !hooks::TryRead(dev + g_devRtSize, rt[0], 8) ||
+        !hooks::TryRead(dev + g_devRtSize + g_devStride, rt[1], 8) ||
+        !hooks::TryRead(dev + g_devRtSize + 2 * g_devStride, rt[2], 8) ||
+        !hooks::TryRead(dev + g_devRtSize + 3 * g_devStride, rt[3], 8))
         return false;
     uint8_t* p = nullptr;
     post[0] = post[1] = 0;
-    if (hooks::TryRead(dev + kDevPost, &p, 8) && p) hooks::TryRead(p + kPostSize, post, 8);
+    if (hooks::TryRead(dev + g_devPost, &p, 8) && p) hooks::TryRead(p + kPostSize, post, 8);
     return true;
 }
 
@@ -5005,6 +5011,10 @@ void TestDestroy(bool renderTarget, void* obj) { NoteDestroyed(obj, renderTarget
 
 void TestSetDevice(void* device) {
     std::lock_guard lock(g_cm);
+    g_devRtSize = 0x9b18;
+    g_devStride = 0xe60;
+    g_devDirty = 0xe448;
+    g_devPost = 0x17b0;
     g_dev = (uint8_t*)device;
 }
 

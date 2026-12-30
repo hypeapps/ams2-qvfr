@@ -21,8 +21,6 @@ using hooks::Id;
 using hooks::Module;
 
 // Engine layout from M3 (docs/ams2-renderer.md), AMS2AVX.exe build aa43bd68.
-constexpr size_t kCtxSlots = 0x27bc8;    // per view {camera, camera, main camera}, stride 0x18
-constexpr size_t kCtxRt = 0x27c30;       // per view render target set, stride 8
 constexpr size_t kCtxQuery = 0x70c;      // per view scene query (visibility list) index, stride 4
 constexpr size_t kCtxEyeState = 0x180;   // CBeginEye: FUN_140db7630(view - 1)
 constexpr size_t kCtxCamBlock = 0x190;   // per view camera data block, stride 0x1a0
@@ -319,6 +317,8 @@ void DumpContextLocked(void* ctx, bool full) {
     int view = -1;
     void* eyeState = nullptr;
     ReadAt(ctx, hooks::Value(Id::CtxView), view);
+    const size_t ctxSlots = hooks::Value(Id::CtxSlots);  // per view {camera, camera, main camera}, stride 0x18
+    const size_t ctxRt = hooks::Value(Id::CtxRt);        // per view render target set, stride 8
     ReadAt(ctx, kCtxEyeState, eyeState);
     Log("Probe dump %d (frame %llu, thread %lu): render context %p, current view %d, +0x180 %p", g_dumps,
         (unsigned long long)g_frameNo, GetCurrentThreadId(), ctx, view, eyeState);
@@ -326,10 +326,10 @@ void DumpContextLocked(void* ctx, bool full) {
     for (int v = 0; v < kViews; ++v) {
         void* rt = nullptr;
         int query = -1;
-        ReadAt(ctx, kCtxSlots + v * 0x18, cams[v * 3]);
-        ReadAt(ctx, kCtxSlots + v * 0x18 + 8, cams[v * 3 + 1]);
-        ReadAt(ctx, kCtxSlots + v * 0x18 + 16, cams[v * 3 + 2]);
-        ReadAt(ctx, kCtxRt + v * 8, rt);
+        ReadAt(ctx, ctxSlots + v * 0x18, cams[v * 3]);
+        ReadAt(ctx, ctxSlots + v * 0x18 + 8, cams[v * 3 + 1]);
+        ReadAt(ctx, ctxSlots + v * 0x18 + 16, cams[v * 3 + 2]);
+        ReadAt(ctx, ctxRt + v * 8, rt);
         ReadAt(ctx, kCtxQuery + v * 4, query);
         Log("  view %d: slot {%p, %p, %p}, render targets %p, scene query %d", v, cams[v * 3], cams[v * 3 + 1],
             cams[v * 3 + 2], rt, query);
@@ -355,7 +355,7 @@ void DumpContextLocked(void* ctx, bool full) {
     }
     for (int v = 0; v < kViews; ++v) {
         void* rt = nullptr;
-        ReadAt(ctx, kCtxRt + v * 8, rt);
+        ReadAt(ctx, ctxRt + v * 8, rt);
         char label[48];
         snprintf(label, sizeof(label), "render targets[%d]", v);
         ScanForD3D11(label, rt);

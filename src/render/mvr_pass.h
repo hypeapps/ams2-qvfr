@@ -403,7 +403,7 @@ void TaskMapEnd();
 // end, with the task's draw count at that moment, so draws inside the recording show), the TAA resolve's D3D11 draw
 // (its targets' ids and the engine's caller), draws into that draw's color source afterwards (the scene color the
 // windscreen, particles and sharpening draw into, with their depth target), the distinct viewports set and their
-// callers, and the engine's size constants (device+0x9b18 per context, postprocess+0x100) when they changed.
+// callers, and the engine's size constants (the device's per context, postprocess+0x100) when they changed.
 bool TaskMapOn();     // render thread: a task is mapped now
 bool TaskMapFrame();  // any thread: this frame is a task map frame (callers skip building event texts otherwise)
 // Any thread: an event of the mapped task when it comes on its thread, else (in a map frame) a log line of its own.

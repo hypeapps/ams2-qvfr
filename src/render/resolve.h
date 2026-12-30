@@ -22,7 +22,7 @@ constexpr int kModules = (int)Module::Check + 1;
 
 // Raised when the items, the rules or a check in the game change: failures remembered on an unverified build count
 // only for the revision they were found with.
-constexpr int kSpecRevision = 2;
+constexpr int kSpecRevision = 3;
 
 enum class Id : int {
 #define QVFR_RESOLVE_ITEM(id, kind, module, desc) id,
