@@ -486,7 +486,7 @@ void WriteReport(const std::vector<Target>& targets, Modules& modules, double se
     Log("CPU profile: %.1f s of %zu threads saved to %s", seconds, targets.size(), Narrow(path.wstring()).c_str());
 }
 
-void Capture(DWORD renderTid, float seconds, const fs::path& path, HANDLE stop, bool beep) {
+void Capture(DWORD renderTid, float seconds, const fs::path& path, HANDLE stop, const std::atomic<bool>& awaited, bool beep) {
     if (beep) Beep(880, 100);
     // Above the game's threads, so that it is not itself held up while it has one of them paused.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -521,7 +521,9 @@ void Capture(DWORD renderTid, float seconds, const fs::path& path, HANDLE stop, 
     }
     const double took = (NowMs() - t0) / 1000;
     if (timer) CloseHandle(timer);
+    // Below the game's threads, unless one of them waits for the report: with every core busy it would wait for long.
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    if (awaited) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     WriteReport(targets, modules, took, path);
     for (Target& t : targets) CloseHandle(t.handle);
     if (beep) {
@@ -534,6 +536,7 @@ struct State {
     std::mutex mutex;
     std::thread worker;
     std::atomic<bool> running{false};
+    std::atomic<bool> awaited{false};  // Wait() is waiting for the report
     const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     // The game may exit without VR_Shutdown, and a thread that was never joined would end the process in std::terminate.
     // At process exit the thread has ended already, so this does not wait.
@@ -554,8 +557,9 @@ bool Start(unsigned long renderTid, float seconds, const fs::path& report) {
     ResetEvent(g_state.stop);
     const fs::path path = report.empty() ? LogDir() / Widen("cpu-profile-" + LocalTimeStamp() + ".txt") : report;
     g_state.running = true;
+    g_state.awaited = false;
     g_state.worker = std::thread([=, beep = Cfg().benchBeep] {
-        Capture(renderTid, seconds, path, g_state.stop, beep);
+        Capture(renderTid, seconds, path, g_state.stop, g_state.awaited, beep);
         g_state.running = false;
     });
     return true;
@@ -566,8 +570,13 @@ void Wait() {
     {
         std::lock_guard lock(g_state.mutex);
         worker.swap(g_state.worker);
+        g_state.awaited = true;
     }
-    if (worker.joinable()) worker.join();
+    if (!worker.joinable()) return;
+    // Already writing the report; while it samples it keeps its high priority.
+    if (GetThreadPriority(worker.native_handle()) == THREAD_PRIORITY_BELOW_NORMAL)
+        SetThreadPriority(worker.native_handle(), THREAD_PRIORITY_NORMAL);
+    worker.join();
 }
 
 void PollHotkey() {
