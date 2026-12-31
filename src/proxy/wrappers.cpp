@@ -367,7 +367,11 @@ public:
     vr::EVROverlayError DestroyOverlay(vr::VROverlayHandle_t h) override {
         static callers::Site site{"IVROverlay::DestroyOverlay"};
         callers::Note(site);
-        Guarded("DestroyOverlay", [&] { Log("IVROverlay::DestroyOverlay(%s)", Name(h).c_str()); });
+        Guarded("DestroyOverlay", [&] {
+            Log("IVROverlay::DestroyOverlay(%s)", Name(h).c_str());
+            std::lock_guard lock(m_);
+            st_.erase(h);
+        });
         return OverlayWrapBase::DestroyOverlay(h);
     }
 
@@ -391,13 +395,23 @@ public:
     vr::EVROverlayError SetOverlayWidthInMeters(vr::VROverlayHandle_t h, float w) override {
         static callers::Site site{"IVROverlay::SetOverlayWidthInMeters"};
         callers::Note(site);
-        vr::EVROverlayError err = OverlayWrapBase::SetOverlayWidthInMeters(h, w);
+        float outW = w;
+        float scale = 1.0f;
+        Guarded("SetOverlayWidthInMeters (scale)", [&] {
+            std::lock_guard lock(m_);
+            State& s = st_[h];
+            scale = MenuScaleLocked(s, w);
+            outW = w * scale;
+            s.gameWidth = w;
+            s.appliedScale = scale;
+        });
+        vr::EVROverlayError err = OverlayWrapBase::SetOverlayWidthInMeters(h, outW);
         Guarded("SetOverlayWidthInMeters", [&] {
             std::lock_guard lock(m_);
             State& s = st_[h];
-            if (s.width != w && s.widthLogs++ < kLimit)
-                Log("Overlay %s: width %.3f m", NameLocked(h).c_str(), w);
-            s.width = w;
+            if (s.width != outW && s.widthLogs++ < kLimit)
+                Log("Overlay %s: width %.3f m (game %.3f m, scale %.2f)", NameLocked(h).c_str(), outW, w, scale);
+            s.width = outW;
         });
         return err;
     }
@@ -445,6 +459,21 @@ public:
     vr::EVROverlayError SetOverlayTexture(vr::VROverlayHandle_t h, const vr::Texture_t* tex) override {
         static callers::Site site{"IVROverlay::SetOverlayTexture"};
         callers::Note(site);
+        // Apply live menu_scale updates to overlays (like OVR1) that only call SetOverlayWidthInMeters once.
+        float reWidth = 0.0f;
+        Guarded("SetOverlayTexture (menu_scale)", [&] {
+            std::lock_guard lock(m_);
+            auto it = st_.find(h);
+            if (it == st_.end() || it->second.gameWidth <= 0.0f) return;
+            State& s = it->second;
+            const float want = MenuScaleLocked(s, s.gameWidth);
+            if (std::fabs(want - s.appliedScale) > 1e-4f) {
+                s.appliedScale = want;
+                reWidth = s.gameWidth * want;
+                s.width = reWidth;
+            }
+        });
+        if (reWidth > 0.0f) OverlayWrapBase::SetOverlayWidthInMeters(h, reWidth);
         vr::EVROverlayError err = vr::VROverlayError_None;
         if (!framegen::ovr::OverlayTexture(real_, h, tex, err)) err = OverlayWrapBase::SetOverlayTexture(h, tex);
         Guarded("SetOverlayTexture", [&] {
@@ -481,10 +510,18 @@ private:
         std::vector<void*> tex;
         int visible = -1, visibleLogs = 0, widthLogs = 0, alphaLogs = 0;
         float width = -1, alpha = -1;
+        float gameWidth = 0.0f, appliedScale = 1.0f;
         float lastPos[3] = {};
         uint64_t textures = 0, transforms = 0, moves = 0;  // since the last stats
         int transformLogs = 0;
     };
+
+    // OVR1 ("Static Overlay Quad", 2.0 m) is AMS2's main/loading menu; OVR2 ("HUD Overlay") is 1.778 m in pause/pit
+    // menus and ~0.54 m for the in-car driving HUD (left untouched).
+    static float MenuScaleLocked(const State& s, float gameW) {
+        const bool isMenu = (s.key == "OVR1") || (s.key == "OVR2" && gameW >= 1.5f);
+        return isMenu ? std::clamp(Cfg().menuScale, 0.40f, 1.00f) : 1.0f;
+    }
 
     std::string NameLocked(vr::VROverlayHandle_t h) {
         char buf[96];

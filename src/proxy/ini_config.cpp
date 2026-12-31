@@ -252,6 +252,7 @@ Config ReadConfig(const fs::path& ini) {
         Log("Settings: [quad] mirrors_every=%d outside 1..4, using 1", c.mirrorsEvery);
         c.mirrorsEvery = 1;
     }
+    c.menuScale = std::clamp(IniFloat(ini, L"quad", L"menu_scale", c.menuScale), 0.40f, 1.00f);
     c.quadCompose = IniInt(ini, L"quad", L"compose", 1) != 0;
     c.quadMarginPx = IniInt(ini, L"quad", L"margin_px", c.quadMarginPx);
     if (c.quadMarginPx < 0 || c.quadMarginPx > 512) {
@@ -777,6 +778,7 @@ bool ReloadConfig(bool force) {
     c.followGaze = n.followGaze;
     c.gazeHoldS = n.gazeHoldS;
     c.mirrorsEvery = n.mirrorsEvery;
+    c.menuScale = n.menuScale;
     c.quadCompose = n.quadCompose;
     c.quadMarginPx = n.quadMarginPx;
     c.shotKeyMod = n.shotKeyMod;

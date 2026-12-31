@@ -93,6 +93,7 @@ Settings Read(const IniFile& ini) {
     s.panelMod = ParseInt(ini.GetOr("panel", "modifier", ""), s.panelMod);
     s.panelKey = ParseInt(ini.GetOr("panel", "key", ""), s.panelKey);
     s.panelWidthM = Clamp(ParseFloat(ini.GetOr("panel", "width_m", ""), kPanelWidthM), 0.1f, 2.0f);  // the proxy's range
+    s.menuScale = Clamp(ParseFloat(ini.GetOr("quad", "menu_scale", ""), 1.0f), 0.40f, 1.00f);
     s.modeText = ini.GetOr("quad", "mode", "off");
     s.quad = s.modeText == "quad";
     s.presetText = ini.GetOr("quad", "preset", "balanced");

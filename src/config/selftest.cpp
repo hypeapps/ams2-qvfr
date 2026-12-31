@@ -369,6 +369,24 @@ int RunSelfTest(const fs::path& dir) {
     }
     {
         IniFile d = ini;
+        Expect(Near(s.menuScale, 1.0f) && d.GetOr("quad", "menu_scale", "") == "1.00",
+               "default ini: VR game menu scale at 100%");
+        bool steps = true;
+        for (int n = 40; n <= 100; n += 5) {
+            d.Set("quad", "menu_scale", Num(n / 100.0f));
+            steps = steps && std::lround(Read(d).menuScale * 100) == n;
+        }
+        Expect(steps && ChangedRestartKeys(ini, d).empty(), "game menu scale: every 5% step reads back, live");
+        d.Set("quad", "menu_scale", "0.10");
+        Expect(Near(Read(d).menuScale, 0.40f), "game menu scale: low value clamped to 40%");
+        d.Set("quad", "menu_scale", "2.00");
+        IniFile old;
+        old.LoadText("[quad]\nmode=quad\n");
+        Expect(Near(Read(d).menuScale, 1.0f) && Near(Read(old).menuScale, 1.0f),
+               "game menu scale: high value clamped to 100%, 100% without the key");
+    }
+    {
+        IniFile d = ini;
         d.Set("mvr", "mode", "off");
         const auto ch = ChangedRestartKeys(ini, d);
         Expect(!Read(d).mvr && ch.size() == 1 && ch[0] == "Multi-View Rendering (MVR) on/off",

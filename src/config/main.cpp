@@ -1025,6 +1025,12 @@ void BindModel(Rml::Context* ctx) {
                                        presets::kPanelSizeMax))
                        Set("panel", "width_m", Num(kPanelWidthM * n / 100));
                });
+    c.BindFunc("menu_size", [](Rml::Variant& v) { v = (int)std::lround(g.s.menuScale * 100); },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp((int)std::lround(VarFloat(v)), 40, 100);
+                   if (n != std::clamp((int)std::lround(g.s.menuScale * 100), 40, 100))
+                       Set("quad", "menu_scale", Num(n / 100.0f));
+               });
     c.BindFunc("fps_position", [](Rml::Variant& v) { v = g.s.fpsHud.position; }, [](const Rml::Variant& v) {
         const int p = std::clamp(v.Get<int>(), 0, (int)hud::Custom - 1);
         if (p != g.s.fpsHud.position) Set("fps_hud", "position", hud::kPositionNames[p]);

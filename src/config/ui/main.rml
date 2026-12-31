@@ -169,6 +169,22 @@
             </div>
 
             <div class="card">
+                <div class="chead"><span class="ctitle">Game menus in VR</span><span class="icon">&#xed35;</span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Menu size</div>
+                            <div class="desc">Scales AMS2's main and pause menus in VR without changing the in-car HUD. Updates live in a running game.</div>
+                        </div>
+                        <div class="control">
+                            <div class="slider"><div class="rail"><div class="fill" data-style-width="((menu_size - 40) / 60 * 100) + '%'"/></div><input type="range" min="40" max="100" step="5" data-value="menu_size"/></div>
+                            <div class="value"><span class="num">{{ menu_size }}</span><span class="unit">%</span></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
                 <div class="chead"><span class="ctitle">Shortcuts in the game</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="row">
