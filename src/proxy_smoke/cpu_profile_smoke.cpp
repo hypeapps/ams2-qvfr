@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -71,6 +72,12 @@ void LoadAndFree() {
         if (const HMODULE m = LoadLibraryExW(L"cabinet.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) FreeLibrary(m);
         ++g_loads;
     }
+}
+
+// The processors this process may use.
+int Processors() {
+    DWORD_PTR process = 0, system = 0;
+    return GetProcessAffinityMask(GetCurrentProcess(), &process, &system) ? std::popcount((uint64_t)process) : 0;
 }
 
 std::string ReadAll(const fs::path& p) {
@@ -144,9 +151,14 @@ int RunCpuProfile(const fs::path& home) {
     const double seen = samples ? (double)running / samples : 0;
     printf("  sleeper: %u samples, %u running, %u waiting; at work %.0f%% of the time, in %.0f%% of the samples\n", samples,
            running, waiting, worked * 100, seen * 100);
-    Check(waiting > 0 && seen > worked * 0.5 && seen < worked * 1.5, "the samples show the share of its time it works");
-    Check(Names(LineAfter(slept, "Self time:"), "BusyLeaf", reinterpret_cast<void*>(&BusyLeaf)),
-          "the sleeping thread's work is on top, not its sleep");
+    // With fewer processors than busy threads the sleeper works between the samples, and hardly any sample sees it.
+    if (Processors() >= 4) {
+        Check(waiting > 0 && seen > worked * 0.5 && seen < worked * 1.5, "the samples show the share of its time it works");
+        Check(Names(LineAfter(slept, "Self time:"), "BusyLeaf", reinterpret_cast<void*>(&BusyLeaf)),
+              "the sleeping thread's work is on top, not its sleep");
+    } else {
+        printf("  skip: the sleeping thread's work needs 4 processors, this has %d\n", Processors());
+    }
     Check(!loaded.empty() && loads > 0, "the thread that loads and frees a DLL is in the report");
     Check(loaded.find("ntdll.dll!") != std::string::npos, "system functions are named by their exports");
 
