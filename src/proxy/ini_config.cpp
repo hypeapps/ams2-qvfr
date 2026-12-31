@@ -252,6 +252,11 @@ Config ReadConfig(const fs::path& ini) {
         Log("Settings: [quad] mirrors_every=%d outside 1..4, using 1", c.mirrorsEvery);
         c.mirrorsEvery = 1;
     }
+    c.envmapEvery = IniInt(ini, L"quad", L"envmap_every", c.envmapEvery);
+    if (c.envmapEvery < 1 || c.envmapEvery > 4) {
+        Log("Settings: [quad] envmap_every=%d outside 1..4, using 1", c.envmapEvery);
+        c.envmapEvery = 1;
+    }
     c.quadCompose = IniInt(ini, L"quad", L"compose", 1) != 0;
     c.quadMarginPx = IniInt(ini, L"quad", L"margin_px", c.quadMarginPx);
     if (c.quadMarginPx < 0 || c.quadMarginPx > 512) {
@@ -777,6 +782,7 @@ bool ReloadConfig(bool force) {
     c.followGaze = n.followGaze;
     c.gazeHoldS = n.gazeHoldS;
     c.mirrorsEvery = n.mirrorsEvery;
+    c.envmapEvery = n.envmapEvery;
     c.quadCompose = n.quadCompose;
     c.quadMarginPx = n.quadMarginPx;
     c.shotKeyMod = n.shotKeyMod;

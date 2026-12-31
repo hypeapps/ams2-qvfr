@@ -1161,6 +1161,7 @@ void BindModel(Rml::Context* ctx) {
     // --- Tweaks.
     toggle("four_views", [] { return g.s.fourViews; }, [](bool on) { Set("debug", "mvr_four_views", on ? "3" : "0"); });
     toggle("mirrors_half", [] { return g.s.mirrorsHalf; }, [](bool on) { Set("quad", "mirrors_every", on ? "2" : "1"); });
+    toggle("envmap_half", [] { return g.s.envmapHalf; }, [](bool on) { Set("quad", "envmap_every", on ? "2" : "1"); });
     toggle("displays_after_dlss", [] { return g.s.displaysAfterDlss; },
            [](bool on) { Set("dlaa", "displays_after_dlss", on ? "1" : "0"); });
     toggle("sun_effects", [] { return g.s.sunEffects; }, [](bool on) { Set("debug", "sun_effects", on ? "1" : "0"); });

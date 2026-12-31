@@ -35,6 +35,7 @@
 #include "image_check.h"
 #include "late_queue.h"
 #include "mvr_motion.h"
+#include "envmap_rate.h"
 #include "mirror_rate.h"
 #include "mvr_pass.h"
 #include "mvr_ps.h"
@@ -593,6 +594,7 @@ struct ProfTask {
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
+    envmap::Task envmap = envmap::Task::None;
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -607,6 +609,9 @@ struct Profile {
 mirrors::Rate g_mirrors;      // the car's mirrors in every n-th frame (render thread)
 int g_mirrorsCfg = 1;         // [quad] mirrors_every as last applied
 bool g_mirrorsFound = false;  // the graph has each of the three mirror tasks once
+envmap::Rate g_envmap;        // dynamic car reflections in every n-th frame
+int g_envmapCfg = 1;          // [quad] envmap_every as last applied
+bool g_envmapFound = false;   // the graph has Gather, Record, and Play envmap tasks
 std::atomic<const Profile*> g_profile{nullptr};
 std::vector<const Profile*> g_profRetired;
 std::atomic<bool> g_profOn{false};
@@ -998,8 +1003,16 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() ? ProfFind(task) : nullptr;
+    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() || g_envmap.On() ? ProfFind(task) : nullptr;
     if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
+        hookprof::Orig o;
+        (*(ExecuteFn**)task)[kFinishSlot](task);
+        return;
+    }
+    if (g_envmap.On() && prof && prof->envmap != envmap::Task::None &&
+        g_envmap.Skip(prof->envmap, g_frameNo,
+                      g_mirrors.Every() == 2 && g_mirrorsFound && g_mirrors.ActiveOn(g_frameNo),
+                      g_mirrors.SkippedOn(g_frameNo))) {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kFinishSlot](task);
         return;
@@ -1282,6 +1295,7 @@ void BuildProfileLocked() {
             snprintf(e.name, sizeof(e.name), "task@%p", items[i].task);
         NameTask(e);
         e.mirror = mirrors::TaskOf(e.name);
+        e.envmap = envmap::TaskOf(e.name);
         ++count[e.group];
     }
     g_mirrors.Restart();
@@ -1290,6 +1304,12 @@ void BuildProfileLocked() {
     g_mirrorsFound = mirrorTasks[1] == 1 && mirrorTasks[2] == 1 && mirrorTasks[3] == 1;
     if (!g_mirrorsFound)  // not the three tasks this was written for: they run as they are
         for (size_t i = 0; i < p->n; ++i) p->entries[i].mirror = mirrors::Task::None;
+    g_envmap.Restart();
+    unsigned envmapTasks[4] = {};
+    for (size_t i = 0; i < p->n; ++i) ++envmapTasks[(int)p->entries[i].envmap];
+    g_envmapFound = envmapTasks[1] == 1 && envmapTasks[2] >= 1 && envmapTasks[3] >= 1;
+    if (!g_envmapFound)
+        for (size_t i = 0; i < p->n; ++i) p->entries[i].envmap = envmap::Task::None;
     // MVR forward (B9d): the focus groups' CPhase3BuildCommandThread is skipped with their CPhase3Render (the pair
     // records and replays the group's buffers); its vtable by class name.
     uintptr_t build3 = 0;
@@ -2112,6 +2132,11 @@ void HandleToolsLocked() {
         g_mirrorsCfg = c.mirrorsEvery;
         g_mirrors.Set(c.mirrorsEvery);
         Log("Quad: the car's mirrors drawn in one frame of %d (ini)", g_mirrors.Every());
+    }
+    if (c.envmapEvery != g_envmapCfg) {
+        g_envmapCfg = c.envmapEvery;
+        g_envmap.Set(c.envmapEvery);
+        Log("Quad: dynamic car reflections drawn in one frame of %d (ini)", g_envmap.Every());
     }
     if (Pressed(c.cullKeyMod, c.cullKey, g_cullKeyDown)) {
         g_cullOn = !g_cullOn;
@@ -3523,6 +3548,13 @@ void LogStatsLocked(const Stats& s, const char* what) {
             g_mirrorsFound ? "" : "; NOT AVAILABLE: this frame graph has other mirror tasks");
         g_mirrors.kept = g_mirrors.skipped = 0;
     }
+    const uint64_t emKept = g_envmap.kept.exchange(0, std::memory_order_relaxed);
+    const uint64_t emSkip = g_envmap.skipped.exchange(0, std::memory_order_relaxed);
+    if (emSkip || (g_envmap.On() && emKept) || (g_envmap.On() && !g_envmapFound)) {
+        Log("Quad envmap: drawn in %llu frames, kept their last image in %llu (envmap_every %d%s)",
+            (unsigned long long)emKept, (unsigned long long)emSkip, g_envmap.Every(),
+            g_envmapFound ? "" : "; NOT AVAILABLE: this frame graph has other envmap tasks");
+    }
     const uint64_t* n = s.bySource;
     const double all = (double)std::max<uint64_t>(1, n[0] + n[1] + n[2] + n[3]);
     Log("Quad focus window%s: frames on the live gaze %llu (%.1f%%), held gaze %llu (%.1f%%), fixed center %llu "
@@ -3966,6 +3998,8 @@ InstallResult Install(const Composer& composer) {
     g_cullOn = g_cullCfg = Cfg().focusCull;
     g_mirrorsCfg = Cfg().mirrorsEvery;
     g_mirrors.Set(g_mirrorsCfg);
+    g_envmapCfg = Cfg().envmapEvery;
+    g_envmap.Set(g_envmapCfg);
     g_emptyQueue = g_emptyQueueCfg = Cfg().mvrEmptyQueue;
     g_qbOn = g_qbCfg = Cfg().queueBreakdown;
     g_vrOn = g_vrCfg = Cfg().mvrVelocityRecordSkip;
@@ -4539,6 +4573,7 @@ const Switch kSwitches[] = {
     {"mvr", true, 0, 1, [] { return (int)g_mvrOn; }, [](int v) { g_mvrOn = v != 0; }},
     {"focus_cull", false, 0, 1, [] { return (int)g_cullOn; }, [](int v) { g_cullOn = v != 0; }},
     {"mirrors_every", false, 1, mirrors::kMaxEvery, [] { return g_mirrors.Every(); }, [](int v) { g_mirrors.Set(v); }},
+    {"envmap_every", false, 1, envmap::kMaxEvery, [] { return g_envmap.Every(); }, [](int v) { g_envmap.Set(v); }},
     {"clones", false, 0, 1, [] { return (int)g_clonesOn; }, [](int v) { g_clonesOn = v != 0; }},
     {"sun_effects", false, 0, 1, [] { return (int)g_sunOn; }, [](int v) { g_sunOn = v != 0; }},
     // Image check test: the focus projection from a spoiled window (ProjectionWindowLocked).

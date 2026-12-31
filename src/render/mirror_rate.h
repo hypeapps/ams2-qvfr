@@ -32,6 +32,15 @@ public:
     int Every() const { return every_; }
     // Whether some frames go without: else Skip needs no call.
     bool On() const { return every_ > 1; }
+    // Whether mirror tasks actually ran on `frame` or the immediately preceding frame.
+    bool ActiveOn(uint64_t frame) const { return On() && drawn_ && frame - lastFrame_ <= 1; }
+    // Whether mirrors skipped (or will skip) on `frame`, independent of task order.
+    bool SkippedOn(uint64_t frame) const {
+        if (!On()) return false;
+        if (lastFrame_ == frame) return skipFrame_ == frame;
+        const bool recent = drawn_ && frame - lastFrame_ <= kMaxEvery;
+        return recent && since_ + 1 < every_;
+    }
 
     // The next frame draws them (a new frame graph: its image may be a new, empty texture).
     void Restart() { drawn_ = false; }

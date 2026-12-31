@@ -108,6 +108,8 @@
     "; The car's mirrors are drawn in every n-th frame (1..4): 2 = every other frame, in between they keep their last\n"
     "; image. Saves processor and graphics card time with many cars around you; 1 = in every frame, as in the game.\n"
     "mirrors_every=1\n"
+    "; Draw dynamic car reflections in every n-th frame (1 = every frame, 2 = half rate, up to 4). Live.\n"
+    "envmap_every=1\n"
     "; Advanced: 1 = the mod composes each eye from outer (upscaled to the SteamVR resolution) and focus (in its\n"
     "; window); 0 = outer only, at the game's render size (diagnostics).\n"
     "compose=1\n"
