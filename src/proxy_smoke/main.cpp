@@ -200,6 +200,7 @@ int RunDlaaDisplays();  // dlaa_displays_smoke.cpp
 bool CheckGlassDepth(ID3D11Device*, ID3D11DeviceContext*, bool);
 bool GlassDepthIs(ID3D11Device*, ID3D11DeviceContext*, ID3D11DepthStencilView*, float);
 int RunWindscreenDepth();  // windscreen_smoke.cpp
+int RunCockpitLights();    // lights_smoke.cpp
 int RunGameSharpen();      // game_sharpen_smoke.cpp
 int RunFixationDepth();    // fixation_smoke.cpp
 int RunSrCarry();       // sr_carry_smoke.cpp
@@ -3974,6 +3975,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--live-track-mesh")) return RunLiveTrackMesh(hasValue(i) ? argv[i + 1] : nullptr);
         else if (!strcmp(argv[i], "--dlaa-displays")) return RunDlaaDisplays();
         else if (!strcmp(argv[i], "--windscreen-depth")) return RunWindscreenDepth();
+        else if (!strcmp(argv[i], "--cockpit-lights")) return RunCockpitLights();
         else if (!strcmp(argv[i], "--game-sharpen")) return RunGameSharpen();
         else if (!strcmp(argv[i], "--fixation-depth")) return RunFixationDepth();
         else if (!strcmp(argv[i], "--sr-carry")) return RunSrCarry();

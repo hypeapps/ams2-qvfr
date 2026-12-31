@@ -191,6 +191,8 @@ struct Config {
     int cpuProfileKeyMod = VK_RCONTROL;
     int cpuProfileKey = 0;
     float cpuProfileDurationS = 30.0f;
+    // Cockpit headlight bleed fix (lights.h). Live.
+    bool cockpitLightFix = true;
     // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.

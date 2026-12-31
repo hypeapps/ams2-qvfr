@@ -321,14 +321,14 @@ int RunSelfTest(const fs::path& dir) {
            "default ini: DLSS off, preset K, the periphery F, no fixed exposure, no DLSS hotkeys");
     Expect(s.mvr, "default ini: Multi-View Rendering on");
     Expect(s.fourViews && !s.mirrorsHalf && s.displaysAfterDlss && s.sunEffects && s.steadyReflections &&
-               s.liveTrackFix && s.taaFix && s.mipBias,
+               s.liveTrackFix && s.taaFix && s.mipBias && s.cockpitLightFix,
            "tweaks: the default ini has the mirrors' half rate off, the rest on");
     {
         IniFile old;  // an ini of an older version, without the keys
         old.LoadText("[quad]\nmode=quad\n");
         const Settings o = Read(old);
         Expect(o.fourViews && !o.mirrorsHalf && o.displaysAfterDlss && o.sunEffects && o.steadyReflections &&
-                   o.liveTrackFix && o.taaFix && o.mipBias,
+                   o.liveTrackFix && o.taaFix && o.mipBias && o.cockpitLightFix,
                "tweaks: the same without the keys");
         IniFile d = ini;
         WriteReflections(d, false);
@@ -336,11 +336,11 @@ int RunSelfTest(const fs::path& dir) {
         for (const auto& [sec, key, v] : {std::tuple{"debug", "mvr_four_views", "0"}, std::tuple{"quad", "mirrors_every", "2"},
                                           std::tuple{"dlaa", "displays_after_dlss", "0"},
                                           std::tuple{"debug", "sun_effects", "0"}, std::tuple{"debug", "live_track_fix", "0"},
-                                          std::tuple{"dlaa", "mip_bias", "0"}})
+                                          std::tuple{"dlaa", "mip_bias", "0"}, std::tuple{"debug", "cockpit_light_fix", "0"}})
             d.Set(sec, key, v);
         const Settings t = Read(d);
         Expect(!t.fourViews && t.mirrorsHalf && !t.displaysAfterDlss && !t.sunEffects && !t.steadyReflections &&
-                   !t.liveTrackFix && !t.taaFix && !t.mipBias && ChangedRestartKeys(ini, d).empty(),
+                   !t.liveTrackFix && !t.taaFix && !t.mipBias && !t.cockpitLightFix && ChangedRestartKeys(ini, d).empty(),
                "tweaks: every one switched, no game restart");
         WriteReflections(d, true);
         WriteTaaFix(d, true);

@@ -176,6 +176,7 @@ Settings Read(const IniFile& ini) {
     s.liveTrackFix = on("debug", "live_track_fix");
     s.taaFix = on("debug", "taa_views") && on("debug", "taa_motion_fix");
     s.mipBias = on("dlaa", "mip_bias");
+    s.cockpitLightFix = on("debug", "cockpit_light_fix");
     s.cpuIsolateMain = ParseInt(ini.GetOr("cpu", "isolate_main_thread", ""), 0) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);

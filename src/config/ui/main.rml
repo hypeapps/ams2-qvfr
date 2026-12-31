@@ -462,6 +462,15 @@
                             <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>
                         </div>
                     </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Cockpit headlight fix</div>
+                            <div class="desc">Stops rear headlights from shining through the car into the cockpit.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="cockpit_light_fix"/><div class="knob"/></div>
+                        </div>
+                    </div>
                 </div>
             </div>
 

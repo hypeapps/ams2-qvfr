@@ -20,6 +20,7 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "lights.h"
 #include "mvr_pass.h"
 #include "sky_dither.h"
 #include "sr_cb.h"
@@ -910,6 +911,7 @@ HRESULT STDMETHODCALLTYPE D_CreatePixelShader(ID3D11Device* dev, const void* cod
         Protect("CreatePixelShader", [&] {
             taaviews::OnPixelShaderMade(*out, code, len);  // the game's TAA resolve (focus motion fix)
             windscreen::OnPixelShaderMade(*out, code, len);  // the sharpen and the windscreen layers
+            lights::OnPixelShaderMade(*out, code, len);
             const int k = Classify(code, len);
             if (k >= 0) {
                 SetKind(*out, kKnown[k].kind);
@@ -1030,12 +1032,18 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT st
     if (srcb::Active()) srcb::OnDraw(c);  // S2.1: after the TAA resolve of a DLSS SR group, the constants at the view size
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start, start, base);  // probed frame only
     if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
+    const bool ltActive = lights::Active();
+    if (ltActive) [[unlikely]] lights::BeforeDraw(c);
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::DrawActive()) [[unlikely]] {
         IndexedArgs args{c, count, start, base};
-        if (windscreen::OnDraw(c, DrawIndexedTail, &args)) return;
+        if (windscreen::OnDraw(c, DrawIndexedTail, &args)) {
+            if (ltActive) lights::AfterDraw(c);
+            return;
+        }
     }
     DrawIndexedBody(c, count, start, base);
+    if (ltActive) [[unlikely]] lights::AfterDraw(c);
 }
 
 struct PlainArgs {
@@ -1099,12 +1107,18 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     if (mvrpass::SkipDraw(c)) return;  // B11
     if (srcb::Active()) srcb::OnDraw(c);  // S2.1
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
+    const bool ltActive = lights::Active();
+    if (ltActive) [[unlikely]] lights::BeforeDraw(c);
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::DrawActive()) [[unlikely]] {
         PlainArgs args{c, count, start};
-        if (windscreen::OnDraw(c, DrawTail, &args)) return;
+        if (windscreen::OnDraw(c, DrawTail, &args)) {
+            if (ltActive) lights::AfterDraw(c);
+            return;
+        }
     }
     DrawBody(c, count, start);
+    if (ltActive) [[unlikely]] lights::AfterDraw(c);
 }
 
 }  // namespace
