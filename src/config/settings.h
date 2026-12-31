@@ -77,6 +77,7 @@ struct Settings {
     bool liveTrackFix = true;        // [debug] live_track_fix
     bool taaFix = true;              // [debug] taa_views and taa_motion_fix
     bool mipBias = true;             // [dlaa] mip_bias
+    bool shadowFilter = false;       // [debug] shadow_filter
     // [cpu]: render-thread core isolation via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;
     // Testers

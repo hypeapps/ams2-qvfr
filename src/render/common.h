@@ -190,6 +190,7 @@ struct Config {
     // Sampling CPU profiler (cpu_profile.h). Live.
     int cpuProfileKeyMod = VK_RCONTROL;
     int cpuProfileKey = 0;
+    bool shadowFilter = false;
     float cpuProfileDurationS = 30.0f;
     // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;

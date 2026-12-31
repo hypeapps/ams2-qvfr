@@ -407,6 +407,7 @@
                             <div class="switch"><input type="checkbox" data-checked="mirrors_half"/><div class="knob"/></div>
                         </div>
                     </div>
+
                     <div class="cgroup later">Image fixes</div>
                     <div class="row">
                         <div class="label">
@@ -460,6 +461,15 @@
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="mip_bias"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Smoother shadows</div>
+                            <div class="desc">Softens jagged, flickering shadow edges in VR.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="shadow_filter"/><div class="knob"/></div>
                         </div>
                     </div>
                 </div>

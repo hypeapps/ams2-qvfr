@@ -1174,6 +1174,8 @@ void BindModel(Rml::Context* ctx) {
         Changed();
     });
     toggle("mip_bias", [] { return g.s.mipBias; }, [](bool on) { Set("dlaa", "mip_bias", on ? "1" : "0"); });
+    toggle("shadow_filter", [] { return g.s.shadowFilter; },
+           [](bool on) { Set("debug", "shadow_filter", on ? "1" : "0"); });
     toggle("csv", [] { return g.s.csvAlways; }, [](bool on) { Set("timing", "csv_always", on ? "1" : "0"); });
     toggle("cpu_isolate", [] { return g.s.cpuIsolateMain; }, [](bool on) { Set("cpu", "isolate_main_thread", on ? "1" : "0"); });
     c.BindFunc("hold_tenths", [](Rml::Variant& v) { v = (int)std::lround(g.s.gazeHoldS * 10); },

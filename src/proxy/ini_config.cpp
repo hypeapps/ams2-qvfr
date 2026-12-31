@@ -311,6 +311,7 @@ Config ReadConfig(const fs::path& ini) {
     c.cpuProfileKey = IniInt(ini, L"debug", L"cpu_profile_key", c.cpuProfileKey);
     c.cpuProfileDurationS = std::clamp(IniFloat(ini, L"debug", L"cpu_profile_s", c.cpuProfileDurationS), 2.0f, 120.0f);
     c.cpuIsolateMain = IniInt(ini, L"cpu", L"isolate_main_thread", 0) != 0;
+    c.shadowFilter = IniInt(ini, L"debug", L"shadow_filter", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
     c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
@@ -820,6 +821,7 @@ bool ReloadConfig(bool force) {
     c.cpuProfileKey = n.cpuProfileKey;
     c.cpuProfileDurationS = n.cpuProfileDurationS;
     c.cpuIsolateMain = n.cpuIsolateMain;
+    c.shadowFilter = n.shadowFilter;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;

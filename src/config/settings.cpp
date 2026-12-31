@@ -170,12 +170,14 @@ Settings Read(const IniFile& ini) {
     s.fourViews = four == 1 || four == 3;
     const int mirrors = ParseInt(ini.GetOr("quad", "mirrors_every", ""), 1);
     s.mirrorsHalf = mirrors >= 2 && mirrors <= 4;  // the proxy takes 1 for others
+
     s.displaysAfterDlss = on("dlaa", "displays_after_dlss");
     s.sunEffects = on("debug", "sun_effects");
     s.steadyReflections = on("debug", "bonnet_from_outer") && on("debug", "bonnet_one_image");
     s.liveTrackFix = on("debug", "live_track_fix");
     s.taaFix = on("debug", "taa_views") && on("debug", "taa_motion_fix");
     s.mipBias = on("dlaa", "mip_bias");
+    s.shadowFilter = ParseInt(ini.GetOr("debug", "shadow_filter", ""), 0) != 0;
     s.cpuIsolateMain = ParseInt(ini.GetOr("cpu", "isolate_main_thread", ""), 0) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);

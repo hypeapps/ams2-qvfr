@@ -173,6 +173,9 @@
     "; Live track: 1 = the rubber, dirt and water on the road no longer end at a straight edge in corners on hilly tracks\n"
     "; (a fault of the game's own meshes), 0 = the game's meshes as they are. A change works from the next track load.\n"
     "live_track_fix=1\n"
+    "; Shadows: shadow_filter=1 smooths the shadow edges across all four cascades (live).\n"
+    "shadow_filter=0\n"
+
     "; TAA (only with TAA on in the game): 1 = the focus views keep their own TAA history, every view's TAA gets its\n"
     "; own size and the focus views' moving objects get the focus window's motion; 0 = the game's TAA as it is (the\n"
     "; focus area smears, outer is zoomed when the views differ in size). The hotkey switches. (0x71 = F2)\n"
