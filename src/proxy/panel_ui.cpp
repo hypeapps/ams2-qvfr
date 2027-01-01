@@ -64,11 +64,12 @@ struct TabView {
 struct PreviewView {
     bool show = false, sharp = false;
     Rml::String head, cw = "0px", ch = "0px", fl = "0%", ft = "0%", fw = "0%", fh = "0%", si = "0%", ss = "0%",
-                outerLines = "none", focusLines = "none", outerDensity, outerSize, focusDensity,
+                cl = "0%", ct = "0%", cr = "0%", cb = "0%", outerLines = "none", focusLines = "none", outerDensity, outerSize, focusDensity,
                 focusSize, mpx, share, barOuter = "0%", barFocus = "0%", outerMpx, focusMpx, fullMpx;
     bool operator==(const PreviewView& o) const {
         return show == o.show && sharp == o.sharp && head == o.head && cw == o.cw && ch == o.ch &&
                fl == o.fl && ft == o.ft && fw == o.fw && fh == o.fh && si == o.si && ss == o.ss &&
+               cl == o.cl && ct == o.ct && cr == o.cr && cb == o.cb &&
                outerLines == o.outerLines && focusLines == o.focusLines &&
                outerDensity == o.outerDensity && outerSize == o.outerSize && focusDensity == o.focusDensity &&
                focusSize == o.focusSize && mpx == o.mpx && share == o.share && barOuter == o.barOuter &&
@@ -370,6 +371,7 @@ body {
 .flabel { left: -3px; top: -28px; color: #ff8a7a; }
 .lpx { margin-left: 10px; font-weight: 600; color: #ffffffb0; }
 .flabel .lpx { color: #ffb3a8; }
+.crop { position: absolute; background-color: #0a0a0a; }
 .fov-focus { position: absolute; background-color: #3e100c; border: 3px #ff5a4a; }
 .fov-sharp { position: absolute; background-color: #c8352a; border: 2px #ffd6cf; }
 .gaze {
@@ -460,6 +462,10 @@ body {
 <div class="shead">{{pv.head}}</div>
 <div id="pvbody">
 <div class="canvas" data-style-width="pv.cw" data-style-height="pv.ch" data-style-decorator="pv.outerLines">
+<div class="crop" style="left: 0; top: 0; width: 100%;" data-style-height="pv.ct"></div>
+<div class="crop" style="left: 0; bottom: 0; width: 100%;" data-style-height="pv.cb"></div>
+<div class="crop" style="left: 0; top: 0; height: 100%;" data-style-width="pv.cl"></div>
+<div class="crop" style="right: 0; top: 0; height: 100%;" data-style-width="pv.cr"></div>
 <div class="clabel">OUTER {{pv.outerDensity}}<span class="lpx">{{pv.outerSize}}</span></div>
 <div class="fov-focus" data-style-left="pv.fl" data-style-top="pv.ft" data-style-width="pv.fw" data-style-height="pv.fh"
      data-style-decorator="pv.focusLines">
@@ -550,6 +556,10 @@ PreviewView MakePreview(const Preview& p) {
     x.ft = Pct(p.areaY);
     x.fw = Pct(p.areaW);
     x.fh = Pct(p.areaH);
+    x.cl = Pct(p.cropL);
+    x.ct = Pct(p.cropT);
+    x.cr = Pct(p.cropR);
+    x.cb = Pct(p.cropB);
     x.sharp = p.sharp < 0.495f;
     x.si = Pct(p.sharp);
     x.ss = Pct((std::max)(0.0f, 1 - 2 * p.sharp));
@@ -835,6 +845,10 @@ bool Ui::Init(ID3D11Device* dev, unsigned w, unsigned h) {
             s.RegisterMember("ft", &PreviewView::ft);
             s.RegisterMember("fw", &PreviewView::fw);
             s.RegisterMember("fh", &PreviewView::fh);
+            s.RegisterMember("cl", &PreviewView::cl);
+            s.RegisterMember("ct", &PreviewView::ct);
+            s.RegisterMember("cr", &PreviewView::cr);
+            s.RegisterMember("cb", &PreviewView::cb);
             s.RegisterMember("si", &PreviewView::si);
             s.RegisterMember("ss", &PreviewView::ss);
             s.RegisterMember("outerLines", &PreviewView::outerLines);

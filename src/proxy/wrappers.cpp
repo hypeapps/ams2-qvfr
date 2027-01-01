@@ -10,6 +10,7 @@
 
 #include "callers.h"
 #include "common.h"
+#include "compose.h"
 #include "dlaa.h"
 #include "sr.h"
 #include "experiment.h"
@@ -28,6 +29,7 @@
 #include "render.h"
 #include "runtime.h"
 #include "ini_config.h"
+#include "view_crop.h"
 #include "vr_system.h"
 #include "xr_layer.h"
 
@@ -163,10 +165,12 @@ public:
         callers::Note(site);
         SystemWrapBase::GetRecommendedRenderTargetSize(w, h);
         uint32_t realW = w ? *w : 0, realH = h ? *h : 0;
-        // Outside Guarded: must not depend on the diagnostics kill-switch. At most one of them is on (quad wins).
+        // Outside Guarded: must not depend on the diagnostics kill-switch. Quad mode wins over the experiment, and its
+        // size follows from the cropped view.
         experiment::AdjustSize(real_, w, h);
         vr::IVRSystem* real = real_;
-        quad::AdjustSize(real ? quad::ReadViews([real](focus::Views& v) { return vrsystem::ReadViews(real, "Quad", v); })
+        viewcrop::AdjustSize(real, w, h);
+        quad::AdjustSize(real ? quad::ReadViews([real](focus::Views& v) { return viewcrop::ReadViews(real, v); })
                               : quad::ReadViews(),
                          w, h);
         if (w && h) sr::NoteGameSize(*w, *h);  // DLSS SR: the clones' sizes (guards itself)
@@ -175,7 +179,7 @@ public:
             frame::NoteRecommendedSize(realW, realH, *w, *h);
             if (realW != *w || realH != *h)
                 LogValue(size_, "IVRSystem::GetRecommendedRenderTargetSize = %u x %u (%s; SteamVR %u x %u)", *w, *h,
-                         quad::Engaged() ? "quad focus size" : "experiment", realW, realH);
+                         quad::Engaged() ? "quad focus size" : viewcrop::On() ? "cropped view" : "experiment", realW, realH);
             else
                 LogValue(size_, "IVRSystem::GetRecommendedRenderTargetSize = %u x %u", *w, *h);
         });
@@ -186,6 +190,7 @@ public:
         callers::Note(site);
         vr::HmdMatrix44_t m = SystemWrapBase::GetProjectionMatrix(eye, zn, zf, conv);
         experiment::AdjustProjectionMatrix(real_, eye, m);
+        viewcrop::AdjustProjectionMatrix(real_, eye, m);
         Guarded("GetProjectionMatrix", [&] {
             const auto& a = m.m;
             LogValue(projMat_[EyeIdx(eye)][conv == vr::API_OpenGL ? 1 : 0],
@@ -203,6 +208,7 @@ public:
         callers::Note(site);
         SystemWrapBase::GetProjectionRaw(eye, l, r, t, b);
         experiment::AdjustProjectionRaw(real_, eye, l, r, t, b);
+        viewcrop::AdjustProjectionRaw(real_, eye, l, r, t, b);
         Guarded("GetProjectionRaw", [&] {
             if (!l || !r || !t || !b) return;
             LogValue(projRaw_[EyeIdx(eye)], "IVRSystem::GetProjectionRaw(%s) = left %.5f right %.5f top %.5f bottom %.5f",
@@ -308,12 +314,16 @@ public:
             composed.handle = image;
             out = &composed;
         }
+        // View crop: whatever goes out without the composition is the cropped view; the compositor gets the whole eye.
+        vr::Texture_t whole{};
+        const vr::VRTextureBounds_t* outBounds = bounds;
+        out = viewcrop::Pad(e, out, out && compose::IsOutput(e, out->handle), outBounds, whole);
         if (eye == vr::Eye_Right) render::EndFrame();
         panel::OnSubmit(eye);  // the settings panel's keys, picture and overlay (right eye)
         if (eye == vr::Eye_Right) hud::OnSubmitVr();  // the performance overlay when our OpenXR layer does not show it
         double t0 = NowMs();
         vr::EVRCompositorError err = vr::VRCompositorError_None;
-        if (!framegen::ovr::Submit(eye, out, bounds, err)) err = CompositorWrapBase::Submit(eye, out, bounds, flags);
+        if (!framegen::ovr::Submit(eye, out, outBounds, err)) err = CompositorWrapBase::Submit(eye, out, outBounds, flags);
         render::AfterEye(e);
         frame::OnSubmit(eye, tex, bounds, flags, err, NowMs() - t0);
         return err;

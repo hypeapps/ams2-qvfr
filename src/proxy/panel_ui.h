@@ -47,12 +47,13 @@ struct Stat {
 // The left eye's quad views to scale, in the column right of the rows under its values (as the settings app's
 // preview): the focus area (fractions of the view, x right, y down), its fully sharp centre (inset per side as a
 // fraction of the focus area, >= 0.5 none), the pixel densities and the pixels rendered against a full render at the
-// grid size.
+// grid size. With a view crop all of it is of the whole eye, black where the game does not render.
 struct Preview {
     bool show = false;
     std::string head;
     float aspect = 1;  // the view's height / width
     float areaX = 0, areaY = 0, areaW = 0, areaH = 0;  // the focus area
+    float cropL = 0, cropT = 0, cropR = 0, cropB = 0;  // the view crop's shares
     float sharp = 0.5f;
     float outerDensity = 1, focusDensity = 1;  // pixels per grid pixel and axis
     std::string outerSize, focusSize;          // as the labels show them ("1224 x 1224 px")

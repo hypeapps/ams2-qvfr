@@ -34,6 +34,9 @@ cbuffer Params : register(b0) {
     float2 filterStep;   // QVFR_FILTER: one output pixel (a focus pixel when those are larger), focus texture 0..1
     float filterStrength;  // QVFR_FILTER: sharpening, 0..1
     float pad;
+    float2 gridOrigin;   // where the grid starts in the output (a view crop)
+    float2 pad2;
+    float4 outerUv;      // the part of the outer texture over the grid: offset, size
 };
 
 Texture2D outerTex : register(t0);
@@ -127,8 +130,9 @@ float3 Filter(float3 c, float2 uv) {
 #endif
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target {
-    float4 c = outerTex.SampleLevel(linearClamp, pos.xy / gridSize, 0);
-    float2 q = pos.xy - focusOrigin;  // pixel center in window pixels
+    float2 at = pos.xy - gridOrigin;  // grid pixels
+    float4 c = outerTex.SampleLevel(linearClamp, outerUv.xy + at / gridSize * outerUv.zw, 0);
+    float2 q = at - focusOrigin;  // pixel center in window pixels
     float w = FocusWeight(q);
     [branch] if (w > 0) {
         float4 f = exact > 0 ? focusTex.Load(int3(q, 0)) : focusTex.SampleLevel(linearClamp, q / focusSize, 0);
@@ -143,7 +147,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target {
         if (Outline(q, margin, lineW) > 0) c = float4(1, 0.102, 0.069, 1);  // #ff5a4a (linear, written to sRGB)
         if (Outline(q, sharp, lineW) > 0) c = float4(0, 1, 0.2, 1);
         if (gazeMode > 0) {
-            float r = length(pos.xy - gaze);
+            float r = length(at - gaze);
             if (abs(r - 36) <= 5 || r <= 6) c = gazeMode > 1 ? float4(0.1, 0.4, 1, 1) : float4(1, 1, 1, 1);
         }
     }

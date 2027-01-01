@@ -826,6 +826,7 @@ void Poll() {
 struct Res {
     unsigned gw = 0, gh = 0;  // SteamVR resolution per eye (from the log, or typed in)
     bool dfr = true;
+    unsigned vw = 0, vh = 0;  // what the view crop leaves of it
     float sx = 0, sy = 0, offX = 0, offY = 0, m = 0;
     unsigned ow = 0, oh = 0, fw = 0, fh = 0;      // the views' sizes
     unsigned row = 0, roh = 0, rfw = 0, rfh = 0;  // what the game renders for them (smaller with DLSS upscaling)
@@ -840,13 +841,15 @@ Res Compute() {
     r.gw = (unsigned)(std::max)(g.manualW, 16);
     r.gh = (unsigned)(std::max)(g.manualH, 16);
     r.dfr = g.previewDfr;
-    r.sx = r.dfr ? s.focusX : s.fixedX;
-    r.sy = r.dfr ? s.focusY : s.fixedY;
+    r.vw = Scaled(r.gw, s.KeptWidth());
+    r.vh = Scaled(r.gh, s.KeptHeight());
+    r.sx = (std::min)(r.dfr ? s.focusX : s.fixedX, s.KeptWidth());
+    r.sy = (std::min)(r.dfr ? s.focusY : s.fixedY, s.KeptHeight());
     r.offX = r.dfr ? s.focusOffsetX : s.fixedOffsetX;
     r.offY = r.dfr ? s.focusOffsetY : s.fixedOffsetY;
     r.m = s.smoothen;
-    r.ow = (unsigned)std::lround(s.peripheral * r.gw);
-    r.oh = (unsigned)std::lround(s.peripheral * r.gh);
+    r.ow = (unsigned)std::lround(s.peripheral * r.vw);
+    r.oh = (unsigned)std::lround(s.peripheral * r.vh);
     r.fw = (unsigned)std::lround(r.sx * s.focusMultiplier * r.gw);
     r.fh = (unsigned)std::lround(r.sy * s.focusMultiplier * r.gh);
     r.row = Scaled(r.ow, s.dlssOuterScale);
@@ -857,6 +860,12 @@ Res Compute() {
     r.full = (double)r.gw * r.gh;
     return r;
 }
+
+// The view crop in the preview, the left eye: its temple side is on the left. Shares of the whole eye.
+float CropLeft() { return g.s.crop ? g.s.cropOuter / 100.0f : 0.0f; }
+float CropTop() { return g.s.crop ? g.s.cropTop / 100.0f : 0.0f; }
+// Where a focus area of `size` starts that stays inside the view.
+float Inside(float at, float size, float from, float kept) { return std::clamp(at, from, (std::max)(from, from + kept - size)); }
 
 // The rendered size and the view's when DLSS upscales, else the size alone. Barlow Condensed (the preview's labels) has
 // no arrow, so they pass their own separator.
@@ -887,7 +896,7 @@ void RefreshDlss() {
         add(DlssView::Focus, "Focus", "The sharp area you look at", &Settings::dlssFocusScale, s.dlssFocusPreset, r.fw, r.fh);
         add(DlssView::Peripheral, "Periphery", "The whole field of view", &Settings::dlssOuterScale, s.dlssOuterPreset, r.ow, r.oh);
     } else {
-        add(DlssView::Stereo, "Image", "The image of each eye", &Settings::dlssScale, s.dlssPreset, r.gw, r.gh);
+        add(DlssView::Stereo, "Image", "The image of each eye", &Settings::dlssScale, s.dlssPreset, r.vw, r.vh);
     }
 }
 
@@ -965,6 +974,10 @@ void BindModel(Rml::Context* ctx) {
     rs("rs_focus_y", [](const Settings& a, const Settings& b) { return Pct(a.focusY) != Pct(b.focusY); });
     rs("rs_fixed_x", [](const Settings& a, const Settings& b) { return Pct(a.fixedX) != Pct(b.fixedX); });
     rs("rs_fixed_y", [](const Settings& a, const Settings& b) { return Pct(a.fixedY) != Pct(b.fixedY); });
+    rs("rs_crop", [](const Settings& a, const Settings& b) {
+        return a.crop != b.crop || (b.crop && (a.cropTop != b.cropTop || a.cropBottom != b.cropBottom ||
+                                               a.cropOuter != b.cropOuter || a.cropInner != b.cropInner));
+    });
     rs("rs_csv", [](const Settings& a, const Settings& b) { return a.csvAlways != b.csvAlways; });
 
     // --- Settings. A fraction as an integer percentage; the slider writes the fraction. The setters skip the value
@@ -1158,6 +1171,18 @@ void BindModel(Rml::Context* ctx) {
     hotkey("shot_hotkey", &Settings::shotKey, "quad", "shot_key", kShotHotkey);
     toggle("gaze_overlay", [] { return g.s.overlay; }, [](bool on) { Set("debug", "overlay", on ? "1" : "0"); });
     toggle("warning_box", [] { return g.s.warningBox; }, [](bool on) { Set("log", "warning_box", on ? "1" : "0"); });
+    // --- View crop.
+    toggle("crop", [] { return g.s.crop; }, [](bool on) { Set("crop", "enabled", on ? "1" : "0"); });
+    auto side = [&](const char* name, int Settings::* field, const char* key) {
+        c.BindFunc(name, [field](Rml::Variant& v) { v = g.s.*field; }, [field, key](const Rml::Variant& v) {
+            const int p = (int)std::lround(VarFloat(v));
+            if (p != g.s.*field) Set("crop", key, std::to_string(p));
+        });
+    };
+    side("crop_top", &Settings::cropTop, "top");
+    side("crop_bottom", &Settings::cropBottom, "bottom");
+    side("crop_outer", &Settings::cropOuter, "outer");
+    side("crop_inner", &Settings::cropInner, "inner");
     // --- Tweaks.
     toggle("four_views", [] { return g.s.fourViews; }, [](bool on) { Set("debug", "mvr_four_views", on ? "3" : "0"); });
     toggle("mirrors_half", [] { return g.s.mirrorsHalf; }, [](bool on) { Set("quad", "mirrors_every", on ? "2" : "1"); });
@@ -1616,8 +1641,13 @@ void BindModel(Rml::Context* ctx) {
     });
     c.BindFunc("sharp_none", [](Rml::Variant& v) { v = g.s.smoothen >= 0.495f; });
     c.BindFunc("shifted", [](Rml::Variant& v) { const Res r = Compute(); v = std::fabs(r.offX) > 0.004f || std::fabs(r.offY) > 0.004f; });
-    c.BindFunc("focus_left", [](Rml::Variant& v) { const Res r = Compute(); v = Fmt("%.2f%%", 100 * (0.5f - r.offX / 2 - r.sx / 2)); });
-    c.BindFunc("focus_top", [](Rml::Variant& v) { const Res r = Compute(); v = Fmt("%.2f%%", 100 * (0.5f - r.offY / 2 - r.sy / 2)); });
+    c.BindFunc("focus_left", [](Rml::Variant& v) { const Res r = Compute(); v = Fmt("%.2f%%", 100 * Inside(0.5f - r.offX / 2 - r.sx / 2, r.sx, CropLeft(), g.s.KeptWidth())); });
+    c.BindFunc("focus_top", [](Rml::Variant& v) { const Res r = Compute(); v = Fmt("%.2f%%", 100 * Inside(0.5f - r.offY / 2 - r.sy / 2, r.sy, CropTop(), g.s.KeptHeight())); });
+    c.BindFunc("crop_l", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * CropLeft()); });
+    c.BindFunc("crop_r", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * (1 - g.s.KeptWidth() - CropLeft())); });
+    c.BindFunc("crop_t", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * CropTop()); });
+    c.BindFunc("crop_b", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * (1 - g.s.KeptHeight() - CropTop())); });
+    c.BindFunc("crop_kept", [](Rml::Variant& v) { v = Fmt("%.0f", 100 * g.s.KeptWidth() * g.s.KeptHeight()); });
     c.BindFunc("focus_w", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * Compute().sx); });
     c.BindFunc("focus_h", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * Compute().sy); });
     c.BindFunc("sharp_inset", [](Rml::Variant& v) { v = Fmt("%.2f%%", 100 * g.s.smoothen); });

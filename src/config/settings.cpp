@@ -129,6 +129,12 @@ Settings Read(const IniFile& ini) {
     s.gazeKey = ParseInt(ini.GetOr("debug", "gaze_key", ""), kGazeHotkey);
     s.gazeMod = ParseInt(ini.GetOr("debug", "gaze_modifier", ""), 0xA3);
     s.warningBox = ParseInt(ini.GetOr("log", "warning_box", ""), 1) != 0;
+    s.crop = ParseInt(ini.GetOr("crop", "enabled", ""), 0) != 0;
+    const auto side = [&ini](const char* key) { return (int)Clamp((float)ParseInt(ini.GetOr("crop", key, ""), 0), 0, 40); };
+    s.cropTop = side("top");
+    s.cropBottom = side("bottom");
+    s.cropOuter = side("outer");
+    s.cropInner = side("inner");
     s.overlay = ParseInt(ini.GetOr("debug", "overlay", ""), 0) != 0;
     s.mvr = ini.GetOr("mvr", "mode", "mvr") != "off";
     const std::string dlss = ini.GetOr("dlaa", "mode", "off");
@@ -330,6 +336,11 @@ const std::vector<KeyRef>& RestartKeys() {
         {"quad", "vertical_focus_section", "focus height"},
         {"quad", "horizontal_fixed_section", "focus width without eye tracking"},
         {"quad", "vertical_fixed_section", "focus height without eye tracking"},
+        {"crop", "enabled", "view crop on/off"},
+        {"crop", "top", "view crop at the top"},
+        {"crop", "bottom", "view crop at the bottom"},
+        {"crop", "outer", "view crop on the outer side"},
+        {"crop", "inner", "view crop on the inner side"},
         {"mvr", "mode", "Multi-View Rendering (MVR) on/off"},
         {"framegen", "mode", "frame generation"},
         {"dlaa", "mode", "DLSS or FSR"},
@@ -353,11 +364,13 @@ std::vector<std::string> ChangedRestartKeys(const IniFile& before, const IniFile
     // With the DLSS modes live, only turning DLSS off waits for a restart.
     const bool liveModes = LiveDlssModes(Read(before));
     const bool dlssOn = Read(now).dlss;
+    const bool cropped = Read(before).crop || Read(now).crop;  // its sides do nothing while it is off
     IniFile defaults;
     defaults.LoadText(DefaultIniText());
     for (const KeyRef& k : RestartKeys()) {
         if (!strcmp(k.section, "framegen") && !framegenWaits) continue;
         if (liveModes && !strcmp(k.section, "dlaa") && (strcmp(k.key, "mode") || dlssOn)) continue;
+        if (!cropped && !strcmp(k.section, "crop")) continue;
         // A missing key (an ini or a profile of an older version) is the default, but for a view's scale: that one
         // follows render_scale.
         std::string def, a, b;

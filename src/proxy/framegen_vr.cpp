@@ -440,11 +440,11 @@ bool Full(const float* b) { return !b || (b[0] == 0 && b[1] == 0 && b[2] == 1 &&
 Input TakeEye(Session& s, int e, const compose::Composed& image, Frame& out) {
     const compose::Layout& l = image.layout;
     const fgshare::Texture& tex = out.image[e]->tex;
-    if (image.image != s.source[e] || tex.w != l.gridW || tex.h != l.gridH || !Full(out.bounds[e]) || !out.posed) {
+    if (image.image != s.source[e] || tex.w != l.OutW() || tex.h != l.OutH() || !Full(out.bounds[e]) || !out.posed) {
         if (!std::exchange(g.misfitLogged, true))
             Log("Frame generation (OpenVR): the eye sent (%u x %u, %s bounds, %s pose) is not the composed one (%u x %u, "
                 "%s): no generated frames",
-                tex.w, tex.h, Full(out.bounds[e]) ? "full" : "partial", out.posed ? "a" : "no", l.gridW, l.gridH,
+                tex.w, tex.h, Full(out.bounds[e]) ? "full" : "partial", out.posed ? "a" : "no", l.OutW(), l.OutH(),
                 image.image == s.source[e] ? "the same texture" : "another texture");
         return Input::NoImage;
     }
@@ -454,12 +454,7 @@ Input TakeEye(Session& s, int e, const compose::Composed& image, Frame& out) {
     now.time = out.at.time;
     now.pose = PoseOf(eye);
     const float(&tan)[4] = g.tan[e];
-    std::copy(tan, tan + 4, now.tan);
-    const float perX = (tan[1] - tan[0]) / l.gridW, perY = (tan[2] - tan[3]) / l.gridH;
-    now.focusTan[0] = tan[0] + perX * l.x0;
-    now.focusTan[1] = tan[0] + perX * (l.x0 + l.focusW);
-    now.focusTan[2] = tan[2] - perY * l.y0;
-    now.focusTan[3] = tan[2] - perY * (l.y0 + l.focusH);
+    compose::ViewTangents(l, tan, now.tan, now.focusTan);
     const EyeRecord before = std::exchange(g.record[e], now);
 
     fginputs::View outer, focus;
@@ -472,8 +467,8 @@ Input TakeEye(Session& s, int e, const compose::Composed& image, Frame& out) {
 
     fgwarp::EyeSource& to = out.eye[e];
     to.colour = tex.ours;
-    to.w = l.gridW;
-    to.h = l.gridH;
+    to.w = l.OutW();
+    to.h = l.OutH();
     std::copy(tan, tan + 4, to.tan);
     to.pose = now.pose;
     to.before = before.pose;

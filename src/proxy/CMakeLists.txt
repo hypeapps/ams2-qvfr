@@ -81,6 +81,7 @@ add_library(qvfr_proxy SHARED
   cpu_isolation.cpp
   experiment.cpp
   vr_system.cpp
+  view_crop.cpp
   compose.cpp
   callers.cpp
   modern_vr.cpp

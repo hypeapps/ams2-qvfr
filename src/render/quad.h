@@ -20,7 +20,11 @@ namespace qvfr::quad {
 
 // How one eye's image is put together from outer and focus (the entry's composition, compose.h in the proxy).
 struct EyeLayout {
-    uint32_t gridW = 0, gridH = 0;          // output size (the SteamVR size)
+    uint32_t gridW = 0, gridH = 0;          // the view's size (the SteamVR size)
+    // A view crop: the output is the whole eye, black but for the view, which starts at cutX, cutY. 0 = the grid's size.
+    uint32_t fullW = 0, fullH = 0, cutX = 0, cutY = 0;
+    uint32_t OutW() const { return fullW ? fullW : gridW; }
+    uint32_t OutH() const { return fullH ? fullH : gridH; }
     uint32_t outerW = 0, outerH = 0;        // outer texture (the whole FOV)
     uint32_t focusTexW = 0, focusTexH = 0;  // focus texture (the window's image)
     uint32_t focusW = 0, focusH = 0;        // focus window in grid pixels
@@ -180,6 +184,7 @@ struct Info {
     uint32_t sceneOuterW = 0, sceneOuterH = 0, sceneFocusW = 0, sceneFocusH = 0;
     int src = SrcNone;
     uint32_t gridW = 0, gridH = 0, windowW = 0, windowH = 0;
+    uint32_t fullW = 0, fullH = 0, cutX = 0, cutY = 0;  // the whole eye, and where the left eye's grid starts in it
 };
 Info GetInfo();
 // How the focus views are drawn now (any thread, no lock): MVR off in the settings, NVIDIA's Multi-View Rendering,

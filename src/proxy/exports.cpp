@@ -23,6 +23,7 @@
 #include "compose.h"
 #include "experiment.h"
 #include "render.h"
+#include "view_crop.h"
 #include "vr_system.h"
 #include "frame.h"
 #include "framegen_vr.h"
@@ -266,6 +267,7 @@ void VR_CALLTYPE VR_Shutdown() {
     frame::OnShutdown();
     Guarded("LogCallStats", [] { LogCallStats(true); });
     render::Shutdown();
+    viewcrop::Shutdown();
     panel::Shutdown();
     hud::ShutdownVr();
     perf::Shutdown();

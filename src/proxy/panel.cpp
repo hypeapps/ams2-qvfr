@@ -1193,21 +1193,27 @@ panelui::Preview Preview() {
     if (QuadSession() && q.on && q.gridW && q.gridH && q.windowW && q.windowH) {
         const Config& c = Cfg();
         const bool follow = SwitchValue("follow_gaze") != 0;
-        auto place = [](float size, float shift) {
-            return std::clamp(0.5f - shift / 2 - size / 2, 0.0f, (std::max)(1 - size, 0.0f));
+        // In the whole eye, inside what a view crop leaves of it (from..to).
+        auto place = [](float size, float shift, float from, float to) {
+            return std::clamp(0.5f - shift / 2 - size / 2, from, (std::max)(to - size, from));
         };
+        const float w = (float)q.fullW, h = (float)q.fullH;
+        p.cropL = q.cutX / w;
+        p.cropT = q.cutY / h;
+        p.cropR = (q.fullW - q.cutX - q.gridW) / w;
+        p.cropB = (q.fullH - q.cutY - q.gridH) / h;
         p.show = true;
         p.head = "Quad views preview";
-        p.aspect = (float)q.gridH / (float)q.gridW;
-        p.areaW = (float)q.windowW / (float)q.gridW;
-        p.areaH = (float)q.windowH / (float)q.gridH;
-        p.areaX = place(p.areaW, follow ? c.focusOffsetX : c.fixedOffsetX);
-        p.areaY = place(p.areaH, follow ? c.focusOffsetY : c.fixedOffsetY);
+        p.aspect = h / w;
+        p.areaW = (float)q.windowW / w;
+        p.areaH = (float)q.windowH / h;
+        p.areaX = place(p.areaW, follow ? c.focusOffsetX : c.fixedOffsetX, p.cropL, 1 - p.cropR);
+        p.areaY = place(p.areaH, follow ? c.focusOffsetY : c.fixedOffsetY, p.cropT, 1 - p.cropB);
         p.sharp = nr::Smoothen(c.smoothen);
         p.outerDensity = (float)q.outerW / (float)q.gridW;
         p.focusDensity = (float)q.focusW / (float)q.windowW;
-        p.gridW = q.gridW;
-        p.gridH = q.gridH;
+        p.gridW = q.fullW;
+        p.gridH = q.fullH;
         p.outerW = q.sceneOuterW ? q.sceneOuterW : q.outerW;
         p.outerH = q.sceneOuterH ? q.sceneOuterH : q.outerH;
         p.focusW = q.sceneFocusW ? q.sceneFocusW : q.focusW;
