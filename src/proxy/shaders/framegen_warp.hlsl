@@ -20,6 +20,7 @@ cbuffer Warp : register(b0) {
     float4 hrot0, hrot1, hrot2;  // frame N's eye -> the frame before's (rows)
     float4 drift;         // xyz how far the eye moved on since frame N, in its own frame (m), w 1 on
     float4 look;          // x 1: the pixels read sharp
+    float4 content;       // the outer view's place in the eye (px: left, top, right, bottom), black around it
 };
 // PSPush, one view.
 cbuffer Push : register(b1) {
@@ -201,14 +202,14 @@ float distance_at(float2 q) {
     return distance_of(d);
 }
 float4 read(float2 at) {
-    at = clamp(at, float2(0.5, 0.5), size.xy - 0.5);
+    at = clamp(at, content.xy + 0.5, content.zw - 0.5);
     return colorIn.SampleLevel(linearClamp, at / size.xy, 0);
 }
 // Catmull-Rom in five bilinear reads, held to the four pixels around: a bilinear read between two pixels blurs them, and
 // every other frame blurred shows as a flicker of the detail.
 float4 read_sharp(float2 at) {
     float2 b = floor(at - 0.5) + 0.5, f = at - b;
-    if (look.x <= 0 || any(at < 2) || any(at > size.xy - 2) || all(min(f, 1 - f) < 0.02)) return read(at);
+    if (look.x <= 0 || any(at < content.xy + 2) || any(at > content.zw - 2) || all(min(f, 1 - f) < 0.02)) return read(at);
     float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
     float2 w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = 1 - w0 - w1 - w3, w12 = w1 + w2;
     float2 t0 = (b - 1) / size.xy, t3 = (b + 2) / size.xy, t12 = (b + w2 / w12) / size.xy;
@@ -559,6 +560,7 @@ Chosen PSChoose(float4 pos : SV_Position) {
 
 float4 PSWarp(float4 pos : SV_Position) : SV_Target0 {
     float2 q = pos.xy;
+    if (any(q < content.xy) || any(q > content.zw)) return colorIn.Load(int3(int2(q), 0));
     float2 fuv;
     int view = focus_weight(tangents(q), fuv) >= 0.5 ? 1 : 0;
     float4 edge;

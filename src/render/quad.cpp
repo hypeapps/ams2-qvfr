@@ -1702,16 +1702,18 @@ focus::Eye ProjectionWindowLocked(int i) {
 
 // Window center tangents of eye i (0 = left) as in the mbucchia layer: the gaze (NDC of the full projection, null =
 // none) plus the focus offsets, or straight ahead (plus the pre-M7 center_x/center_y tangents) plus the fixed offsets.
-// Offsets are NDC; the horizontal one is negated for the left eye, so + moves both windows away from the nose.
+// Offsets are NDC of the whole eye (wholeX, wholeY: its size over the view's); the horizontal one is negated for the left eye, so + moves both windows away from the nose.
 void WindowCenter(const focus::Eye& e, int i, const float* ndc, float& cx, float& cy) {
     const Config& c = Cfg();
+    const focus::Geometry& g = g_focus.geo;
+    const float wholeX = (float)g.fullW / g.gridW, wholeY = (float)g.fullH / g.gridH;
     const float mirror = i ? 1.0f : -1.0f;
     if (ndc) {
-        focus::NdcToTangent(e, ndc[0] + mirror * c.focusOffsetX, ndc[1] + c.focusOffsetY, cx, cy);
+        focus::NdcToTangent(e, ndc[0] + mirror * c.focusOffsetX * wholeX, ndc[1] + c.focusOffsetY * wholeY, cx, cy);
         return;
     }
-    cx = c.quadCenterX + mirror * c.fixedOffsetX * 0.5f * (e.r - e.l);
-    cy = c.quadCenterY + c.fixedOffsetY * 0.5f * (e.b - e.t);
+    cx = c.quadCenterX + mirror * c.fixedOffsetX * wholeX * 0.5f * (e.r - e.l);
+    cy = c.quadCenterY + c.fixedOffsetY * wholeY * 0.5f * (e.b - e.t);
 }
 
 // Grid pixels from the window edge to where the focus shows pixel for pixel (the larger axis with the mbucchia curve),
@@ -2523,6 +2525,10 @@ const char* ViewsLocked(int e, void* submitTex, EyeSrc& v) {
     EyeLayout& l = v.l;
     l.gridW = g.gridW;
     l.gridH = g.gridH;
+    l.fullW = g.fullW;
+    l.fullH = g.fullH;
+    l.cutX = g.eye[e].cutX;
+    l.cutY = g.eye[e].cutY;
     // The sizes the groups rendered at: their own with clones (M7.4), else the game's.
     if (!TexSize(outerTex, l.outerW, l.outerH) || !TexSize(focusTex, l.focusTexW, l.focusTexH)) {
         game->Release();
@@ -3614,7 +3620,7 @@ void AddStats(Stats& a, const Stats& b) {
 
 // Shot rectangles for the focus window of both eyes. Outer views cover the whole grid at the size outer L rendered at in
 // the latest frame (outer's own with clones, else the game's), so the window in them is (x0, y0, focusW, focusH) *
-// scale; the composed eye is the grid (focus in its window).
+// scale; the composed eye holds the grid (focus in its window) at the view crop's cut.
 void ShotRectsLocked(const focus::Eye* eye) {
     const focus::Geometry& g = g_focus.geo;
     const uint32_t ow = g_focus.outerOutW ? g_focus.outerOutW : g_focus.gameW;
@@ -3628,12 +3634,14 @@ void ShotRectsLocked(const focus::Eye* eye) {
         p.rw = (float)(g.focusW * sx);
         p.rh = (float)(g.focusH * sy);
         shots::Pair& f = g_shotPairs[3 + i];
-        f.rx = (float)e.x0;
-        f.ry = (float)e.y0;
+        f.rx = (float)(e.cutX + e.x0);
+        f.ry = (float)(e.cutY + e.y0);
         f.rw = (float)g.focusW;
         f.rh = (float)g.focusH;
         f.inset = SharpInsetLocked();
         shots::Pair& o = g_shotPairs[5 + i];
+        o.rx = (float)e.cutX;
+        o.ry = (float)e.cutY;
         o.rw = (float)g.gridW;
         o.rh = (float)g.gridH;
     }
@@ -3732,8 +3740,8 @@ void SetupLocked(const ReadViews& read, const Sizes* given = nullptr) {
         // views at its one size, so it gets the larger per axis.
         g_focus.outerW = SizePx(c.peripheralMultiplier * g.gridW);
         g_focus.outerH = SizePx(c.peripheralMultiplier * g.gridH);
-        g_focus.focusTexW = SizePx((double)c.focusMultiplier * secX * g.gridW);
-        g_focus.focusTexH = SizePx((double)c.focusMultiplier * secY * g.gridH);
+        g_focus.focusTexW = SizePx((double)c.focusMultiplier * std::min((double)secX * g.fullW, (double)g.gridW));
+        g_focus.focusTexH = SizePx((double)c.focusMultiplier * std::min((double)secY * g.fullH, (double)g.gridH));
         g_focus.gameW = std::max(g_focus.outerW, g_focus.focusTexW);
         g_focus.gameH = std::max(g_focus.outerH, g_focus.focusTexH);
     }
@@ -4767,6 +4775,10 @@ Info GetInfo() {
         i.gridH = g_focus.geo.gridH;
         i.windowW = g_focus.geo.focusW;
         i.windowH = g_focus.geo.focusH;
+        i.fullW = g_focus.geo.fullW;
+        i.fullH = g_focus.geo.fullH;
+        i.cutX = g_focus.geo.eye[0].cutX;
+        i.cutY = g_focus.geo.eye[0].cutY;
     });
     return i;
 }

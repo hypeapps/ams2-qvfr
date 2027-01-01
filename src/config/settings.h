@@ -40,6 +40,11 @@ struct Settings {
     float gazeHoldS = 0.6f;
     int gazeKey = kGazeHotkey, gazeMod = 0xA3, benchMod = 0xA3, shotMod = 0xA3;
     bool warningBox = true;
+    // [crop]: the sides of each eye the game does not render, percent 0..40 (restart); outer = the temple side.
+    bool crop = false;
+    int cropTop = 0, cropBottom = 0, cropOuter = 0, cropInner = 0;
+    float KeptWidth() const { return crop ? (100 - cropOuter - cropInner) / 100.0f : 1.0f; }
+    float KeptHeight() const { return crop ? (100 - cropTop - cropBottom) / 100.0f : 1.0f; }
     bool overlay = false;  // [debug] overlay: the gaze and the blend edges drawn in the game
     // [mvr] (docs/mvr.md): Multi-View Rendering of the focus views in outer's passes; the proxy picks the way
     bool mvr = true;                 // mode=mvr or instancing, anything but off (restart)

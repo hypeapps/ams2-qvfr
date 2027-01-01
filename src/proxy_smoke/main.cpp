@@ -31,6 +31,8 @@
 //                                     (focus matching outer, moved, uniform outer, black focus; the WARNING after a
 //                                     mismatch in a row, the stats lines, the game's compute state restored)
 //   --focus-geometry                  without SteamVR: focus window placement for a gaze point (Dream Air frusta)
+//   --view-crop                       without SteamVR and without the proxy DLL: the size, the projection and the padded
+//                                     eyes with a view crop, on a made-up headset and a WARP device (view_crop_smoke.cpp)
 //   --focus-cull                      without SteamVR: focus culling's frustum block math on a synthetic engine block
 //   --perf-wine                       without SteamVR: the performance overlay's Linux sources under Wine (/proc/stat,
 //                                     amdgpu's files); outside Wine it passes without testing
@@ -167,6 +169,7 @@
 #include "dlaa.h"
 #include "ini_config.h"
 #include "compose.h"
+#include "view_crop.h"
 
 int RunSunFx();  // sun_fx_smoke.cpp
 bool g_smokeInstancing = false;  // smoke_device.h
@@ -187,6 +190,7 @@ int RunMvrMotion();  // mvr_motion_smoke.cpp
 int RunMvrLock();    // mvr_lock_smoke.cpp
 int RunFramegenInputs();  // framegen_inputs_smoke.cpp
 int RunFramegenWarp();  // framegen_warp_smoke.cpp
+int RunViewCrop();      // view_crop_smoke.cpp
 int RunFramegenHeadset(int argc, char** argv);  // framegen_headset.cpp
 int RunFramegenOpenVr(int argc, char** argv);   // framegen_openvr_headset.cpp
 int RunFramegenReplay(const char* file, const char* outFolder);  // framegen_replay.cpp
@@ -793,6 +797,77 @@ int RunCompose() {
         readOk &= qvfr::compose::Draw(ctx, 0, outer, focus, lb) == nullptr;
         cases += 4;
     }
+    // A view crop: the same pixels at the cut of a larger output, black around them; the overlay's gaze too. An image
+    // without a composition fills the same place, from its own bounds.
+    bool cropOk = true;
+    {
+        auto image = [&](ID3D11Texture2D* t, D3D11_TEXTURE2D_DESC& d) {
+            std::vector<uint32_t> out;
+            if (!t) return out;
+            t->GetDesc(&d);
+            D3D11_TEXTURE2D_DESC s = d;
+            s.Usage = D3D11_USAGE_STAGING;
+            s.BindFlags = 0;
+            s.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* staging = nullptr;
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (FAILED(dev->CreateTexture2D(&s, nullptr, &staging))) return out;
+            ctx->CopyResource(staging, t);
+            if (SUCCEEDED(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m))) {
+                out.resize((size_t)d.Width * d.Height);
+                for (uint32_t y = 0; y < d.Height; ++y)
+                    memcpy(&out[(size_t)y * d.Width], (const uint8_t*)m.pData + (size_t)y * m.RowPitch, d.Width * 4);
+                ctx->Unmap(staging, 0);
+            }
+            staging->Release();
+            return out;
+        };
+        qvfr::compose::Layout plainL = l;
+        plainL.overlay = true;
+        plainL.gazeMode = 1;
+        plainL.gazeX = plainL.gazeY = 100.5f;
+        qvfr::compose::Layout cropL = plainL;
+        cropL.fullW = 1280;
+        cropL.fullH = 960;
+        cropL.cutX = 200;
+        cropL.cutY = 72;
+        D3D11_TEXTURE2D_DESC a{}, b{}, p{}, q{};
+        const auto before = image(qvfr::compose::Draw(ctx, 0, outer, focus, plainL), a);
+        ID3D11Texture2D* whole = qvfr::compose::Draw(ctx, 0, outer, focus, cropL);
+        const auto cropped = image(whole, b);
+        const bool known = qvfr::compose::IsOutput(0, whole) && !qvfr::compose::IsOutput(0, outer);
+        // The right half of an image: red grows by 1 every two pixels, so its first column is 128.
+        ID3D11Texture2D* ramp = nullptr;
+        make(512, 384, [](uint32_t x, uint32_t) { return 0xFF000000u | x / 2; }, rtSrv, &ramp);
+        const float half[4] = {0.5f, 0, 1, 1};
+        const auto padded = image(ramp ? qvfr::compose::Pad(ctx, 0, ramp, half, cropL) : nullptr, p);
+        qvfr::compose::Composed last;
+        const bool noneTaken = !qvfr::compose::TakeLast(0, last);
+        uint64_t wrong = 0, notBlack = 0, padWrong = 0;
+        cropOk = known && noneTaken && !before.empty() && !cropped.empty() && !padded.empty() && a.Width == 1024 &&
+                 b.Width == 1280 && b.Height == 960 && p.Width == 1280;
+        for (uint32_t y = 0; cropOk && y < b.Height; ++y)
+            for (uint32_t x = 0; x < b.Width; ++x) {
+                const uint32_t gx = x - cropL.cutX, gy = y - cropL.cutY;  // wraps outside
+                const uint32_t c = cropped[(size_t)y * b.Width + x], d = padded[(size_t)y * p.Width + x];
+                if (gx >= cropL.gridW || gy >= cropL.gridH) {
+                    notBlack += c != 0xFF000000u || d != 0xFF000000u;
+                    continue;
+                }
+                wrong += c != before[(size_t)gy * a.Width + gx];
+                padWrong += std::abs((int)(d & 255) - (int)(128 + gx / 8)) > 2;
+            }
+        cropOk &= !wrong && !notBlack && !padWrong;
+        // A cut that does not fit is refused; without a crop the output is the grid's size again.
+        cropL.cutX = 300;
+        cropOk &= !qvfr::compose::Draw(ctx, 0, outer, focus, cropL);
+        cropOk &= image(qvfr::compose::Draw(ctx, 0, outer, focus, plainL), q) == before;
+        printf("View crop %s: %llu pixels differ from the uncropped composition, %llu outside not black, %llu of the padded "
+               "image wrong, output known %d, no composition handed on %d\n",
+               cropOk ? "ok" : "WRONG", (unsigned long long)wrong, (unsigned long long)notBlack,
+               (unsigned long long)padWrong, known, noneTaken);
+        if (ramp) ramp->Release();
+    }
     // Debug overlay: the gaze dot and the outlines of the margin and sharp edges, the rest unchanged.
     bool overlayOk = false;
     {
@@ -942,7 +1017,7 @@ int RunCompose() {
     dev->Release();
     bool ok = readOk && stateOk && od.Width == l.gridW && od.Height == l.gridH &&
               od.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS && inner && outside && band && !innerBad && !outsideBad &&
-              !bandBad && !warnings && overlayOk && filterOk;
+              !bandBad && !warnings && overlayOk && filterOk && cropOk;
     printf("Compose check %s: outputs %p/%p (%u x %u fmt %d), state restored %d, %d layouts, pixels wrong: focus %llu of "
            "%llu, outer %llu of %llu, blend band %llu of %llu; overlay %s; debug layer %s, %d warnings\n",
            ok ? "OK" : "FAILED", (void*)out[0], (void*)out[1], od.Width, od.Height, (int)od.Format, stateOk, cases,
@@ -1222,6 +1297,40 @@ int RunGeometry() {
     b = place(1, cx, cy);
     const float px = (g.eye[0].r - g.eye[0].l) / g.gridW;
     expect(std::fabs(a.fl - b.fl) <= px && std::fabs(a.fb - b.fb) <= px, "one gaze direction: same window in both eyes");
+    // The view crop: both eyes' views are as large, the sides mirrored, the density and the focus window's size kept, and a
+    // direction's gaze leads to the same window tangents as without it.
+    {
+        qvfr::focus::Views full;
+        full.gridW = g.gridW;
+        full.gridH = g.gridH;
+        for (int i = 0; i < 2; ++i) full.eye[i] = {fr[i][0], fr[i][1], fr[i][2], fr[i][3]};
+        const qvfr::focus::Views v = qvfr::viewcrop::Crop(full, {15, 5, 20, 10});
+        expect(v.fullW == 6048 && v.fullH == 5072 && v.gridW == 4234 && v.gridH == 4058, "view crop: the kept size");
+        expect(v.eye[0].cutX == 1210 && v.eye[1].cutX == 604 && v.eye[0].cutY == 760 && v.eye[1].cutY == 760,
+               "view crop: outer is the left eye's left and the right eye's right");
+        qvfr::focus::Geometry whole, part;
+        expect(qvfr::focus::Compute(full, 0.35f, 0.35f, 0, 0, "Test", whole) &&
+                   qvfr::focus::Compute(v, 0.35f, 0.35f, 0, 0, "Test", part) && part.focusW == whole.focusW &&
+                   part.focusH == whole.focusH, "view crop: the focus window keeps its size");
+        for (int i = 0; i < 2; ++i) {
+            const qvfr::focus::Frustum &p = full.eye[i], &q = v.eye[i];
+            expect(same((q.r - q.l) / v.gridW * 1000, (p.r - p.l) / full.gridW * 1000) &&
+                       same((q.b - q.t) / v.gridH * 1000, (p.b - p.t) / full.gridH * 1000), "view crop: the density stays");
+            expect(std::fabs(q.b - (p.b - 0.15f * (p.b - p.t))) < 1e-3f && std::fabs(q.t - (p.t + 0.05f * (p.b - p.t))) < 1e-3f,
+                   "view crop: top is the upper edge");
+            float at[2] = {ndc[i][0], ndc[i][1]};
+            qvfr::viewcrop::ToCropped(v, i, at);
+            qvfr::focus::NdcToTangent(part.eye[i], at[0], at[1], cx, cy);
+            expect(std::fabs(cx - 0.3f) < 1e-4f && std::fabs(cy + 0.2f) < 1e-4f, "view crop: the gaze's direction stays");
+            qvfr::focus::Eye w = whole.eye[i], c = part.eye[i];
+            qvfr::focus::Place(whole, w, 0.3f, -0.2f);
+            qvfr::focus::Place(part, c, cx, cy);
+            expect(std::abs((int)(c.x0 + c.cutX) - (int)w.x0) <= 1 && std::abs((int)(c.y0 + c.cutY) - (int)w.y0) <= 1,
+                   "view crop: the window at the same place of the eye");
+        }
+        const qvfr::focus::Views most = qvfr::viewcrop::Crop(full, {90, 90, 90, 90});
+        expect(most.gridW >= full.gridW / 5 - 4 && most.gridH >= full.gridH / 5 - 4, "view crop: a fifth stays at least");
+    }
     printf("Geometry check %s: %d wrong; gaze (0.3, -0.2): left window (%u, %u) tangents l %.5f b %.5f, right (%u, %u) "
            "l %.5f b %.5f\n",
            bad ? "FAILED" : "OK", bad, a.x0, a.y0, a.fl, a.fb, b.x0, b.y0, b.fl, b.fb);
@@ -3944,6 +4053,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--quad-compose")) composeTest = true;
         else if (!strcmp(argv[i], "--image-check")) imageCheckTest = true;
         else if (!strcmp(argv[i], "--focus-geometry")) return RunGeometry();
+        else if (!strcmp(argv[i], "--view-crop")) return RunViewCrop();
         else if (!strcmp(argv[i], "--focus-cull")) return RunFocusCull();
         else if (!strcmp(argv[i], "--perf-wine")) return RunPerfWine();
         else if (!strcmp(argv[i], "--fwd-rec")) {

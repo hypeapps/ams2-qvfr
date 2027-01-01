@@ -30,8 +30,10 @@ struct Constants {
     float gazeX, gazeY, gazeMode, overlay;
     float smoothen, legacyEdge, exact, filterKind;
     float filterStepX, filterStepY, filterStrength, pad;
+    float originX, originY, pad2[2];
+    float outerUv[4];
 };
-static_assert(sizeof(Constants) == 80);
+static_assert(sizeof(Constants) == 112);
 
 struct Pipeline {
     ID3D11Device* dev = nullptr;  // referenced: the objects below belong to it
@@ -47,6 +49,7 @@ struct Output {
     ID3D11Texture2D* tex = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
     D3D11_TEXTURE2D_DESC desc{};
+    uint32_t cutX = 0, cutY = 0;  // where the grid starts in it
     bool logged = false;
     bool failed = false;  // creation failed for desc: not retried every Submit
 };
@@ -193,19 +196,20 @@ bool EnsurePipeline(ID3D11Device* dev) {
     return true;
 }
 
-bool EnsureOutput(int eye, const Layout& l, DXGI_FORMAT fmt) {
+bool EnsureOutput(ID3D11DeviceContext* ctx, int eye, const Layout& l, DXGI_FORMAT fmt) {
     Output& o = g_out[eye];
     g_last[eye] = Composed{};
-    if (o.tex && (o.desc.Width != l.gridW || o.desc.Height != l.gridH || o.desc.Format != fmt)) {
+    if (o.tex && (o.desc.Width != l.OutW() || o.desc.Height != l.OutH() || o.desc.Format != fmt ||
+                  o.cutX != l.cutX || o.cutY != l.cutY)) {
         SafeRelease(o.rtv);
         SafeRelease(o.tex);
         o = Output{};
     }
     if (o.tex) return true;
-    if (o.failed && o.desc.Width == l.gridW && o.desc.Height == l.gridH && o.desc.Format == fmt) return false;
+    if (o.failed && o.desc.Width == l.OutW() && o.desc.Height == l.OutH() && o.desc.Format == fmt) return false;
     D3D11_TEXTURE2D_DESC d{};
-    d.Width = l.gridW;
-    d.Height = l.gridH;
+    d.Width = l.OutW();
+    d.Height = l.OutH();
     d.MipLevels = 1;
     d.ArraySize = 1;
     d.Format = fmt;
@@ -229,6 +233,11 @@ bool EnsureOutput(int eye, const Layout& l, DXGI_FORMAT fmt) {
     }
     o.desc = d;
     o.failed = false;
+    o.cutX = l.cutX;
+    o.cutY = l.cutY;
+    // Once: with a view crop nothing ever draws outside the grid.
+    const float black[4] = {0, 0, 0, 1};
+    ctx->ClearRenderTargetView(o.rtv, black);
     Log("Compose: %s eye output %p, %u x %u fmt %d (views fmt %d)", eye ? "right" : "left", (void*)o.tex, d.Width,
         d.Height, (int)fmt, (int)ViewFormat(fmt));
     return true;
@@ -348,6 +357,41 @@ void Restore(ID3D11DeviceContext* c, State& s) {
     SafeRelease(s.dss);
 }
 
+// Draws the grid of `l` into the eye's output with `k`; the pipeline stays ours until Restore(ctx, g_state).
+bool Render(ID3D11DeviceContext* ctx, int eye, const Layout& l, const Constants& k, ID3D11ShaderResourceView* const (&srv)[2],
+            ID3D11PixelShader* ps) {
+    D3D11_MAPPED_SUBRESOURCE m{};
+    const HRESULT hr = ctx->Map(g_p.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    if (FAILED(hr)) {
+        Fail(eye, SiteMap, "cannot map the constant buffer (0x%08lX)", (unsigned long)hr);
+        return false;
+    }
+    memcpy(m.pData, &k, sizeof(k));
+    ctx->Unmap(g_p.cb, 0);
+
+    Save(ctx, g_state);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(g_p.vs, nullptr, 0);
+    ctx->HSSetShader(nullptr, nullptr, 0);
+    ctx->DSSetShader(nullptr, nullptr, 0);
+    ctx->GSSetShader(nullptr, nullptr, 0);
+    ctx->PSSetShader(ps, nullptr, 0);
+    ctx->OMSetRenderTargets(1, &g_out[eye].rtv, nullptr);  // first, so no source stays bound as a render target
+    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    ctx->OMSetDepthStencilState(nullptr, 0);
+    ctx->RSSetState(nullptr);
+    const D3D11_VIEWPORT vp = {(float)l.cutX, (float)l.cutY, (float)l.gridW, (float)l.gridH, 0, 1};
+    ctx->RSSetViewports(1, &vp);
+    ctx->PSSetShaderResources(0, 2, srv);
+    ctx->PSSetSamplers(0, 1, &g_p.sampler);
+    ctx->PSSetConstantBuffers(0, 1, &g_p.cb);
+    ctx->Draw(3, 0);
+    return true;
+}
+
+bool Fits(const Layout& l) { return l.gridW && l.gridH && l.cutX + l.gridW <= l.OutW() && l.cutY + l.gridH <= l.OutH(); }
+
 }  // namespace
 
 ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer, ID3D11Texture2D* focus,
@@ -368,7 +412,7 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
              od.SampleDesc.Count, fd.SampleDesc.Count, (int)od.Format, (int)fd.Format);
         return nullptr;
     }
-    if (!l.gridW || !l.gridH || l.x0 + l.focusW > l.gridW || l.y0 + l.focusH > l.gridH) {
+    if (!Fits(l) || l.x0 + l.focusW > l.gridW || l.y0 + l.focusH > l.gridH) {
         Fail(eye, SiteWindow, "focus window (%u, %u) %u x %u does not fit the grid %u x %u", l.x0, l.y0, l.focusW,
              l.focusH, l.gridW, l.gridH);
         return nullptr;
@@ -378,44 +422,19 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
     if (!dev) return nullptr;
     bool ready = EnsurePipeline(dev);
     dev->Release();  // the pipeline holds its own reference
-    if (!ready || !EnsureOutput(eye, l, od.Format)) return nullptr;
+    if (!ready || !EnsureOutput(ctx, eye, l, od.Format)) return nullptr;
     ID3D11ShaderResourceView* srv[2] = {SourceView(ctx, eye, 0, outer, od), SourceView(ctx, eye, 1, focus, fd)};
     if (!srv[0] || !srv[1]) return nullptr;
-    D3D11_MAPPED_SUBRESOURCE m{};
-    HRESULT hr = ctx->Map(g_p.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
-    if (FAILED(hr)) {
-        Fail(eye, SiteMap, "cannot map the constant buffer (0x%08lX)", (unsigned long)hr);
-        return nullptr;
-    }
     const bool exact = l.focusTexW == l.focusW && l.focusTexH == l.focusH;
     const Constants k = {(float)l.gridW,  (float)l.gridH,     (float)l.x0,         (float)l.y0,
                          (float)l.focusW, (float)l.focusH,    l.marginPx,          l.featherPx > 0 ? l.featherPx : 1e-3f,
                          l.gazeX,         l.gazeY,            (float)l.gazeMode,   l.overlay ? 1.0f : 0.0f,
                          l.smoothen,      l.legacyEdge ? 1.0f : 0.0f, exact ? 1.0f : 0.0f, (float)l.filter,
                          1.0f / (float)std::min(l.focusW, l.focusTexW), 1.0f / (float)std::min(l.focusH, l.focusTexH),
-                         l.filterStrength, 0.0f};
-    memcpy(m.pData, &k, sizeof(k));
-    ctx->Unmap(g_p.cb, 0);
-
+                         l.filterStrength, 0.0f,
+                         (float)l.cutX,   (float)l.cutY,      {},                  {0, 0, 1, 1}};
+    if (!Render(ctx, eye, l, k, srv, l.filter ? g_p.filterPs : g_p.ps)) return nullptr;
     Output& o = g_out[eye];
-    Save(ctx, g_state);
-    ctx->IASetInputLayout(nullptr);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(g_p.vs, nullptr, 0);
-    ctx->HSSetShader(nullptr, nullptr, 0);
-    ctx->DSSetShader(nullptr, nullptr, 0);
-    ctx->GSSetShader(nullptr, nullptr, 0);
-    ctx->PSSetShader(l.filter ? g_p.filterPs : g_p.ps, nullptr, 0);
-    ctx->OMSetRenderTargets(1, &o.rtv, nullptr);  // first, so no source stays bound as a render target
-    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-    ctx->OMSetDepthStencilState(nullptr, 0);
-    ctx->RSSetState(nullptr);
-    const D3D11_VIEWPORT vp = {0, 0, (float)l.gridW, (float)l.gridH, 0, 1};
-    ctx->RSSetViewports(1, &vp);
-    ctx->PSSetShaderResources(0, 2, srv);
-    ctx->PSSetSamplers(0, 1, &g_p.sampler);
-    ctx->PSSetConstantBuffers(0, 1, &g_p.cb);
-    ctx->Draw(3, 0);
     // Image check over the shown focus window, while the sources are bound only as shader resources.
     {
         const float mg = l.marginPx, shownW = l.focusW - 2 * mg, shownH = l.focusH - 2 * mg;
@@ -447,6 +466,53 @@ ID3D11Texture2D* Draw(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* outer,
             (fd.BindFlags & D3D11_BIND_SHADER_RESOURCE) ? "yes" : "no", (void*)o.tex, l.x0, l.y0, l.marginPx, edge);
     }
     return o.tex;
+}
+
+ID3D11Texture2D* Pad(ID3D11DeviceContext* ctx, int eye, ID3D11Texture2D* image, const float (&bounds)[4], const Layout& l) {
+    if (!ctx || !image || eye < 0 || eye > 1 || !Fits(l)) return nullptr;
+    D3D11_TEXTURE2D_DESC d{};
+    image->GetDesc(&d);
+    if (d.SampleDesc.Count != 1) {
+        Fail(eye, SiteFormat, "%s eye image to pad: %u samples (expected one)", eye ? "right" : "left", d.SampleDesc.Count);
+        return nullptr;
+    }
+    ID3D11Device* dev = nullptr;
+    ctx->GetDevice(&dev);
+    if (!dev) return nullptr;
+    const bool ready = EnsurePipeline(dev);
+    dev->Release();
+    if (!ready || !EnsureOutput(ctx, eye, l, d.Format)) return nullptr;
+    ID3D11ShaderResourceView* const srv[2] = {SourceView(ctx, eye, 0, image, d), nullptr};
+    if (!srv[0]) return nullptr;
+    Constants k{};  // a focus window of one pixel far outside: no focus, no overlay
+    k.gridW = (float)l.gridW;
+    k.gridH = (float)l.gridH;
+    k.x0 = k.y0 = -65536;
+    k.focusW = k.focusH = 1;
+    k.originX = (float)l.cutX;
+    k.originY = (float)l.cutY;
+    k.outerUv[0] = bounds[0];
+    k.outerUv[1] = bounds[1];
+    k.outerUv[2] = bounds[2] - bounds[0];
+    k.outerUv[3] = bounds[3] - bounds[1];
+    if (!Render(ctx, eye, l, k, srv, g_p.ps)) return nullptr;
+    Restore(ctx, g_state);
+    return g_out[eye].tex;
+}
+
+bool IsOutput(int eye, const void* texture) { return texture && g_out[eye].tex == texture; }
+
+void ViewTangents(const Layout& l, const float (&out)[4], float (&view)[4], float (&focus)[4]) {
+    const float perX = (out[1] - out[0]) / l.OutW(), perY = (out[2] - out[3]) / l.OutH();
+    const auto part = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h, float (&t)[4]) {
+        t[0] = out[0] + perX * x;
+        t[1] = out[0] + perX * (x + w);
+        t[2] = out[2] - perY * y;
+        t[3] = out[2] - perY * (y + h);
+    };
+    part(l.cutX, l.cutY, l.gridW, l.gridH, view);
+    if (l.OutW() == l.gridW && l.OutH() == l.gridH) memcpy(view, out, sizeof(view));
+    part(l.cutX + l.x0, l.cutY + l.y0, l.focusW, l.focusH, focus);
 }
 
 bool TakeLast(int eye, Composed& out) {

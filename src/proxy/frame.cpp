@@ -31,6 +31,7 @@
 #include "nr.h"
 #include "perf.h"
 #include "quad.h"
+#include "view_crop.h"
 #include "runtime.h"
 #include "sysinfo.h"
 #include "xr_layer.h"
@@ -108,6 +109,13 @@ void XrGaze(modern::Gaze& g) {
     constexpr double kRadToDeg = 57.29577951308232;
     g.degX = (float)(std::atan2(x.dir[0], -x.dir[2]) * kRadToDeg);
     g.degY = (float)(std::atan2(x.dir[1], -x.dir[2]) * kRadToDeg);
+}
+
+// This frame's focus window from the gaze (g_cur.gaze holds it in NDC of the runtime's whole eyes).
+quad::FrameWindow WindowOf(const modern::Gaze& gaze, bool benchmark) {
+    modern::Gaze g = gaze;
+    viewcrop::AdjustGaze(g.ndcL, g.ndcR);
+    return quad::SetGaze(g.ok, g.ndcL, g.ndcR, benchmark);
 }
 
 // ---------------------------------------------------------------- proxy frame data
@@ -1232,7 +1240,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         g_cur.frozen = g_frozen;
         // The gaze places this frame's focus window (DFR) and the overlay's gaze point; after the hotkeys, so a
         // benchmark that starts now already has the window at the center.
-        g_cur.window = quad::SetGaze(g_cur.gaze.ok, g_cur.gaze.ndcL, g_cur.gaze.ndcR, g_bench != Bench::Idle);
+        g_cur.window = WindowOf(g_cur.gaze, g_bench != Bench::Idle);
         diag::OnFrame(gazeSource, g_cur.gaze.ok, g_cur.window.src);
 
         if (g_frozen) {
@@ -1257,7 +1265,7 @@ void OnEyeGroups() {
     Guarded("eye groups (gaze)", [&] {
         std::lock_guard lock(g_mutex);
         XrGaze(g_cur.gaze);
-        g_cur.window = quad::SetGaze(g_cur.gaze.ok, g_cur.gaze.ndcL, g_cur.gaze.ndcR, g_bench != Bench::Idle);
+        g_cur.window = WindowOf(g_cur.gaze, g_bench != Bench::Idle);
     });
 }
 

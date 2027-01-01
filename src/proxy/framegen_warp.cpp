@@ -30,9 +30,9 @@ using Microsoft::WRL::ComPtr;
 
 // The cbuffers of framegen_warp.hlsl.
 struct WarpCb {
-    float outTan[4], outerTan[4], focusTan[4], size[4], focus[4], jit[4], thr[4], pushInfo[4], hist[4], hrot[3][4], drift[4], look[4];
+    float outTan[4], outerTan[4], focusTan[4], size[4], focus[4], jit[4], thr[4], pushInfo[4], hist[4], hrot[3][4], drift[4], look[4], content[4];
 };
-static_assert(sizeof(WarpCb) == 14 * 16);
+static_assert(sizeof(WarpCb) == 15 * 16);
 struct PushCb {
     float scale[4], viewTan[4], prevTan[4], viewSize[4], hm[3][4];
 };
@@ -317,6 +317,12 @@ void SetWarp(ID3D11DeviceContext* c, const EyeSource& s, const ViewSource* focus
     memcpy(k.drift, s.drift, sizeof(s.drift));
     k.drift[3] = s.drift[0] || s.drift[1] || s.drift[2] ? 1.0f : 0.0f;
     k.look[0] = g_useSharp ? 1.0f : 0.0f;
+    // The outer view's place in the eye, whole pixels: with a view crop the eye is black around it.
+    const float perX = (float)s.w / (s.tan[1] - s.tan[0]), perY = (float)s.h / (s.tan[2] - s.tan[3]);
+    k.content[0] = std::clamp(std::round((s.outer.tan[0] - s.tan[0]) * perX), 0.0f, (float)s.w);
+    k.content[1] = std::clamp(std::round((s.tan[2] - s.outer.tan[2]) * perY), 0.0f, (float)s.h);
+    k.content[2] = std::clamp(std::round((s.outer.tan[1] - s.tan[0]) * perX), 0.0f, (float)s.w);
+    k.content[3] = std::clamp(std::round((s.tan[2] - s.outer.tan[3]) * perY), 0.0f, (float)s.h);
     c->UpdateSubresource(g_p.warpCb.Get(), 0, nullptr, &k, 0, 0);
 }
 

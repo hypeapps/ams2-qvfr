@@ -15,8 +15,10 @@ bool Compute(const Views& v, float sizeX, float sizeY, float cx, float cy, const
         Log("%s: SteamVR size %u x %u is not usable", who, g.gridW, g.gridH);
         return false;
     }
-    g.focusW = std::max(16u, (uint32_t)std::lround(sizeX * g.gridW));
-    g.focusH = std::max(16u, (uint32_t)std::lround(sizeY * g.gridH));
+    g.fullW = v.fullW ? v.fullW : v.gridW;
+    g.fullH = v.fullH ? v.fullH : v.gridH;
+    g.focusW = std::max(16u, (uint32_t)std::lround(sizeX * g.fullW));
+    g.focusH = std::max(16u, (uint32_t)std::lround(sizeY * g.fullH));
     g.focusW = std::min(g.focusW, g.gridW);
     g.focusH = std::min(g.focusH, g.gridH);
 
@@ -26,6 +28,8 @@ bool Compute(const Views& v, float sizeX, float sizeY, float cx, float cy, const
         e.r = v.eye[i].r;
         e.t = v.eye[i].t;
         e.b = v.eye[i].b;
+        e.cutX = v.eye[i].cutX;
+        e.cutY = v.eye[i].cutY;
         if (!(e.r > e.l) || !(e.b > e.t)) {
             Log("%s: unexpected projection (%s eye) l %.5f r %.5f t %.5f b %.5f", who, i ? "right" : "left", e.l, e.r, e.t,
                 e.b);

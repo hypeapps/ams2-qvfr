@@ -127,6 +127,9 @@ struct Config {
     float gazeHoldS = 0.6f;           // quad: invalid gaze: the last valid one for this long, then the fixed center
     bool quadCompose = true;          // quad: the proxy composes outer and focus into one grid-size image per eye (M4.4)
     int quadMarginPx = 0;             // quad: hidden band at the focus edge (guard band), grid pixels; not in mbucchia
+    // [crop] (view_crop.h): the sides of each eye the game does not render, percent of the eye's width or height, 0..40.
+    bool crop = false;
+    int cropTop = 0, cropBottom = 0, cropOuter = 0, cropInner = 0;  // outer = the temple side, inner = the nose side
     // Pre-M7 keys, still read with a warning: focus_size (sets the sections and peripheral_multiplier when those are
     // not given), center_x/center_y (tangents added to the fixed center) and feather_px (the old edge curve).
     float quadCenterX = 0.0f;

@@ -587,6 +587,10 @@
                     </div>
                     <div class="preview">
                         <div class="canvas" data-style-height="canvas_h" data-style-decorator="outer_lines">
+                            <div class="crop" style="left: 0; top: 0; width: 100%;" data-style-height="crop_t"/>
+                            <div class="crop" style="left: 0; bottom: 0; width: 100%;" data-style-height="crop_b"/>
+                            <div class="crop" style="left: 0; top: 0; height: 100%;" data-style-width="crop_l"/>
+                            <div class="crop" style="right: 0; top: 0; height: 100%;" data-style-width="crop_r"/>
                             <div class="clabel">OUTER {{ outer_density }}<span class="lpx">{{ outer_size }} px</span></div>
                             <div class="fov-focus" data-style-left="focus_left" data-style-top="focus_top" data-style-width="focus_w"
                                  data-style-height="focus_h" data-style-decorator="focus_lines">
@@ -709,6 +713,54 @@
                             <div class="slider"><div class="rail"><div class="fill" data-style-width="(smoothen / 50 * 100) + '%'"/></div><input type="range" min="0" max="50" step="1" data-value="smoothen"/></div>
                             <div class="value"><span class="num">{{ smoothen }}</span><span class="unit">%</span></div>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="chead"><span class="ctitle">View crop</span><span class="icon"></span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Crop the view <span class="tag" data-if="rs_crop">Game restart needed</span></div>
+                            <div class="desc">The game stops rendering the edges of the view, such as the ones your headset hides. The headset shows black there, the rest stays as sharp</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="crop"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                    <div class="panels" data-if="crop">
+                        <div class="panel">
+                            <div class="name">Height</div>
+                            <div class="desc">In % of the eye's height</div>
+                            <div class="prrow">
+                                <div class="prname">Top</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="(crop_top / 40 * 100) + '%'"/></div><input type="range" min="0" max="40" step="1" data-value="crop_top"/></div>
+                                <div class="value"><span class="num">{{ crop_top }}</span><span class="unit">%</span></div>
+                            </div>
+                            <div class="prrow">
+                                <div class="prname">Bottom</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="(crop_bottom / 40 * 100) + '%'"/></div><input type="range" min="0" max="40" step="1" data-value="crop_bottom"/></div>
+                                <div class="value"><span class="num">{{ crop_bottom }}</span><span class="unit">%</span></div>
+                            </div>
+                        </div>
+                        <div class="panel">
+                            <div class="name">Width</div>
+                            <div class="desc">Outer is the temple side, inner the nose side</div>
+                            <div class="prrow">
+                                <div class="prname">Outer</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="(crop_outer / 40 * 100) + '%'"/></div><input type="range" min="0" max="40" step="1" data-value="crop_outer"/></div>
+                                <div class="value"><span class="num">{{ crop_outer }}</span><span class="unit">%</span></div>
+                            </div>
+                            <div class="prrow">
+                                <div class="prname">Inner</div>
+                                <div class="slider"><div class="rail"><div class="fill" data-style-width="(crop_inner / 40 * 100) + '%'"/></div><input type="range" min="0" max="40" step="1" data-value="crop_inner"/></div>
+                                <div class="value"><span class="num">{{ crop_inner }}</span><span class="unit">%</span></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="note" data-if="crop">
+                        <span class="note-text">{{ crop_kept }}% of the periphery's pixels stay</span>
                     </div>
                 </div>
             </div>

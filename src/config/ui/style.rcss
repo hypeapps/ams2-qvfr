@@ -335,6 +335,7 @@ button.primary.off, button.primary.off:hover { background-color: #343336; border
 /* The image size after the label, quieter and not in capitals. */
 .lpx { margin-left: 8dp; font-weight: 600; letter-spacing: 0.5dp; color: #ffffffb0; }
 .flabel .lpx { color: #ffb3a8; }
+.crop { position: absolute; background-color: #0a0a0a; }
 .fov-focus { position: absolute; background-color: #3e100c; border: 2dp #ff5a4a; }
 .fov-sharp { position: absolute; background-color: #c8352a; border: 1dp #ffd6cf; }
 .gaze {

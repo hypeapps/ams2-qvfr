@@ -368,6 +368,20 @@ int RunSelfTest(const fs::path& dir) {
                "settings panel: clamped, 100% without the key");
     }
     {
+        // The view crop: off by default; its sides need a restart only while it is on, and stop at 40%.
+        IniFile d = ini;
+        Expect(!Read(d).crop && Near(Read(d).KeptWidth(), 1) && Near(Read(d).KeptHeight(), 1), "no view crop by default");
+        d.Set("crop", "top", "15");
+        Expect(Near(Read(d).KeptHeight(), 1) && ChangedRestartKeys(ini, d).empty(), "a side of a crop that is off does nothing");
+        d.Set("crop", "enabled", "1");
+        d.Set("crop", "bottom", "5");
+        d.Set("crop", "outer", "90");
+        const Settings s1 = Read(d);
+        Expect(s1.crop && Near(s1.KeptHeight(), 0.8f) && s1.cropOuter == 40 && Near(s1.KeptWidth(), 0.6f) &&
+                   ChangedRestartKeys(ini, d).size() == 4,
+               "view crop: the kept shares, 40% at most, a restart needed");
+    }
+    {
         IniFile d = ini;
         d.Set("mvr", "mode", "off");
         const auto ch = ChangedRestartKeys(ini, d);

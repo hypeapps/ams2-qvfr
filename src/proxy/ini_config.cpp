@@ -252,6 +252,12 @@ Config ReadConfig(const fs::path& ini) {
         Log("Settings: [quad] mirrors_every=%d outside 1..4, using 1", c.mirrorsEvery);
         c.mirrorsEvery = 1;
     }
+    c.crop = IniInt(ini, L"crop", L"enabled", 0) != 0;
+    for (const auto& [key, side] : {std::pair{L"top", &c.cropTop}, std::pair{L"bottom", &c.cropBottom},
+                                    std::pair{L"outer", &c.cropOuter}, std::pair{L"inner", &c.cropInner}})
+        *side = std::clamp(IniInt(ini, L"crop", key, 0), 0, 40);
+    if (c.crop)
+        Log("Settings: [crop] enabled=1 top=%d bottom=%d outer=%d inner=%d", c.cropTop, c.cropBottom, c.cropOuter, c.cropInner);
     c.quadCompose = IniInt(ini, L"quad", L"compose", 1) != 0;
     c.quadMarginPx = IniInt(ini, L"quad", L"margin_px", c.quadMarginPx);
     if (c.quadMarginPx < 0 || c.quadMarginPx > 512) {
@@ -676,6 +682,9 @@ bool ReloadConfig(bool force) {
     need(n.focusSectionX != c.focusSectionX || n.focusSectionY != c.focusSectionY ||
              n.fixedSectionX != c.fixedSectionX || n.fixedSectionY != c.fixedSectionY,
          "[quad] *_section");
+    need(n.crop != c.crop || (n.crop && (n.cropTop != c.cropTop || n.cropBottom != c.cropBottom ||
+                                         n.cropOuter != c.cropOuter || n.cropInner != c.cropInner)),
+         "[crop]");
     need(n.probeFrames != c.probeFrames || n.probeEngine != c.probeEngine || n.probeD3D != c.probeD3D, "[quad] probe_*");
     // Where the render scales are live, mode=dlaa is a scale of 1 (ReadConfig). dlaaSr stays as the game started.
     const bool liveScales = RenderScalesLive(c);

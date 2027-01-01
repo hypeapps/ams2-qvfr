@@ -569,6 +569,34 @@ void Flow() {
     g_ctx = warpContext;
 }
 
+// A view crop: the outer view covers a part of the eye, which is black around it. Everything in the view moves the same
+// way, out of it on one side and in from the black on the other.
+void Cropped() {
+    printf(" a view crop\n");
+    const uint32_t w = 320, h = 240, x0 = 40, y0 = 24, x1 = 288, y1 = 216;
+    const float perX = (kTan[1] - kTan[0]) / w, perY = (kTan[2] - kTan[3]) / h;
+    const float view[4] = {kTan[0] + perX * x0, kTan[0] + perX * x1, kTan[2] - perY * y0, kTan[2] - perY * y1};
+    const auto in = [&](uint32_t x, uint32_t y) { return x >= x0 && x < x1 && y >= y0 && y < y1; };
+    std::vector<Pixel> image(w * h);
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) image[y * w + x] = in(x, y) ? Pixel{0.5f, 0.5f, 0.5f, 1} : Pixel{0, 0, 0, 1};
+    for (const float move : {9.0f, -9.0f}) {
+        auto shift = [move](float, float, float) { return Vec2{move, move / 2}; };
+        auto ten = [](float, float) { return 10.0f; };
+        const EyeSource e = MakeEye(w, h, kTan, image, MakeView(124, 96, view, view, kNoJitter, shift, ten));
+        const std::vector<Pixel> out = DrawEye(0, e, 0.5f);
+        int dark = 0, lit = 0;
+        for (uint32_t y = 0; y < h && !out.empty(); ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                const float r = out[y * w + x].r;
+                if (in(x, y)) dark += r < 0.49f;
+                else lit += r > 0.001f;
+            }
+        printf("       moving %+.0f: %d pixels of the view darkened, %d of the black lit\n", move, dark, lit);
+        Check(!out.empty() && !dark && !lit, "the black around the view stays out of it, and the view out of the black");
+    }
+}
+
 void Resources() {
     printf(" resources\n");
     std::vector<uint32_t> px(64 * 48);
@@ -655,6 +683,7 @@ int RunFramegenWarp() {
     Window();
     Shadow();
     Flow();
+    Cropped();
     Resources();
     Release();
     const ULONG after = refs();

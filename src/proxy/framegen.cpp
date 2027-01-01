@@ -550,11 +550,11 @@ Input TakeEye(Session& s, int e, const XrCompositionLayerProjection& layer, cons
     for (size_t i = 0; i < out.uses.size(); ++i)
         if (out.uses[i].chain->h == v.subImage.swapchain) use = (int)i;
     const Chain* chain = use < 0 ? nullptr : out.uses[use].chain.get();
-    if (!chain || v.subImage.imageArrayIndex || r.offset.x || r.offset.y || r.extent.width != (int32_t)l.gridW ||
-        r.extent.height != (int32_t)l.gridH || chain->width != l.gridW || chain->height != l.gridH) {
+    if (!chain || v.subImage.imageArrayIndex || r.offset.x || r.offset.y || r.extent.width != (int32_t)l.OutW() ||
+        r.extent.height != (int32_t)l.OutH() || chain->width != l.OutW() || chain->height != l.OutH()) {
         if (!std::exchange(g.misfitLogged, true))
             Log("Frame generation: the composed eye (%u x %u) does not fit its swapchain (%s, %u x %u, shown %d x %d from "
-                "(%d, %d), slice %u): no generated frames", l.gridW, l.gridH, chain ? "known" : "unknown",
+                "(%d, %d), slice %u): no generated frames", l.OutW(), l.OutH(), chain ? "known" : "unknown",
                 chain ? chain->width : 0, chain ? chain->height : 0, r.extent.width, r.extent.height, r.offset.x,
                 r.offset.y, v.subImage.imageArrayIndex);
         return Input::NoImage;
@@ -567,12 +567,7 @@ Input TakeEye(Session& s, int e, const XrCompositionLayerProjection& layer, cons
     now.pose = {{q.x, q.y, q.z, q.w}, {p.x, p.y, p.z}};
     const float tan[4] = {std::tan(v.fov.angleLeft), std::tan(v.fov.angleRight), std::tan(v.fov.angleUp),
                           std::tan(v.fov.angleDown)};
-    std::copy(tan, tan + 4, now.tan);
-    const float perX = (tan[1] - tan[0]) / l.gridW, perY = (tan[2] - tan[3]) / l.gridH;
-    now.focusTan[0] = tan[0] + perX * l.x0;
-    now.focusTan[1] = tan[0] + perX * (l.x0 + l.focusW);
-    now.focusTan[2] = tan[2] - perY * l.y0;
-    now.focusTan[3] = tan[2] - perY * (l.y0 + l.focusH);
+    compose::ViewTangents(l, tan, now.tan, now.focusTan);
     const EyeRecord before = std::exchange(g.record[e], now);
 
     fginputs::View outer, focus;
@@ -586,8 +581,8 @@ Input TakeEye(Session& s, int e, const XrCompositionLayerProjection& layer, cons
     fgwarp::EyeSource& to = out.eye[e];
     out.eyeUse[e] = use;
     to.colour = chain->images[out.uses[use].image].tex.ours;
-    to.w = l.gridW;
-    to.h = l.gridH;
+    to.w = l.OutW();
+    to.h = l.OutH();
     std::copy(tan, tan + 4, to.tan);
     to.pose = now.pose;
     to.before = before.pose;

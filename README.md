@@ -67,8 +67,8 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
   [frame generation](#frame-generation), tweaks and the debug options.
-- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
-  and the [sharpening](#sharpening) of the focus.
+- **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size,
+  the [sharpening](#sharpening) of the focus and the [view crop](#view-crop).
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
   [NVIDIA DLSS5](#nvidia-dlss5), on or off and their options.
 - **Overlays** sets up the [performance overlay](#performance-overlay) in the headset (right Ctrl + F3), the size of
@@ -182,6 +182,19 @@ have to change anything in the game. In the periphery both work as before. The m
 windscreen, which the game's own sharpening leaves as they are.
 
 It works with quad views only and leaves the outer view as it is. With Sim-QVFR, use its own **Sharpening** slider instead.
+
+## View crop
+
+The game can stop rendering the edges of the view, such as the ones your headset hides anyway. The headset shows black
+there. What is left keeps its sharpness, and the focus keeps its size. Turn it on in the **View crop** card on the
+**Resolution** page of the settings app and restart the game. It is off by default.
+
+- **Top** and **Bottom** are in % of the height, **Outer** (the temple side) and **Inner** (the nose side) in % of the
+  width, up to 40% each.
+- The periphery renders fewer pixels: with 15% off the top and 5% off the bottom, 80% of them stay.
+- It works on both VR APIs. The headset gets an image of the whole eye, so runtimes with a fixed field of view, such as
+  Quest Link, do not stretch it.
+- With Sim-QVFR, use its own **View crop** instead.
 
 ## In the headset overlays
 
