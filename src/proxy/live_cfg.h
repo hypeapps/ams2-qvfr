@@ -22,6 +22,7 @@ enum class Key {
     PanelSize,
     FramegenMode, FramegenBelow, FramegenFlow,
     FocusSharpening, FocusSharpeningFilter, FocusSharpeningStrength,
+    FourViews, MirrorsHalf, DisplaysAfterDlss, SunEffects, Reflections, TaaFix, MipBias,
     Count
 };
 

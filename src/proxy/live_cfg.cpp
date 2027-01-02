@@ -48,6 +48,13 @@ int From(const Config& c, Key k) {
         case Key::FocusSharpening: return c.focusSharpening ? 1 : 0;
         case Key::FocusSharpeningFilter: return (int)c.focusSharpeningFilter;
         case Key::FocusSharpeningStrength: return Round(c.focusSharpeningStrength * 100.0f);
+        case Key::FourViews: return (c.mvrFourViews == 1 || c.mvrFourViews == 3) ? 1 : 0;
+        case Key::MirrorsHalf: return (c.mirrorsEvery >= 2 && c.mirrorsEvery <= 4) ? 1 : 0;
+        case Key::DisplaysAfterDlss: return c.dlaaDisplays ? 1 : 0;
+        case Key::SunEffects: return c.sunEffects ? 1 : 0;
+        case Key::Reflections: return (c.bonnetFromOuter && c.bonnetOneImage) ? 1 : 0;
+        case Key::TaaFix: return (c.taaViews && c.taaMotionFix) ? 1 : 0;
+        case Key::MipBias: return c.dlaaMipBias ? 1 : 0;
         default: return 0;
     }
 }
@@ -88,7 +95,30 @@ void To(Config& c, Key k, int v) {
             c.focusSharpeningFilter = (SharpeningFilter)std::clamp(v, 0, (int)SharpeningFilter::Fxaa2Cas);
             break;
         case Key::FocusSharpeningStrength: c.focusSharpeningStrength = std::clamp(v, 0, 100) / 100.0f; break;
+        case Key::FourViews: c.mvrFourViews = v ? 3 : 0; break;
+        case Key::MirrorsHalf: c.mirrorsEvery = v ? 2 : 1; break;
+        case Key::DisplaysAfterDlss: c.dlaaDisplays = v != 0; break;
+        case Key::SunEffects: c.sunEffects = v != 0; break;
+        case Key::Reflections: c.bonnetFromOuter = c.bonnetOneImage = (v != 0); break;
+        case Key::TaaFix: c.taaViews = c.taaMotionFix = (v != 0); break;
+        case Key::MipBias: c.dlaaMipBias = v != 0; break;
         default: break;
+    }
+}
+
+void RestoreIni(Config& c, Key k) {
+    if (k == Key::Reflections) {
+        c.bonnetFromOuter = IniCfg().bonnetFromOuter;
+        c.bonnetOneImage = IniCfg().bonnetOneImage;
+    } else if (k == Key::TaaFix) {
+        c.taaViews = IniCfg().taaViews;
+        c.taaMotionFix = IniCfg().taaMotionFix;
+    } else if (k == Key::FourViews) {
+        c.mvrFourViews = IniCfg().mvrFourViews;
+    } else if (k == Key::MirrorsHalf) {
+        c.mirrorsEvery = IniCfg().mirrorsEvery;
+    } else {
+        To(c, k, From(IniCfg(), k));
     }
 }
 
@@ -99,9 +129,15 @@ int Ini(Key k) { return From(IniCfg(), k); }
 
 void Set(Key k, int value) {
     if (k >= Key::Count) return;
-    g_set[(int)k] = value != Ini(k);  // back at the ini's value: nothing over the ini
+    const bool over = value != Ini(k);  // back at the ini's value: nothing over the ini
+    g_set[(int)k] = over;
     g_value[(int)k] = value;
-    EditCfg([&](Config& c) { To(c, k, value); });
+    EditCfg([&](Config& c) {
+        if (over)
+            To(c, k, value);
+        else
+            RestoreIni(c, k);
+    });
 }
 
 bool IsSet(Key k) { return k < Key::Count && g_set[(int)k] && g_value[(int)k] != Ini(k); }
@@ -109,8 +145,7 @@ bool IsSet(Key k) { return k < Key::Count && g_set[(int)k] && g_value[(int)k] !=
 void Clear(Key k) {
     if (k >= Key::Count || !g_set[(int)k]) return;
     g_set[(int)k] = false;
-    const int ini = Ini(k);
-    EditCfg([&](Config& c) { To(c, k, ini); });
+    EditCfg([&](Config& c) { RestoreIni(c, k); });
 }
 
 void ClearAll() {
@@ -146,7 +181,12 @@ const char* Section(Key k) {
         case Key::FixedOffsetY:
         case Key::FocusSharpening:
         case Key::FocusSharpeningFilter:
-        case Key::FocusSharpeningStrength: return "quad";
+        case Key::FocusSharpeningStrength:
+        case Key::MirrorsHalf: return "quad";
+        case Key::FourViews:
+        case Key::SunEffects:
+        case Key::Reflections:
+        case Key::TaaFix: return "debug";
         case Key::HudDetails:
         case Key::HudPosition:
         case Key::HudHorizontal:
@@ -190,6 +230,13 @@ const char* IniKey(Key k) {
         case Key::FocusSharpening: return "focus_sharpening";
         case Key::FocusSharpeningFilter: return "focus_sharpening_filter";
         case Key::FocusSharpeningStrength: return "focus_sharpening_strength";
+        case Key::FourViews: return "mvr_four_views";
+        case Key::MirrorsHalf: return "mirrors_every";
+        case Key::DisplaysAfterDlss: return "displays_after_dlss";
+        case Key::SunEffects: return "sun_effects";
+        case Key::Reflections: return "bonnet_from_outer";
+        case Key::TaaFix: return "taa_views";
+        case Key::MipBias: return "mip_bias";
         default: return "";
     }
 }
@@ -207,7 +254,14 @@ std::string IniText(Key k, int v) {
         case Key::HudDetails:
         case Key::HudGazeFade:
         case Key::FramegenFlow:
-        case Key::FocusSharpening: return v ? "1" : "0";
+        case Key::FocusSharpening:
+        case Key::DisplaysAfterDlss:
+        case Key::SunEffects:
+        case Key::Reflections:
+        case Key::TaaFix:
+        case Key::MipBias: return v ? "1" : "0";
+        case Key::FourViews: return v ? "3" : "0";
+        case Key::MirrorsHalf: return v ? "2" : "1";
         case Key::HudHorizontal:
         case Key::HudVertical:
         case Key::FramegenBelow: snprintf(b, sizeof(b), "%d", v); break;

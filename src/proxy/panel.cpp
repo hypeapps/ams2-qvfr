@@ -53,8 +53,8 @@ using L = livecfg::Key;
 using R = panelui::Row;
 using V = panelui::View;
 
-enum class Tab { Rendering, EyeTracking, Sharpening, Dlss5, Framegen, Hud, Count };
-const char* const kTabNames[] = {"Rendering", "Eye tracking", "Sharpening", "DLSS5", "Frame generation", "Overlays"};
+enum class Tab { Rendering, EyeTracking, Sharpening, Dlss5, Framegen, Tweaks, Hud, Count };
+const char* const kTabNames[] = {"Rendering", "Eye tracking", "Sharpening", "DLSS5", "Frame generation", "Tweaks", "Overlays"};
 
 // Where a row's value lives: a DLSS5 knob (nr.h), a session value over the ini (live_cfg.h), a quad switch (quad.h),
 // DLSS5 on the final images, the performance overlay shown now, DLSS or FSR instead of the game's TAA, or which of the
@@ -169,7 +169,7 @@ Item ModeItem(Tab t, const char* label, L k, unsigned need) {
 std::vector<Item> MakeItems() {
     std::vector<Item> v;
     const Tab rn = Tab::Rendering, et = Tab::EyeTracking, sh = Tab::Sharpening, nr = Tab::Dlss5, fg = Tab::Framegen,
-              hu = Tab::Hud;
+              tw = Tab::Tweaks, hu = Tab::Hud;
     // The tab names the group, so a tab has no heading of its own; headings mark the groups inside it.
 
     // Rendering, as the settings app's card: MVR, DLSS and DLSS5, then DLSS's preset and mode per kind of view
@@ -334,6 +334,29 @@ std::vector<Item> MakeItems() {
                              NeedFgPath | NeedQuad | NeedFramegen),
                        "Frame generation's optical flow"));
 
+    // Live tweaks (settings that take effect on the fly while driving; live_track_fix waits for the next track load).
+    v.push_back(Needs(Head(tw, "Performance"), QuadOnly));
+    v.push_back(LiveItem(tw, R::Toggle, "Single-pass stereo",
+                         "Draws both eyes at once to lower CPU load. Needs MVR", L::FourViews,
+                         QuadOnly | NeedQuad | NeedMvr));
+    v.push_back(LiveItem(tw, R::Toggle, "Half-rate mirrors",
+                         "Updates the car's mirrors every second frame to lower CPU and GPU load", L::MirrorsHalf,
+                         QuadOnly | NeedQuad));
+    v.push_back(Head(tw, "Image fixes"));
+    v.push_back(LiveItem(tw, R::Toggle, "Display ghosting fix",
+                         "Removes DLSS and FSR ghosting on dashboard displays and mirrors", L::DisplaysAfterDlss,
+                         NeedDlss));
+    v.push_back(LiveItem(tw, R::Toggle, "Sun glare fix",
+                         "Removes the box around the focus when you look towards the sun", L::SunEffects,
+                         QuadOnly | NeedQuad));
+    v.push_back(LiveItem(tw, R::Toggle, "Reflection fix",
+                         "Stops reflections on your car from moving with your gaze", L::Reflections,
+                         QuadOnly | NeedQuad));
+    v.push_back(LiveItem(tw, R::Toggle, "Focus smearing fix",
+                         "Removes smearing in the focus with TAA, DLSS or FSR", L::TaaFix,
+                         QuadOnly | NeedQuad));
+    v.push_back(LiveItem(tw, R::Toggle, "Sharper textures",
+                         "Makes textures sharper with DLSS or FSR", L::MipBias, NeedDlss));
     // The performance overlay and this panel, as the settings app's Overlays page.
     v.push_back(Head(hu, "Performance overlay"));
     v.push_back({hu, R::Toggle, "Show", nullptr, Src::HudShow});
@@ -446,6 +469,7 @@ std::vector<Tab> Tabs() {
     if (QuadSession()) t.push_back(Tab::Sharpening);
     if ((Cfg().nrMode || nr::FinalOn()) && !Fsr() && !g.noTaa) t.push_back(Tab::Dlss5);
     if (QuadSession()) t.push_back(Tab::Framegen);
+    if (QuadSession() || !g.noTaa) t.push_back(Tab::Tweaks);
     t.push_back(Tab::Hud);
     return t;
 }
@@ -732,6 +756,10 @@ void Save() {
     for (const Item* it : items) {
         scales |= IsScale(*it);
         set(IniOf(*it));
+        if (it->src == Src::Live && it->live == L::Reflections)
+            set({"debug", "bonnet_one_image", ValueOf(*it) ? "1" : "0"});
+        if (it->src == Src::Live && it->live == L::TaaFix)
+            set({"debug", "taa_motion_fix", ValueOf(*it) ? "1" : "0"});
     }
     // A DLSS mode needs [dlaa] mode to match. Without mode=dlss the ini's other scale has no effect and may be an old
     // one, so it is written too.
