@@ -216,6 +216,10 @@ struct Game {
         errors += XR_FAILED(LayerAcquire(h, &i));
         const XrResult w = LayerWaitImage(h);
         errors += w != XR_SUCCESS;
+        if (i >= to.size()) {  // the swapchain was refused
+            ++errors;
+            return;
+        }
         ComPtr<ID3D11Device> dev;
         to[i]->GetDevice(&dev);
         errors += dev != g_dev;  // OpenComposite draws with the game's device
@@ -397,7 +401,8 @@ void Run() {
     Game game;
     auto clean = [&] {
         std::lock_guard lock(rt.m);
-        return rt.frames.violations == 0 && rt.frames.discarded == 0 && rt.chainErrors == 0 && game.errors == 0;
+        return rt.frames.violations == 0 && rt.frames.discarded == 0 && rt.chainErrors == 0 && rt.collisions == 0 &&
+               game.errors == 0;
     };
     auto trace = [&](const char* what, const Seen& s) {
         printf("       %s: %d refreshes: %d frames of the game, %d moved on by %.2f to %.2f of a step, %d repeated, %d of the "
@@ -432,7 +437,10 @@ void Run() {
 
     // 2x.
     rt.leftRefs = 0;  // there the game had the images
+    rt.frames.order.clear();
     dev = game.StartSession();
+    Check(clean() && rt.made == 6 && rt.frames.order.empty(),
+          "on: the swapchains made before the game's first xrWaitFrame come before the runtime's frames");
     Check(dev && dev != g_dev.Get() && rt.dev.Get() == dev && fg::Owns(g_session) && game.images[0].size() == 2,
           "on: the runtime got a device of ours, OpenComposite two stand-ins of the game's for an eye");
     game.Frames(20);
@@ -620,6 +628,28 @@ void Run() {
     dev = game.StartSession();
     game.Frames(20);
     Check(clean() && dev != g_dev.Get() && fg::FramesPerGameFrame() == 2, "the next session: 2x again");
+
+    // Swapchains made at any moment of the running frame loop, and in its first frame.
+    {
+        const int made = rt.made;
+        for (int i = 0; i < 8; ++i) {
+            game.DestroyChains();
+            Work(3 * i);
+            game.MakeChains();
+            game.Frames(2);
+        }
+        Check(clean() && rt.made == made + 24 && fg::FramesPerGameFrame() == 2,
+              "24 swapchains made while the runtime's frames go on: none while its own thread was busy");
+        game.EndSession();
+        game.StartSession();
+        game.DestroyChains();
+        XrFrameState st{XR_TYPE_FRAME_STATE};
+        const XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+        game.errors += XR_FAILED(fg::Wait(g_session, &wi, &st));
+        game.MakeChains();
+        game.Frames(20);
+        Check(clean() && fg::FramesPerGameFrame() == 2, "... nor in the first frame of a session");
+    }
 
     // Errors of the runtime.
     {

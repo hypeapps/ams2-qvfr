@@ -46,7 +46,8 @@ struct FakeXr {
     int chainErrors = 0;      // swapchain calls out of order, or a frame with an image that is not there
     int sessions = 0, made = 0, destroyed = 0, acquires = 0;
     ULONG leftRefs = 0;       // the most references left on an image of a destroyed swapchain
-    int timeouts = 0, failEnds = 0, failWaits = 0;
+    int timeouts = 0, failEnds = 0, failWaits = 0, failCreates = 0;
+    int collisions = 0;       // swapchains asked for while the runtime's own thread was busy (FakeFrames::Busy)
 
     Chain* Of(XrSwapchain h) {
         for (Chain& c : chains)
@@ -110,7 +111,16 @@ struct FakeXr {
         return r;
     }
     XrResult CreateSwapchain(const XrSwapchainCreateInfo* info, XrSwapchain* h) {
+        const bool busy = frames.Busy();
         std::lock_guard lock(m);
+        if (busy) {
+            ++collisions;
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
+        if (failCreates > 0) {
+            --failCreates;
+            return XR_ERROR_RUNTIME_FAILURE;
+        }
         Chain c;
         D3D11_TEXTURE2D_DESC d{};
         d.Width = info->width;

@@ -12,7 +12,8 @@
 // between two frames: a game that needs more was never shown, only the frames generated from it. The layer therefore
 // gives the runtime our device (xrCreateSession), OpenComposite textures of the game's device in place of the swapchains'
 // images (framegen_share.h), and answers the game's frame calls itself: xrWaitFrame holds the game to its pace
-// (framegen_pace.h), xrEndFrame hands the frame over. The presenter sends the runtime a frame in every refresh.
+// (framegen_pace.h), xrEndFrame hands the frame over. The presenter sends the runtime a frame in every refresh. From then
+// on it also makes the runtime's swapchains: some runtimes cannot make one at any moment of their frame loop.
 //
 // This is settled when a session starts, with frame generation on: one that is off then never sees any of it, and every
 // call goes to the runtime unchanged. Turned off later, the presenter shows the game's frames as they are.
@@ -94,12 +95,16 @@ void SetPresenting(const Presenting& p);
 // With frame generation on the runtime gets our device. `device`: the one the session runs on (the game's, or ours).
 XrResult CreateSession(XrInstance instance, const XrSessionCreateInfo* info, XrSession* session, ID3D11Device** device);
 bool Owns(XrSession session);              // the session runs on our device
-void SessionBegun(XrSession session);      // after xrBeginSession: the presenter starts
+void SessionBegun(XrSession session);      // after xrBeginSession: the presenter starts with the game's first Wait
 void SessionEnding(XrSession session);     // before xrEndSession: no call of the presenter's stays in the runtime
 void SessionGone();                        // before the session, its spaces and the overlay's swapchain go
 void SessionReleased();                    // after the runtime's session went: our device too
 XrResult Wait(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state);
 XrResult End(XrSession session, const XrFrameEndInfo* info, bool shouldRender);  // only with Owns
+// On the presenter's thread (Presenting::prepare), before a swapchain of the layer's own: waits two refreshes, until the
+// runtime is done beginning the frame. Elsewhere it returns at once.
+void Quiet(XrSession session);
+// The game may wait about four refreshes for it.
 bool CreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain, XrResult& result);
 bool DestroySwapchain(XrSwapchain chain, XrResult& result);
 bool EnumerateImages(XrSwapchain chain, uint32_t capacity, uint32_t* count, XrSwapchainImageBaseHeader* images,

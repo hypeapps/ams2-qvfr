@@ -573,6 +573,8 @@ XrResult XRAPI_CALL HookGetSystem(XrInstance instance, const XrSystemGetInfo* in
     return r;
 }
 
+XrResult XRAPI_CALL CreateHudSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain);
+
 XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreateInfo* info, XrSession* session) {
     ID3D11Device* device = nullptr;  // the one the session runs on: the game's, or frame generation's own
     XrResult r = framegen::CreateSession(instance, info, session, &device);
@@ -601,7 +603,9 @@ XrResult XRAPI_CALL HookCreateSession(XrInstance instance, const XrSessionCreate
         XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
         if (info && g_next.getSystemProperties)
             g_next.getSystemProperties(instance, info->systemId, &props);
-        g_hud.Start(*session, g_s.viewSpace, device, props.graphicsProperties.maxLayerCount, g_hudApi);
+        hud::Dispatch hudApi = g_hudApi;
+        if (hudApi.create) hudApi.create = CreateHudSwapchain;
+        g_hud.Start(*session, g_s.viewSpace, device, props.graphicsProperties.maxLayerCount, hudApi);
     });
     return r;
 }
@@ -860,7 +864,20 @@ XrResult XRAPI_CALL HookBeginFrame(XrSession session, const XrFrameBeginInfo* in
 // The swapchains of a session on frame generation's device: stand-ins on the game's.
 XrResult XRAPI_CALL HookCreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
     XrResult r = XR_SUCCESS;
-    return framegen::CreateSwapchain(session, info, chain, r) ? r : g_hudApi.create(session, info, chain);
+    const double from = NowMs();
+    if (!framegen::CreateSwapchain(session, info, chain, r)) r = g_hudApi.create(session, info, chain);
+    static std::atomic<int> logs{0};
+    if (XR_FAILED(r) && info && logs++ < 10)
+        Log("OpenXR layer: ERROR: xrCreateSwapchain(%u x %u, format %lld) = %d (%s) after %.0f ms%s", info->width,
+            info->height, (long long)info->format, (int)r, R(r), NowMs() - from,
+            framegen::Owns(session) ? ", frame generation's session" : "");
+    return r;
+}
+
+// The performance overlay's own swapchain.
+XrResult XRAPI_CALL CreateHudSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain) {
+    framegen::Quiet(session);
+    return g_hudApi.create(session, info, chain);
 }
 
 XrResult XRAPI_CALL HookDestroySwapchain(XrSwapchain chain) {

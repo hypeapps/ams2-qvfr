@@ -62,6 +62,8 @@ constexpr double kPickShare = 0.4;    // of a refresh: how long a due frame that
 constexpr int kImageWaitMs = 2000;    // the game for a stand-in image; then it gets it as it is
 constexpr int kWaitBackMs = 2000;     // at the session's end: the runtime's xrWaitFrame (a refresh or two)
 constexpr int kStopMs = 3000;         // ... the presenter as a whole
+constexpr int kChainWaitMs = 5000;    // the game for a swapchain the presenter makes; then it makes it itself
+constexpr int64_t kQuietMinNs = 5'000'000, kQuietMaxNs = 50'000'000;  // see QuietNs
 constexpr size_t kPendingMax = 8;
 constexpr int kErrorLogs = 10;
 constexpr double kShortWindowS = 5;  // of the log: a menu between two others, a change of Automatic
@@ -151,6 +153,15 @@ struct Chain {
     bool filled = false;    // one was given
 };
 using ChainPtr = std::shared_ptr<Chain>;
+
+// A swapchain of the runtime's, asked for by the game's thread.
+struct ChainOrder {
+    const XrSwapchainCreateInfo* info = nullptr;
+    XrSwapchain h = XR_NULL_HANDLE;
+    std::vector<ID3D11Texture2D*> images;
+    XrResult result = XR_ERROR_RUNTIME_FAILURE;
+    bool taken = false, done = false;  // by the presenter, under g.m
+};
 
 // The layers of a frame of the game. Chained structures describe the game's own frame and are not carried.
 struct Kept {
@@ -251,7 +262,9 @@ struct Session {
 
     // Under g.m; `changed` on a slot, a frame taken, the end.
     std::condition_variable changed;
+    bool begun = false;  // between xrBeginSession and xrEndSession
     bool running = false, quit = false;
+    ChainOrder* order = nullptr;    // the game's thread waits for it
     XrResult error = XR_SUCCESS;    // the runtime ended the frame loop with it
     XrResult refused = XR_SUCCESS;  // of an xrEndFrame, for the game's next one
     bool shouldRender = false;
@@ -827,6 +840,52 @@ bool Pick(Session& s, int64_t slot, int64_t limitNs) {
     }
 }
 
+// Virtual Desktop's runtime hands the frames over on a thread of its own: from an xrEndFrame on it sends that frame, waits
+// for the next refresh and begins the compositor's next frame. A swapchain made meanwhile blocks both until they fail
+// after 10 s. An xrWaitFrame called after the xrEndFrame returns at most 2 ms before the thread is done; one called before
+// it, as EarlyWait does, and the session's first say nothing about it. Hence a refresh to be sure.
+int64_t QuietNs(int64_t period) { return std::clamp(period, kQuietMinNs, kQuietMaxNs); }
+
+bool Ordered(const Session& s) {
+    std::lock_guard lock(g.m);
+    return s.order != nullptr;
+}
+
+void MakeOrder(XrSession session, const Api& api, ChainOrder& o) {
+    o.result = api.createSwapchain(session, o.info, &o.h);
+    if (XR_FAILED(o.result)) return;
+    uint32_t n = 0;
+    std::vector<XrSwapchainImageD3D11KHR> im;
+    o.result = api.images(o.h, 0, &n, nullptr);
+    if (XR_SUCCEEDED(o.result)) {
+        im.resize(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
+        o.result = api.images(o.h, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(im.data()));
+    }
+    for (const auto& i : im) o.images.push_back(i.texture);
+    if (XR_SUCCEEDED(o.result)) return;
+    Log("ERROR: frame generation: xrEnumerateSwapchainImages = %d", (int)o.result);
+    api.destroySwapchain(o.h);
+    o.h = XR_NULL_HANDLE;
+}
+
+// The swapchain the game waits for, in a frame that is begun, its xrWaitFrame called after the last xrEndFrame, and with no
+// call of ours in the runtime. The frame is a refresh late for it.
+void TakeOrder(Session& s, const Api& api, int64_t period) {
+    std::this_thread::sleep_for(std::chrono::nanoseconds(QuietNs(period)));
+    ChainOrder* o = nullptr;
+    {
+        std::lock_guard lock(g.m);
+        o = s.order;
+        if (!o) return;
+        o->taken = true;
+    }
+    MakeOrder(s.h, api, *o);
+    std::lock_guard lock(g.m);
+    s.order = nullptr;
+    o->done = true;
+    s.changed.notify_all();
+}
+
 // What OpenComposite destroyed, once no frame uses it.
 void Bury(Session& s, const Api& api, bool all) {
     std::vector<ChainPtr> chains;
@@ -969,6 +1028,7 @@ void Present(SessionPtr held) {
     }
     XrResult r = XR_SUCCESS;
     s.early.Start(api.wait, s.h);
+    bool quiet = false;  // this frame's xrWaitFrame was called after the last xrEndFrame
     for (;;) {
         XrFrameState state{XR_TYPE_FRAME_STATE};
         auto quit = [&] {
@@ -984,13 +1044,16 @@ void Present(SessionPtr held) {
         const XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
         r = api.begin(s.h, &bi);
         if (XR_FAILED(r)) break;
+        if (quiet && Ordered(s)) TakeOrder(s, api, state.predictedDisplayPeriod);
         const int64_t begunNs = ClockNs();
         if (r == XR_FRAME_DISCARDED) {
             std::lock_guard lock(g.m);
             ++g.stats.discarded;
         }
-        s.early.Start(api.wait, s.h);
+        quiet = Ordered(s);
+        if (!quiet) s.early.Start(api.wait, s.h);
         Refresh(s, api, out, state, begunNs);
+        if (quiet) s.early.Start(api.wait, s.h);
     }
     std::lock_guard lock(g.m);
     if (XR_FAILED(r)) {
@@ -1008,7 +1071,7 @@ void Stop(const SessionPtr& s, const char* where) {
     {
         std::lock_guard lock(g.m);
         s->quit = true;
-        s->running = false;
+        s->begun = s->running = false;
         s->changed.notify_all();
     }
     if (!s->thread.joinable()) return;
@@ -1166,10 +1229,18 @@ void SessionBegun(XrSession session) {
     const SessionPtr s = Own(session);
     if (!s || s->thread.joinable()) return;
     std::lock_guard lock(g.m);
-    s->quit = false;
-    s->running = true;
-    s->error = XR_SUCCESS;
-    s->thread = std::thread(Present, s);
+    s->begun = true;
+}
+
+void Quiet(XrSession session) {
+    const SessionPtr s = Own(session);
+    if (!s || s->thread.get_id() != std::this_thread::get_id()) return;
+    int64_t period = 0;
+    {
+        std::lock_guard lock(g.m);
+        period = s->pace.Period();
+    }
+    std::this_thread::sleep_for(std::chrono::nanoseconds(2 * QuietNs(period)));  // its xrWaitFrame was an early one
 }
 
 void SessionEnding(XrSession session) {
@@ -1227,6 +1298,12 @@ XrResult Wait(XrSession session, const XrFrameWaitInfo* info, XrFrameState* stat
         return wait(session, info, state);
     }
     if (!state) return XR_ERROR_VALIDATION_FAILURE;
+    if (s->begun && !s->thread.joinable()) {
+        s->quit = false;
+        s->running = true;
+        s->error = XR_SUCCESS;
+        s->thread = std::thread(Present, s);
+    }
     const int every = g.armed ? 2 : 1;
     const int64_t from = ClockNs();
     s->changed.wait(lock, [&] { return XR_FAILED(s->error) || !s->running || s->pace.Ready(every); });
@@ -1297,6 +1374,26 @@ XrResult End(XrSession session, const XrFrameEndInfo* info, bool shouldRender) {
 
 // ---------------------------------------------------------------- the stand-in images
 
+namespace {
+
+// By the presenter while its frames go on, else here.
+void Order(Session& s, ChainOrder& o) {
+    std::unique_lock lock(g.m);
+    const Api api = g.api;
+    if (s.running) {
+        s.order = &o;
+        s.changed.wait_for(lock, std::chrono::milliseconds(kChainWaitMs), [&] { return o.done || (!s.running && !o.taken); });
+        if (o.taken) s.changed.wait(lock, [&] { return o.done; });
+        if (o.done) return;
+        s.order = nullptr;
+        if (s.running) Log("Frame generation: no frame of the runtime's for %d ms; a swapchain is made without one", kChainWaitMs);
+    }
+    lock.unlock();
+    MakeOrder(s.h, api, o);
+}
+
+}  // namespace
+
 bool CreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* chain, XrResult& result) {
     const SessionPtr s = Own(session);
     if (!s || !info || !chain) return false;
@@ -1309,28 +1406,24 @@ bool CreateSwapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwa
     }
     XrSwapchainCreateInfo ci = *info;
     ci.usageFlags |= XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
-    result = g.api.createSwapchain(session, &ci, chain);
+    ChainOrder order;
+    order.info = &ci;
+    Order(*s, order);
+    result = order.result;
     if (XR_FAILED(result)) return true;
-    c->h = *chain;
+    c->h = *chain = order.h;
+    c->real = std::move(order.images);
     c->format = (DXGI_FORMAT)info->format;
     c->width = info->width;
     c->height = info->height;
-    uint32_t n = 0;
-    std::vector<XrSwapchainImageD3D11KHR> im;
-    result = g.api.images(c->h, 0, &n, nullptr);
-    if (XR_SUCCEEDED(result)) {
-        im.resize(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
-        result = g.api.images(c->h, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(im.data()));
-    }
-    for (const auto& i : im) c->real.push_back(i.texture);
     c->images.resize(info->createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT ? 1 : kImages);
     uint64_t bytes = 0;
     for (Chain::Image& i : c->images) {
         if (XR_SUCCEEDED(result) && !s->dev.Make(c->width, c->height, c->format, true, i.tex)) result = XR_ERROR_OUT_OF_MEMORY;
         bytes += i.tex.bytes;
     }
-    Log("Frame generation: swapchain %p (%u x %u, format %d, %u images): %zu stand-ins, %.1f MB: %d", (void*)c->h, c->width,
-        c->height, (int)c->format, n, c->images.size(), (double)bytes / 1048576.0, (int)result);
+    Log("Frame generation: swapchain %p (%u x %u, format %d, %zu images): %zu stand-ins, %.1f MB: %d", (void*)c->h, c->width,
+        c->height, (int)c->format, c->real.size(), c->images.size(), (double)bytes / 1048576.0, (int)result);
     if (XR_FAILED(result)) {
         g.api.destroySwapchain(c->h);
         *chain = XR_NULL_HANDLE;
