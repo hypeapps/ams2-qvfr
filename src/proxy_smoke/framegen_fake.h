@@ -1,6 +1,7 @@
 // A fake OpenXR runtime's frame loop in real time, for the frame generation tests (framegen_picture_smoke.cpp, xr_smoke.cpp):
 // it keeps OpenXR's rules and counts every call out of order. xrWaitFrame holds until the next slot's wake-up and until
-// the frame before is begun; a late caller gets the next slot it can still make.
+// the frame before is begun; a late caller gets the next slot it can still make. Like Virtual Desktop's runtime it hands the
+// frames over on a thread of its own, from the first xrWaitFrame on: see Busy.
 #pragma once
 
 #include <windows.h>
@@ -14,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Sleep() rounds up to 15.6 ms in a process without a window: the last part is a spin.
@@ -44,6 +46,8 @@ public:
         std::unique_lock lock(m_);
         if (inFlight_++) ++violations;  // two waits at once
         lastWaitThread = GetCurrentThreadId();
+        const bool early = begun_ || !std::exchange(looping_, true);
+        if (early && !begun_) busyUntil_ = Clock::time_point::max();
         cv_.wait(lock, [&] { return !waited_ && !hang; });
         int64_t j = lastSlot_ + 1;
         while (Now() > j * period_ + period_ / 2) ++j;
@@ -53,6 +57,7 @@ public:
         lock.lock();
         waited_ = true;
         --inFlight_;
+        if (!early) busyUntil_ = Clock::now() + std::chrono::milliseconds(2);
         order += 'W';
         st->predictedDisplayTime = (j + 2) * period_;
         st->predictedDisplayPeriod = period_;
@@ -82,6 +87,7 @@ public:
             return XR_ERROR_CALL_ORDER_INVALID;
         }
         begun_ = false;
+        busyUntil_ = Clock::time_point::max();
         Shown s;
         s.time = info->displayTime;
         s.layers = info->layerCount;
@@ -105,7 +111,15 @@ public:
     void EndSession() {
         std::lock_guard lock(m_);
         if (inFlight_) ++violations;
-        waited_ = begun_ = false;
+        waited_ = begun_ = looping_ = false;
+        busyUntil_ = {};
+    }
+    // The runtime's thread takes the last frame or waits to begin the next one, or a call of the application's waits: a
+    // swapchain made now would block both. Only an xrWaitFrame called after the last xrEndFrame waits for the thread, up
+    // to 2 ms before it is done; the session's first does not.
+    bool Busy() {
+        std::lock_guard lock(m_);
+        return inFlight_ > 0 || Clock::now() < busyUntil_;
     }
     void Release() {  // the end of `hang`
         std::lock_guard lock(m_);
@@ -128,6 +142,7 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
     int64_t Now() const {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start_).count();
     }
@@ -138,6 +153,8 @@ private:
     int64_t lastSlot_ = 0;
     int inFlight_ = 0;
     bool waited_ = false, begun_ = false;
+    bool looping_ = false;  // in this session: an xrWaitFrame
+    Clock::time_point busyUntil_{};
 };
 
 // The "application": OpenComposite's frame. It rewrites its layer structures in place for every frame.

@@ -866,6 +866,22 @@ int RunXrFramegen(const fs::path& dll, const fs::path& anyDll, const fs::path& h
           "... and off again: it goes on in the same session, the runtime's calls in order");
     if (vectorXr) FreeLibrary(vectorXr);
     SetEnvironmentVariableW(L"VECTORXR_CONFIG_PATH", nullptr);
+    {
+        std::lock_guard lock(xr.m);
+        xr.failCreates = 1;
+    }
+    XrSwapchainCreateInfo refused{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    refused.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    refused.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    refused.sampleCount = refused.faceCount = refused.arraySize = refused.mipCount = 1;
+    refused.width = 48;
+    refused.height = 24;
+    XrSwapchain none = XR_NULL_HANDLE;
+    const XrResult refusal = createSwapchain(s, &refused, &none);
+    frames(5);
+    Check(refusal == XR_ERROR_RUNTIME_FAILURE && xr.collisions == 0 && errors == 0 &&
+              inLog("ERROR: xrCreateSwapchain(48 x 24, format 29) = -2 (XR_ERROR_RUNTIME_FAILURE)") == 1,
+          "a swapchain the runtime refuses: the game gets the error, the log too, the frames go on");
     begin();
     endSession(s);
     destroySession(s);
@@ -876,8 +892,8 @@ int RunXrFramegen(const fs::path& dll, const fs::path& anyDll, const fs::path& h
               log.find("Frame generation: the session runs on a device of its own") != std::string::npos,
           "the log has the device and the start");
     Check(log.find("Frame generation, 2x, ") != std::string::npos &&
-              log.find("Frame generation, the presenter: ") != std::string::npos && log.find("ERROR") == std::string::npos,
-          "... the counters and times at the session's end, no ERROR");
+              log.find("Frame generation, the presenter: ") != std::string::npos && inLog("ERROR:") == 1,
+          "... the counters and times at the session's end, no other ERROR");
     printf("%s (%d failures)\n", g_failures ? "Frame generation layer test FAILED" : "Frame generation layer test OK",
            g_failures);
     return g_failures ? 1 : 0;
